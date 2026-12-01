@@ -1,11 +1,11 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  X, Printer, Share2, Clipboard, Heart, Activity, Zap,
-  Layers, Trophy, Calendar, Clock, Bike, AlertTriangle, Sparkles,
+  X, Printer, Clipboard, Heart, Activity, Zap,
+  Layers, Trophy, Clock, Bike,
   Navigation, CheckCircle, RefreshCw, Droplets, Flame, ShieldAlert,
-  MapPin, Plus, Sliders, Info, ArrowUpRight, Gauge, ChevronRight, ChevronLeft, ChevronDown,
-  TrendingUp, Mountain, Compass, Crosshair, BookOpen, Table, FileText
+  MapPin, Plus, Info, Gauge, ChevronRight, ChevronLeft, ChevronDown,
+  TrendingUp, Mountain, Compass, Crosshair, BookOpen, Table, FileText, History, AlertTriangle, Sparkles
 } from 'lucide-react';
 import { GPXTrack, TextMarker, MapLayer } from '../types';
 import {
@@ -31,6 +31,7 @@ import {
 } from '../utils/gpxUtils';
 import { triggerHaptic } from '../utils/haptics';
 import { useAppPreferences } from '../utils/appSettings';
+import { apiFetch, getApiUrl } from '../utils/api';
 import { PowerPhysicsTab } from './analysis/PowerPhysicsTab';
 import { ZonesTab } from './analysis/ZonesTab';
 import { RawDataTab } from './analysis/RawDataTab';
@@ -38,6 +39,10 @@ import { PrintReportTab } from './analysis/PrintReportTab';
 import { SportsMetricsTab } from './analysis/SportsMetricsTab';
 import { NumericProfileInput } from './NumericProfileInput';
 import { Climb3DProfileCard } from './analysis/Climb3DProfileCard';
+import {
+  ClimbHistoryComparisonPanel,
+  type ClimbHistoryScanState
+} from './analysis/ClimbHistoryComparisonPanel';
 import {
   runPacingSimulation,
   runRunningPacingSimulation,
@@ -49,6 +54,18 @@ import {
   deriveDefaultCriticalSpeedMs,
   formatPaceSeconds
 } from '../utils/runningMetricsEngine';
+import { computeTrackSportsMetrics } from '../utils/sportsMetricsEngine';
+import { buildCoachingTakeaways } from '../utils/analysisInsightsAndReport';
+import {
+  type HistoricalClimbAttempt,
+  type RankedClimbAttempt,
+  type RealClimbTelemetry,
+  buildClimbFingerprint,
+  buildCurrentClimbAttempt,
+  computeRealClimbTelemetry,
+  matchClimbAgainstActivity,
+  rankClimbAttempts
+} from '../utils/climbHistoryMatcher';
 
 interface IntensiveElevationChartProps {
   data: Array<{
@@ -71,6 +88,8 @@ interface IntensiveElevationChartProps {
   maxElevation: number;
   highlightedClimbIndex: number | null;
   onSelectClimb: (climbIndex: number | null) => void;
+  highlightedSplit?: RealTrackSplit | null;
+  onClearSplit?: () => void;
   showClimbHighlights: boolean;
   onToggleClimbHighlights: () => void;
   title?: string;
@@ -147,6 +166,8 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
   maxElevation,
   highlightedClimbIndex,
   onSelectClimb,
+  highlightedSplit = null,
+  onClearSplit,
   showClimbHighlights,
   onToggleClimbHighlights,
   title = "Höhenprofil & Streckencharakteristik"
@@ -283,6 +304,33 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
               );
             })}
 
+            {/* Highlighted Split Focus Window */}
+            {highlightedSplit && (
+              <>
+                <ReferenceArea
+                  x1={highlightedSplit.startKm}
+                  x2={highlightedSplit.endKm}
+                  y1={minElevation}
+                  fill="#0ea5e9"
+                  fillOpacity={0.28}
+                  stroke="#0284c7"
+                  strokeWidth={2}
+                />
+                <ReferenceLine
+                  x={highlightedSplit.startKm}
+                  stroke="#0284c7"
+                  strokeWidth={1.5}
+                  label={{
+                    value: `Split #${highlightedSplit.splitIndex}`,
+                    position: 'insideTopLeft',
+                    fill: '#0284c7',
+                    fontSize: 10,
+                    fontWeight: 'bold'
+                  }}
+                />
+              </>
+            )}
+
             {/* Base Track Elevation Area */}
             <Area
               type="monotone"
@@ -309,6 +357,41 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
           </AreaChart>
         </ResponsiveContainer>
       </div>
+
+      {/* Active Split Focus Banner */}
+      {highlightedSplit && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 text-xs">
+          <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-slate-800 dark:text-slate-100">
+            <span className="font-sans font-bold text-sky-700 dark:text-sky-300">
+              Split #{highlightedSplit.splitIndex}
+            </span>
+            <span className="text-slate-500">
+              km {highlightedSplit.startKm.toFixed(1)}–{highlightedSplit.endKm.toFixed(1)}
+            </span>
+            <span>·</span>
+            <span className="font-bold">{highlightedSplit.avgSpeedKmh.toFixed(1)} km/h</span>
+            <span className="text-slate-500">({highlightedSplit.paceFormatted} /km)</span>
+            <span>·</span>
+            <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+              +{highlightedSplit.ascentMeters}m
+            </span>
+            <span className="text-rose-500">-{highlightedSplit.descentMeters}m</span>
+            <span>·</span>
+            <span>Ø {highlightedSplit.avgGradePercent >= 0 ? '+' : ''}{highlightedSplit.avgGradePercent}%</span>
+            {highlightedSplit.avgHr ? <span>· {highlightedSplit.avgHr} bpm</span> : null}
+            {highlightedSplit.avgPower ? <span>· {highlightedSplit.avgPower} W</span> : null}
+          </div>
+          {onClearSplit && (
+            <button
+              type="button"
+              onClick={onClearSplit}
+              className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer shrink-0"
+            >
+              Auswahl aufheben
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Quick Climb Select Chips */}
       {climbs.length > 0 && (
@@ -437,9 +520,24 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
   const [copied, setCopied] = useState(false);
   const [addedPois, setAddedPois] = useState<Record<string, boolean>>({});
   const [highlightedClimbIndex, setHighlightedClimbIndex] = useState<number | null>(null);
+  const [highlightedSplitIndex, setHighlightedSplitIndex] = useState<number | null>(null);
   const [showClimbHighlights, setShowClimbHighlights] = useState<boolean>(true);
   const [splitIntervalKm, setSplitIntervalKm] = useState<1 | 5 | 10>(1);
   const [isMobileParamsExpanded, setIsMobileParamsExpanded] = useState<boolean>(false);
+  const [openHistoryClimbMap, setOpenHistoryClimbMap] = useState<Record<number, boolean>>({});
+  const [climbHistoryScans, setClimbHistoryScans] = useState<Record<number, ClimbHistoryScanState>>({});
+  const [isScanningAllClimbs, setIsScanningAllClimbs] = useState<boolean>(false);
+
+  useEffect(() => {
+    setHighlightedClimbIndex(null);
+    setHighlightedSplitIndex(null);
+    setOpenHistoryClimbMap({});
+    setClimbHistoryScans({});
+  }, [track.id]);
+
+  useEffect(() => {
+    setHighlightedSplitIndex(null);
+  }, [splitIntervalKm]);
 
   // Capabilities for strict sport- and sensor-based gating (no fake telemetry)
   const capabilities = useMemo(
@@ -508,6 +606,187 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       analysis.estimatedAverageSpeedKmh || estimatedSpeed
     );
   }, [track, activityType, splitIntervalKm, analysis.estimatedAverageSpeedKmh, estimatedSpeed]);
+
+  const highlightedSplit = useMemo(
+    () => (highlightedSplitIndex !== null ? realSplits.find((s) => s.splitIndex === highlightedSplitIndex) || null : null),
+    [highlightedSplitIndex, realSplits]
+  );
+
+  // Unified Sports & Fitness Metrics (for Overview cycling/running parity & Coaching Takeaways)
+  const sportsMetrics = useMemo(
+    () =>
+      computeTrackSportsMetrics(track, {
+        ftp: customFtp,
+        weightKg: customWeight,
+        maxHr: customMaxHr,
+        estimatedSpeedKmh: estimatedSpeed,
+        climate: customTemp < 14 ? 'cool' : customTemp > 24 ? 'warm' : 'moderate',
+        activityTypeOverride: activityType
+      }),
+    [track, customFtp, customWeight, customMaxHr, estimatedSpeed, customTemp, activityType]
+  );
+
+  const coachingTakeaways = useMemo(
+    () =>
+      buildCoachingTakeaways({
+        track,
+        analysis,
+        sportsMetrics,
+        runningMetrics,
+        pauseStats: pauseAnalysis,
+        capabilities,
+        activityType
+      }),
+    [track, analysis, sportsMetrics, runningMetrics, pauseAnalysis, capabilities, activityType]
+  );
+
+  // Real recorded climb telemetry + slope bands + inline sparkline per climb
+  const realClimbTelemetryByIndex = useMemo<Record<number, RealClimbTelemetry>>(() => {
+    const map: Record<number, RealClimbTelemetry> = {};
+    for (const climb of analysis.climbs) {
+      map[climb.index] = computeRealClimbTelemetry(climb, track.points || [], {
+        activityType,
+        weightKg: customWeight
+      });
+    }
+    return map;
+  }, [analysis.climbs, track.points, activityType, customWeight]);
+
+  // Derived climb history map for Report Studio
+  const climbHistoryForReport = useMemo<Record<number, RankedClimbAttempt[]>>(() => {
+    const out: Record<number, RankedClimbAttempt[]> = {};
+    Object.entries(climbHistoryScans).forEach(([idx, st]) => {
+      if (st.status === 'done' && st.attempts.length >= 2) {
+        out[Number(idx)] = st.attempts;
+      }
+    });
+    return out;
+  }, [climbHistoryScans]);
+
+  // Scan server SQLite history (Garmin + GPX Library) + loaded workspace tracks for a climb
+  const scanClimbHistory = async (climb: IntensiveClimb, toleranceMeters: 50 | 85 | 150 = 85) => {
+    const realTel = realClimbTelemetryByIndex[climb.index] || computeRealClimbTelemetry(climb, track.points || [], {
+      activityType,
+      weightKg: customWeight
+    });
+    const fingerprint = buildClimbFingerprint(climb, track.points || []);
+    const currentAttempt = buildCurrentClimbAttempt(track, climb, realTel, activityType);
+
+    setClimbHistoryScans((prev) => ({
+      ...prev,
+      [climb.index]: {
+        status: 'loading',
+        toleranceMeters,
+        scannedCount: prev[climb.index]?.scannedCount || 0,
+        attempts: prev[climb.index]?.attempts || [ { ...currentAttempt, rank: null, isPr: false, isCurrent: true, deltaTimeSec: null, deltaVam: null, deltaPowerW: null, deltaHr: null } ]
+      }
+    }));
+
+    // 1. Local in-memory workspace tracks scan (instant)
+    const localMatches: HistoricalClimbAttempt[] = [];
+    let localScanned = 0;
+    if (allTracks && allTracks.length > 1) {
+      for (const other of allTracks) {
+        if (!other || other.id === track.id || !other.points || other.points.length < 4) continue;
+        localScanned++;
+        const otherType: 'cycling' | 'running' = other.activityType === 'running' ? 'running' : 'cycling';
+        const firstPtTime: unknown = other.points[0]?.time;
+        const otherDate =
+          firstPtTime instanceof Date
+            ? firstPtTime.toISOString().slice(0, 10)
+            : typeof firstPtTime === 'string' && firstPtTime.length >= 10
+            ? firstPtTime.slice(0, 10)
+            : other.dateCreated
+            ? String(other.dateCreated).slice(0, 10)
+            : '';
+        const found = matchClimbAgainstActivity(
+          fingerprint,
+          {
+            id: other.id,
+            name: other.name || 'Workspace Track',
+            source: 'workspace',
+            date: otherDate,
+            activityType: otherType,
+            points: other.points
+          },
+          { toleranceMeters, weightKg: customWeight, activityType: otherType }
+        );
+        localMatches.push(...found);
+      }
+    }
+
+    // 2. Server SQLite scan (Garmin activities + GPX Library)
+    let serverMatches: HistoricalClimbAttempt[] = [];
+    let serverScanned = 0;
+    let serverError: string | null = null;
+
+    try {
+      const resp = await apiFetch(getApiUrl('/api/climbs/match-history'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fingerprint,
+          toleranceMeters,
+          weightKg: customWeight,
+          excludeTrackId: track.id,
+          activityType
+        })
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json && json.success) {
+          serverMatches = Array.isArray(json.attempts) ? json.attempts : [];
+          serverScanned = Number(json.scannedActivitiesCount) || 0;
+        } else {
+          serverError = json?.error || 'Historien-Suche fehlgeschlagen.';
+        }
+      } else {
+        serverError = `Server-Status ${resp.status}`;
+      }
+    } catch (err: any) {
+      serverError = err?.message || 'Netzwerkfehler bei Historien-Suche.';
+    }
+
+    const merged = [...serverMatches, ...localMatches];
+    const ranked = rankClimbAttempts(currentAttempt, merged);
+
+    if (serverError && localMatches.length === 0) {
+      setClimbHistoryScans((prev) => ({
+        ...prev,
+        [climb.index]: {
+          status: 'error',
+          toleranceMeters,
+          scannedCount: localScanned,
+          attempts: ranked,
+          errorMessage: serverError || undefined
+        }
+      }));
+      return;
+    }
+
+    setClimbHistoryScans((prev) => ({
+      ...prev,
+      [climb.index]: {
+        status: 'done',
+        toleranceMeters,
+        scannedCount: serverScanned + localScanned,
+        attempts: ranked
+      }
+    }));
+  };
+
+  const handleScanAllClimbs = async () => {
+    if (analysis.climbs.length === 0 || isScanningAllClimbs) return;
+    triggerHaptic('medium');
+    setIsScanningAllClimbs(true);
+    try {
+      for (const climb of analysis.climbs) {
+        await scanClimbHistory(climb, climbHistoryScans[climb.index]?.toleranceMeters || 85);
+      }
+    } finally {
+      setIsScanningAllClimbs(false);
+    }
+  };
 
   // Diagram 6: Speed / Pace & Heart Rate by Gradient Buckets
   const gradientBuckets = useMemo(() => {
@@ -944,115 +1223,126 @@ GPX Route Master Pro`;
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-3 sm:px-5 py-3 sm:py-4 border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-indigo-50/50 via-white to-purple-50/50 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/30 gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-200 dark:shadow-none shrink-0">
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300" />
+        <div className="flex items-center justify-between px-3 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 gap-3 shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                {analysis.trackName}
+              </h2>
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight truncate">
-                  {activityType === 'running' ? 'Intensive Laufanalyse' : 'Intensive Streckenanalyse'}
-                </h2>
-                <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 shrink-0">
-                  Physics & Nutrition Pro
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">
-                  {analysis.trackName} • {analysis.totalDistanceKm} km • +{Math.round(analysis.totalAscentMeters)} Hm
-                </span>
+            <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {activityType === 'running' ? 'Laufsport' : 'Radsport'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{analysis.totalDistanceKm} km</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">+{Math.round(analysis.totalAscentMeters)} Hm</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {formatSecondsToTime(analysis.estimatedMovingTimeSeconds)}
+              </span>
 
-                {allTracks && allTracks.length > 1 && onSelectTrack && (
-                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0">
-                    <button
-                      type="button"
-                      disabled={allTracks.findIndex(t => t.id === track.id) <= 0}
-                      onClick={() => {
-                        const idx = allTracks.findIndex(t => t.id === track.id);
-                        if (idx > 0) {
-                          triggerHaptic('light');
-                          onSelectTrack(allTracks[idx - 1].id);
-                        }
-                      }}
-                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300"
-                      title="Vorherige Etappe / Track"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <select
-                      value={track.id}
-                      onChange={(e) => {
+              {allTracks && allTracks.length > 1 && onSelectTrack && (
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0 ml-1">
+                  <button
+                    type="button"
+                    disabled={allTracks.findIndex(t => t.id === track.id) <= 0}
+                    onClick={() => {
+                      const idx = allTracks.findIndex(t => t.id === track.id);
+                      if (idx > 0) {
                         triggerHaptic('light');
-                        onSelectTrack(e.target.value);
-                      }}
-                      className="bg-transparent text-[11px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none max-w-[140px] sm:max-w-[210px] truncate"
-                      title="Zu anderer Etappe / Route wechseln"
-                    >
-                      {allTracks.map((t, idx) => (
-                        <option key={t.id} value={t.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
-                          {idx + 1}. {t.name} ({t.distance.toFixed(1)} km)
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={allTracks.findIndex(t => t.id === track.id) >= allTracks.length - 1}
-                      onClick={() => {
-                        const idx = allTracks.findIndex(t => t.id === track.id);
-                        if (idx < allTracks.length - 1) {
-                          triggerHaptic('light');
-                          onSelectTrack(allTracks[idx + 1].id);
-                        }
-                      }}
-                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300"
-                      title="Nächste Etappe / Track"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
+                        onSelectTrack(allTracks[idx - 1].id);
+                      }
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Vorherige Etappe / Track"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <select
+                    value={track.id}
+                    onChange={(e) => {
+                      triggerHaptic('light');
+                      onSelectTrack(e.target.value);
+                    }}
+                    className="bg-transparent text-[11px] font-semibold text-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none max-w-[140px] sm:max-w-[210px] truncate"
+                    title="Zu anderer Etappe / Route wechseln"
+                  >
+                    {allTracks.map((t, idx) => (
+                      <option key={t.id} value={t.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
+                        {idx + 1}. {t.name} ({t.distance.toFixed(1)} km)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={allTracks.findIndex(t => t.id === track.id) >= allTracks.length - 1}
+                    onClick={() => {
+                      const idx = allTracks.findIndex(t => t.id === track.id);
+                      if (idx < allTracks.length - 1) {
+                        triggerHaptic('light');
+                        onSelectTrack(allTracks[idx + 1].id);
+                      }
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 cursor-pointer"
+                    title="Nächste Etappe / Track"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {onOpenGlossary && (
               <button
+                type="button"
                 onClick={() => onOpenGlossary()}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 transition-colors cursor-pointer"
-                title="Wissenschaftliches Sport-Metriken Glossar & Rechner öffnen"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Wissenschaftliches Sport-Metriken Glossar öffnen"
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>Sport-Glossar</span>
+                <span>Glossar</span>
               </button>
             )}
 
             <button
+              type="button"
               onClick={handleCopySummary}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-              title="Zusammenfassung kopieren"
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Zusammenfassung in Zwischenablage kopieren"
             >
               {copied ? <CheckCircle className="w-3.5 h-3.5 text-emerald-500" /> : <Clipboard className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Kopiert!' : 'Kopieren'}</span>
+              <span>{copied ? 'Kopiert' : 'Kopieren'}</span>
             </button>
 
             <button
-              onClick={() => window.print()}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-              title="Drucken / PDF"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActiveTab('report');
+              }}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'report'
+                  ? 'bg-indigo-700 text-white'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+              }`}
+              title="Report & Export Studio öffnen"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Drucken</span>
+              <span>Report &amp; Export</span>
             </button>
 
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer shrink-0 shadow-xs"
+              className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
               aria-label="Schließen"
               title="Schließen (Esc)"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -1218,252 +1508,143 @@ GPX Route Master Pro`;
           </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div
-          role="tablist"
-          aria-label="Analyse-Bereiche"
-          className="shrink-0 flex flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-visible items-center px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 gap-1.5 no-scrollbar"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'overview'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('overview');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'overview'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Gauge className="w-3.5 h-3.5 shrink-0" />
-            <span>{activityType === 'running' ? 'Laufzeit & Physis' : 'Fahrzeit & Physis'}</span>
-          </button>
+        {/* Consolidated 5-Workspace Primary Navigation + Contextual Sub-Tabs */}
+        {(() => {
+          type PrimaryWorkspace = 'summary' | 'performance' | 'route' | 'strategy' | 'report';
+          const activeWorkspace: PrimaryWorkspace =
+            activeTab === 'overview'
+              ? 'summary'
+              : activeTab === 'metrics' || activeTab === 'power' || activeTab === 'zones'
+              ? 'performance'
+              : activeTab === 'climbs' || activeTab === 'splits' || activeTab === 'pauses' || activeTab === 'pois'
+              ? 'route'
+              : activeTab === 'tactics' || activeTab === 'nutrition' || activeTab === 'rawdata'
+              ? 'strategy'
+              : 'report';
 
-          <button
-            type="button"
-            role="tab"
-            id="tab-cockpit-sports-metrics"
-            aria-selected={activeTab === 'metrics'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('metrics');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'metrics'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>Sport &amp; Fitness</span>
-          </button>
+          const primaryGroups: Array<{
+            id: PrimaryWorkspace;
+            label: string;
+            defaultTab: AnalysisTab;
+            icon: React.ReactNode;
+            count?: number;
+          }> = [
+            { id: 'summary', label: 'Überblick', defaultTab: 'overview', icon: <Gauge className="w-3.5 h-3.5 shrink-0" /> },
+            { id: 'performance', label: 'Leistung & Zonen', defaultTab: 'metrics', icon: <Activity className="w-3.5 h-3.5 shrink-0" /> },
+            {
+              id: 'route',
+              label: 'Strecke & Splits',
+              defaultTab: 'climbs',
+              icon: <Mountain className="w-3.5 h-3.5 shrink-0" />,
+              count: analysis.climbs.length > 0 ? analysis.climbs.length : undefined
+            },
+            { id: 'strategy', label: 'Taktik & Daten', defaultTab: 'tactics', icon: <Compass className="w-3.5 h-3.5 shrink-0" /> },
+            { id: 'report', label: 'Report & Export', defaultTab: 'report', icon: <FileText className="w-3.5 h-3.5 shrink-0" /> }
+          ];
 
-          {capabilities.hasPowerPhysicsTabData && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'power'}
-              onClick={() => {
-                triggerHaptic('light');
-                setActiveTab('power');
-              }}
-              className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                activeTab === 'power'
-                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {capabilities.isRunning ? (
-                <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              ) : (
-                <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          const subTabs: Array<{ id: AnalysisTab; label: string; icon: React.ReactNode; badge?: number; domId?: string }> =
+            activeWorkspace === 'performance'
+              ? [
+                  { id: 'metrics', label: 'Sport & Fitness', icon: <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />, domId: 'tab-cockpit-sports-metrics' },
+                  ...(capabilities.hasPowerPhysicsTabData
+                    ? [{
+                        id: 'power' as AnalysisTab,
+                        label: capabilities.isRunning ? "Laufmetriken & D'bal" : 'Leistung & Physik',
+                        icon: capabilities.isRunning
+                          ? <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          : <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      }]
+                    : []),
+                  ...(capabilities.hasZonesTabData
+                    ? [{ id: 'zones' as AnalysisTab, label: 'Trainingszonen', icon: <Heart className="w-3.5 h-3.5 text-rose-500 shrink-0" /> }]
+                    : [])
+                ]
+              : activeWorkspace === 'route'
+              ? [
+                  { id: 'climbs', label: 'Anstiege & Historie', icon: <TrendingUp className="w-3.5 h-3.5 text-emerald-500 shrink-0" />, badge: analysis.climbs.length },
+                  { id: 'splits', label: 'Etappen-Splits', icon: <Layers className="w-3.5 h-3.5 text-blue-500 shrink-0" />, badge: realSplits.length },
+                  { id: 'pauses', label: 'Pausen & Stopps', icon: <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />, badge: pauseAnalysis.pauses.length },
+                  { id: 'pois', label: 'POIs & Wegpunkte', icon: <MapPin className="w-3.5 h-3.5 text-purple-500 shrink-0" />, badge: analysis.poiRecommendations.length }
+                ]
+              : activeWorkspace === 'strategy'
+              ? [
+                  { id: 'tactics', label: 'Taktik & Pacing', icon: <ShieldAlert className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> },
+                  { id: 'nutrition', label: 'Verpflegung & Hydration', icon: <Flame className="w-3.5 h-3.5 text-orange-500 shrink-0" /> },
+                  { id: 'rawdata', label: 'Rohdaten & Telemetrie', icon: <Table className="w-3.5 h-3.5 text-indigo-500 shrink-0" /> }
+                ]
+              : [];
+
+          return (
+            <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              {/* Primary 5-Item Workspace Strip */}
+              <div
+                role="tablist"
+                aria-label="Analyse-Bereiche"
+                className="flex items-center gap-1 px-3 sm:px-5 overflow-x-auto no-scrollbar"
+              >
+                {primaryGroups.map((group) => {
+                  const isActive = activeWorkspace === group.id;
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setActiveTab(group.defaultTab);
+                      }}
+                      className={`relative px-3.5 py-2.5 min-h-[42px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 border-b-2 ${
+                        isActive
+                          ? 'border-indigo-600 dark:border-indigo-400 text-indigo-700 dark:text-indigo-300'
+                          : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {group.icon}
+                      <span>{group.label}</span>
+                      {group.count !== undefined && (
+                        <span className="font-mono tabular-nums text-[11px] opacity-70">({group.count})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Contextual Sub-Tab Strip */}
+              {subTabs.length > 0 && (
+                <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 bg-slate-50/80 dark:bg-slate-950/40 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto no-scrollbar">
+                  {subTabs.map((sub) => {
+                    const isSubActive = activeTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        id={sub.domId}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSubActive}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setActiveTab(sub.id);
+                        }}
+                        className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                          isSubActive
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs border border-slate-200 dark:border-slate-700'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 border border-transparent'
+                        }`}
+                      >
+                        {sub.icon}
+                        <span>{sub.label}</span>
+                        {sub.badge !== undefined && sub.badge > 0 && (
+                          <span className="font-mono tabular-nums text-[11px] opacity-70">({sub.badge})</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-              <span>{capabilities.isRunning ? "Laufmetriken & D'bal" : 'Leistung & Physik'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'climbs'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('climbs');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'climbs'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>Anstiege &amp; Berge</span>
-            {analysis.climbs.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] opacity-75">
-                ({analysis.climbs.length})
-              </span>
-            )}
-          </button>
-
-          {capabilities.hasZonesTabData && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'zones'}
-              onClick={() => {
-                triggerHaptic('light');
-                setActiveTab('zones');
-              }}
-              className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                activeTab === 'zones'
-                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Heart className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-              <span>Trainingszonen</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'nutrition'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('nutrition');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'nutrition'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-            <span>Kalorien &amp; Verpflegung</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'splits'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('splits');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'splits'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-            <span>Etappen-Splits</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'tactics'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('tactics');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'tactics'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>Taktik &amp; Pacing</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'pauses'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('pauses');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'pauses'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span>Pausen &amp; Stopps</span>
-            {pauseAnalysis.pauses.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] opacity-75">
-                ({pauseAnalysis.pauses.length})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'rawdata'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('rawdata');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'rawdata'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Table className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-            <span>Telemetrie &amp; Rohdaten</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'report'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('report');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'report'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span>Druck-Report</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'pois'}
-            onClick={() => {
-              triggerHaptic('light');
-              setActiveTab('pois');
-            }}
-            className={`px-3 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'pois'
-                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-            <span>POIs &amp; Wegpunkte</span>
-            {analysis.poiRecommendations.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] opacity-75">
-                ({analysis.poiRecommendations.length})
-              </span>
-            )}
-          </button>
-        </div>
+            </div>
+          );
+        })()}
 
         {/* Modal Body Content */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
@@ -1647,6 +1828,149 @@ GPX Route Master Pro`;
                 </div>
               )}
 
+              {/* Cycling Telemetry Summary (Full Parity with Running Telemetry, strictly sensor-gated) */}
+              {activityType === 'cycling' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                      <span className="font-bold">Radsport-Telemetrie &amp; Belastung</span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Profil: {sportsMetrics.performance.phenotype.primaryLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setActiveTab(capabilities.hasPowerPhysicsTabData ? 'power' : 'metrics');
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>Leistung &amp; Fitness Details</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                      <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">TSS &amp; Erholung</span>
+                      <span className="text-sm font-black text-indigo-600 dark:text-indigo-400">
+                        {sportsMetrics.recovery.sessionTss} TSS
+                      </span>
+                      <span className="font-sans text-[10px] text-slate-400 block">
+                        ~{sportsMetrics.recovery.estimatedHours} h Regeneration
+                      </span>
+                    </div>
+
+                    {sportsMetrics.efficiency.normalizedPower !== null && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                        <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">Normalized Power</span>
+                        <span className="text-sm font-black text-amber-600 dark:text-amber-400">
+                          {sportsMetrics.efficiency.normalizedPower} W
+                        </span>
+                        <span className="font-sans text-[10px] text-slate-400 block">
+                          {sportsMetrics.fueling.intensityFactor !== null
+                            ? `IF ${sportsMetrics.fueling.intensityFactor.toFixed(2)}`
+                            : `${(sportsMetrics.efficiency.normalizedPower / Math.max(40, customWeight)).toFixed(2)} W/kg`}
+                        </span>
+                      </div>
+                    )}
+
+                    {sportsMetrics.climbing.climbingWkg !== null && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                        <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">Kletter-W/kg &amp; VAM</span>
+                        <span className="text-sm font-black text-emerald-600 dark:text-emerald-400">
+                          {sportsMetrics.climbing.climbingWkg.toFixed(2)} W/kg
+                        </span>
+                        <span className="font-sans text-[10px] text-slate-400 block">
+                          {sportsMetrics.climbing.avgVam ? `Ø ${sportsMetrics.climbing.avgVam} m/h VAM` : 'Kletterleistung'}
+                        </span>
+                      </div>
+                    )}
+
+                    {sportsMetrics.efficiency.ef !== null && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                        <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">Effizienz &amp; Drift</span>
+                        <span className="text-sm font-black text-rose-600 dark:text-rose-400">
+                          EF {sportsMetrics.efficiency.ef.toFixed(2)}
+                        </span>
+                        <span className="font-sans text-[10px] text-slate-400 block">
+                          {sportsMetrics.efficiency.decouplingPct !== null
+                            ? `${sportsMetrics.efficiency.decouplingLabel} ${sportsMetrics.efficiency.decouplingPct > 0 ? '+' : ''}${sportsMetrics.efficiency.decouplingPct}%`
+                            : sportsMetrics.efficiency.avgHr
+                            ? `Ø ${sportsMetrics.efficiency.avgHr} bpm`
+                            : sportsMetrics.efficiency.unit}
+                        </span>
+                      </div>
+                    )}
+
+                    {sportsMetrics.durability.retentionPct !== null && (
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                        <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">Haltbarkeit (Q4/Q1)</span>
+                        <span className="text-sm font-black text-slate-900 dark:text-white">
+                          {sportsMetrics.durability.retentionPct}%
+                        </span>
+                        <span className="font-sans text-[10px] text-slate-400 block">
+                          {sportsMetrics.durability.workPerKg ? `${sportsMetrics.durability.workPerKg} kJ/kg` : 'Ermüdungsresistenz'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Executive Coaching Takeaways */}
+              {coachingTakeaways.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Executive Coaching-Takeaways
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      Klick öffnet die zugehörige Detailansicht
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {coachingTakeaways.map((item) => {
+                      const toneColor =
+                        item.tone === 'positive'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : item.tone === 'caution'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : item.tone === 'alert'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-indigo-700 dark:text-indigo-400';
+
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setActiveTab(item.targetTab);
+                          }}
+                          className="text-left p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors cursor-pointer space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-slate-500 dark:text-slate-400">{item.category}</span>
+                            <span className={`font-mono tabular-nums font-bold ${toneColor}`}>
+                              {item.metricValue}
+                            </span>
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                            {item.title}
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                            {item.detail}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Elevation & Grade Chart with Colored Climb Segments */}
               <IntensiveElevationChart
                 data={elevationData}
@@ -1655,6 +1979,8 @@ GPX Route Master Pro`;
                 maxElevation={analysis.maxElevation}
                 highlightedClimbIndex={highlightedClimbIndex}
                 onSelectClimb={setHighlightedClimbIndex}
+                highlightedSplit={highlightedSplit}
+                onClearSplit={() => setHighlightedSplitIndex(null)}
                 showClimbHighlights={showClimbHighlights}
                 onToggleClimbHighlights={() => setShowClimbHighlights(prev => !prev)}
                 title="Höhenprofil & Streckencharakteristik"
@@ -1972,30 +2298,44 @@ GPX Route Master Pro`;
 
           {activeTab === 'climbs' && (
             <div className="space-y-5">
-              {/* Header & Quick stats */}
+              {/* Header & Batch Historical Scanner */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                    {activityType === 'running' ? 'Kategorisierte Anstiege & Berglauf-Profile' : 'Kategorisierte Anstiege & Bergwertungen'}
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {activityType === 'running' ? 'Kategorisierte Anstiege & Historien-Vergleich' : 'Kategorisierte Bergwertungen & Historien-Vergleich'}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {activityType === 'running'
-                      ? 'Detaillierte Analyse aller signifikanten Steigungsabschnitte mit Steigleistung (VAM), Laufzeit- & Paceprognosen.'
-                      : 'Detaillierte Analyse aller signifikanten Steigungsabschnitte mit Steigleistung (VAM), Zeit- & Wattprognosen.'}
+                    Aufgezeichnete Ist-Telemetrie, Steigungsverteilung, 3D-Profil und PR-Scan über deine gesamte Aktivitätshistorie.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    {analysis.climbs.length} {analysis.climbs.length === 1 ? (activityType === 'running' ? 'Trail-Anstieg' : 'Anstieg') : (activityType === 'running' ? 'Trail-Anstiege' : 'Anstiege')} erkannt
-                  </span>
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {analysis.climbs.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isScanningAllClimbs}
+                      onClick={handleScanAllClimbs}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {isScanningAllClimbs ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <History className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isScanningAllClimbs
+                          ? 'Scanne alle Anstiege...'
+                          : 'Alle Anstiege in Historie scannen'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* KPI Ribbon */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 font-mono tabular-nums">
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <span className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     {activityType === 'running' ? 'Steigungs-Segmente' : 'Bergwertungen'}
                   </span>
                   <div className="text-lg font-black text-slate-900 dark:text-white mt-0.5">
@@ -2004,42 +2344,52 @@ GPX Route Master Pro`;
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Hm in Anstiegen</span>
+                  <span className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400">Hm in Anstiegen</span>
                   <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
                     +{Math.round(analysis.totalClimbAscentMeters)} m
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="font-sans text-[10px] text-slate-400">
                     {analysis.totalAscentMeters > 0 ? Math.round((analysis.totalClimbAscentMeters / analysis.totalAscentMeters) * 100) : 0}% der Gesamthöhe
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Distanz bergauf</span>
+                  <span className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400">Distanz bergauf</span>
                   <div className="text-lg font-black text-slate-900 dark:text-white mt-0.5">
                     {analysis.totalClimbDistanceKm} km
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="font-sans text-[10px] text-slate-400">
                     {analysis.totalDistanceKm > 0 ? Math.round((analysis.totalClimbDistanceKm / analysis.totalDistanceKm) * 100) : 0}% der Strecke
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Max. Steigung</span>
+                  <span className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400">Max. Steigung</span>
                   <div className="text-lg font-black text-rose-600 dark:text-rose-400 mt-0.5">
                     {analysis.maxGradePercent}%
                   </div>
-                  <div className="text-[10px] text-slate-400">Steilste Rampe</div>
+                  <div className="font-sans text-[10px] text-slate-400">Steilste Rampe</div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Ø Steigrate (VAM)</span>
+                  <span className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400">Ø Steigrate (VAM)</span>
                   <div className="text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-                    {analysis.climbs.length > 0
-                      ? `~${Math.round(analysis.climbs.reduce((acc, c) => acc + c.vam, 0) / analysis.climbs.length)}`
-                      : '0'}{' '}
+                    {(() => {
+                      const realVams = analysis.climbs
+                        .map((c) => realClimbTelemetryByIndex[c.index]?.actualVam)
+                        .filter((v): v is number => typeof v === 'number' && v > 0);
+                      if (realVams.length > 0) {
+                        return `${Math.round(realVams.reduce((a, b) => a + b, 0) / realVams.length)}`;
+                      }
+                      return analysis.climbs.length > 0
+                        ? `~${Math.round(analysis.climbs.reduce((acc, c) => acc + c.vam, 0) / analysis.climbs.length)}`
+                        : '0';
+                    })()}{' '}
                     <span className="text-xs font-normal">m/h</span>
                   </div>
-                  <div className="text-[10px] text-slate-400">Vertikal-Speed</div>
+                  <div className="font-sans text-[10px] text-slate-400">
+                    {Object.values(realClimbTelemetryByIndex).some((t) => t.actualVam !== null) ? 'Gemessen (Ist)' : 'Modelliert'}
+                  </div>
                 </div>
               </div>
 
@@ -2058,201 +2408,339 @@ GPX Route Master Pro`;
                 />
               )}
 
-              {/* Climbs Card List */}
+              {/* Enhanced Climbs Card List */}
               {analysis.climbs.length > 0 ? (
-                <div className="space-y-3.5">
+                <div className="space-y-4">
                   {analysis.climbs.map((climb, idx) => {
                     const isSelected = highlightedClimbIndex === climb.index;
+                    const realTel = realClimbTelemetryByIndex[climb.index];
+                    const scanState = climbHistoryScans[climb.index] || {
+                      status: 'idle' as const,
+                      toleranceMeters: 85 as const,
+                      scannedCount: 0,
+                      attempts: []
+                    };
+                    const historyMatchCount = scanState.attempts.filter((a) => !a.isCurrent).length;
+                    const isHistoryOpen = Boolean(openHistoryClimbMap[climb.index]);
+
+                    // Build mini gradient sparkline SVG coords
+                    const spark = realTel?.sparklinePoints || [];
+                    const sparkMinE = spark.length > 0 ? Math.min(...spark.map((s) => s.ele)) : climb.startElevationM;
+                    const sparkMaxE = spark.length > 0 ? Math.max(...spark.map((s) => s.ele)) : climb.endElevationM;
+                    const sparkSpan = Math.max(10, sparkMaxE - sparkMinE);
+
                     return (
                       <div
                         key={idx}
-                        className={`p-4 rounded-2xl bg-white dark:bg-slate-900 border transition-all shadow-xs space-y-3 ${
+                        className={`p-4 rounded-xl bg-white dark:bg-slate-900 border transition-colors space-y-3.5 ${
                           isSelected
-                            ? 'ring-2 ring-indigo-500 border-indigo-500 bg-indigo-50/15 dark:bg-indigo-950/25'
+                            ? 'ring-2 ring-indigo-500 border-indigo-500'
                             : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                         }`}
                       >
-                      {/* Climb Card Header */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80 pb-3">
-                        <div className="flex items-center gap-2.5 flex-wrap">
-                          <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-black text-xs flex items-center justify-center shrink-0">
-                            #{climb.index + 1}
+                        {/* Climb Card Header */}
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800/80 pb-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className="w-8 h-8 rounded-lg text-white font-mono font-bold text-xs flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: climb.hexColor || getClimbHexColor(climb.categoryLabel) }}
+                            >
+                              #{climb.index + 1}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h5 className="text-sm font-bold text-slate-900 dark:text-white">
+                                  Anstieg #{climb.index + 1} · {climb.categoryLabel}
+                                </h5>
+                                {realTel && (
+                                  <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                                    FIETS {realTel.fietsScore}
+                                  </span>
+                                )}
+                                {scanState.status === 'done' && historyMatchCount > 0 && (
+                                  <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
+                                    <Trophy className="w-3 h-3" />
+                                    {historyMatchCount} Historien-Match{historyMatchCount === 1 ? '' : 'es'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                km {climb.startKm} → {climb.endKm} ({climb.distanceKm} km) · {Math.round(climb.startElevationM)}m → {Math.round(climb.endElevationM)}m
+                              </p>
+                            </div>
                           </div>
-                          <div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h5 className="text-sm font-black text-slate-900 dark:text-white">
-                                Anstieg #{climb.index + 1}
-                              </h5>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-black tracking-tight ${climb.categoryColor}`}>
-                                {climb.categoryLabel}
+
+                          {/* Interactive Action Buttons */}
+                          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                const nextOpen = !isHistoryOpen;
+                                setOpenHistoryClimbMap((prev) => ({ ...prev, [climb.index]: nextOpen }));
+                                if (nextOpen && scanState.status === 'idle') {
+                                  void scanClimbHistory(climb, 85);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                isHistoryOpen
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                              }`}
+                              title="Alte Aktivitäten nach diesem Anstieg durchsuchen und vergleichen"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                              <span>
+                                Historie vergleichen
+                                {scanState.status === 'done' ? ` (${historyMatchCount})` : ''}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic();
+                                setHighlightedClimbIndex(isSelected ? null : climb.index);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              <TrendingUp className="w-3.5 h-3.5" />
+                              <span>{isSelected ? 'Im Profil aktiv' : 'Profil'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setOpen3DClimbMap(prev => ({ ...prev, [climb.index]: !prev[climb.index] }));
+                              }}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                open3DClimbMap[climb.index]
+                                  ? 'bg-violet-600 text-white'
+                                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              <Layers className="w-3.5 h-3.5" />
+                              <span>3D-Profil</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleFocusClimb(climb)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                              title="Auf Karte zentrieren & anzoomen"
+                            >
+                              <Crosshair className="w-3.5 h-3.5 text-indigo-500" />
+                              <span>Karte</span>
+                            </button>
+
+                            {onAddTextMarker && (
+                              <button
+                                type="button"
+                                onClick={() => handleAddClimbMarkers(climb)}
+                                disabled={addedPois[`climb-${climb.index}`]}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                  addedPois[`climb-${climb.index}`]
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                                }`}
+                                title="Start- und Gipfelmarker auf Karte setzen"
+                              >
+                                {addedPois[`climb-${climb.index}`] ? (
+                                  <>
+                                    <CheckCircle className="w-3.5 h-3.5" />
+                                    <span>Marker</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>POI</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Real Recorded vs Modeled Telemetry Grid + Mini Gradient Sparkline */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                          <div className="lg:col-span-9 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs font-mono tabular-nums">
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">Höhengewinn</span>
+                              <span className="font-black text-emerald-600 dark:text-emerald-400 text-sm">
+                                +{Math.round(climb.ascentMeters)} m
                               </span>
                             </div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              km {climb.startKm} → km {climb.endKm} ({climb.distanceKm} km Streckenlänge)
-                            </p>
+
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">Ø / 100m Rampe</span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {climb.avgGradePercent}% / <span className="text-rose-500">{realTel ? realTel.steepest100mGradePct : climb.maxGradePercent}%</span>
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">
+                                {realTel?.actualMovingSec ? 'Ist-Zeit (Netto)' : 'Prognose-Zeit'}
+                              </span>
+                              <span className="font-black text-indigo-600 dark:text-indigo-400 text-sm">
+                                {formatSecondsToTime(realTel?.actualMovingSec ?? climb.estimatedTimeSeconds)}
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">
+                                {realTel?.actualVam ? 'Ist-VAM' : 'Modell-VAM'}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {realTel?.actualVam ?? climb.vam} m/h
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">
+                                {activityType === 'running'
+                                  ? realTel?.actualGapPaceFormatted
+                                    ? 'Ist-Pace / GAP'
+                                    : 'Tempo'
+                                  : realTel?.actualAvgPowerW
+                                  ? 'Ist-Leistung'
+                                  : 'W/kg / Ziel'}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {activityType === 'running'
+                                  ? realTel?.actualPaceFormatted
+                                    ? `${realTel.actualPaceFormatted}`
+                                    : `${realTel?.actualSpeedKmh ?? '–'} km/h`
+                                  : realTel?.actualAvgPowerW
+                                  ? `${realTel.actualAvgPowerW} W`
+                                  : realTel?.actualWkg
+                                  ? `${realTel.actualWkg} W/kg`
+                                  : climb.estimatedPowerWatts
+                                  ? `~${climb.estimatedPowerWatts} W`
+                                  : '–'}
+                              </span>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50">
+                              <span className="font-sans text-[10px] text-slate-500 block">
+                                {realTel?.actualAvgHr ? 'Ø / Max Puls' : 'Pacing-Split'}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {realTel?.actualAvgHr
+                                  ? `${realTel.actualAvgHr} / ${realTel.actualMaxHr ?? '–'}`
+                                  : realTel?.pacingSplitPct !== null && realTel?.pacingSplitPct !== undefined
+                                  ? `${realTel.pacingSplitPct > 0 ? '+' : ''}${realTel.pacingSplitPct}%`
+                                  : '–'}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Interactive Buttons */}
-                        <div className="flex items-center gap-2 self-end sm:self-auto shrink-0 flex-wrap">
-                          <button
-                            onClick={() => {
-                              triggerHaptic();
-                              setHighlightedClimbIndex(isSelected ? null : climb.index);
-                            }}
-                            className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-                            }`}
-                            title="Anstieg im Höhenprofil markieren"
-                          >
-                            <TrendingUp className="w-3.5 h-3.5" />
-                            <span>{isSelected ? 'Hervorgehoben' : 'Im Profil zeigen'}</span>
-                          </button>
-
-                          <button
-                            onClick={() => {
-                              triggerHaptic('light');
-                              setOpen3DClimbMap(prev => ({ ...prev, [climb.index]: !prev[climb.index] }));
-                            }}
-                            className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                              open3DClimbMap[climb.index]
-                                ? 'bg-violet-600 text-white shadow-xs'
-                                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-                            }`}
-                            title="Interaktives 3D-Bergprofil (Veloviewer-Stil) ein-/ausblenden"
-                          >
-                            <Layers className="w-3.5 h-3.5" />
-                            <span>3D-Bergprofil</span>
-                          </button>
-
-                          <button
-                            onClick={() => handleFocusClimb(climb)}
-                            className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-                            title="Auf Karte zentrieren & anzoomen"
-                          >
-                            <Crosshair className="w-3.5 h-3.5 text-indigo-500" />
-                            <span>Auf Karte zeigen</span>
-                          </button>
-
-                          {onAddTextMarker && (
-                            <button
-                              onClick={() => handleAddClimbMarkers(climb)}
-                              disabled={addedPois[`climb-${climb.index}`]}
-                              className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                                addedPois[`climb-${climb.index}`]
-                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                                  : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
-                              }`}
-                              title="Start- und Gipfelmarker auf Karte setzen"
-                            >
-                              {addedPois[`climb-${climb.index}`] ? (
-                                <>
-                                  <CheckCircle className="w-3.5 h-3.5" />
-                                  <span>Marker gesetzt</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Als POI-Marker</span>
-                                </>
-                              )}
-                            </button>
+                          {/* Mini Gradient-Colored SVG Sparkline */}
+                          {spark.length >= 2 && (
+                            <div className="lg:col-span-3 h-14 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 p-1.5">
+                              <svg viewBox="0 0 160 44" className="w-full h-full overflow-visible" aria-hidden="true">
+                                {spark.slice(0, -1).map((pt, sIdx) => {
+                                  const next = spark[sIdx + 1];
+                                  const x1 = (pt.progressPct / 100) * 160;
+                                  const x2 = (next.progressPct / 100) * 160;
+                                  const y1 = 40 - ((pt.ele - sparkMinE) / sparkSpan) * 34;
+                                  const y2 = 40 - ((next.ele - sparkMinE) / sparkSpan) * 34;
+                                  const g = (pt.gradePct + next.gradePct) * 0.5;
+                                  const fill =
+                                    g >= 14 ? '#991b1b' : g >= 10 ? '#ef4444' : g >= 7 ? '#f97316' : g >= 4 ? '#f59e0b' : '#10b981';
+                                  return (
+                                    <polygon
+                                      key={sIdx}
+                                      points={`${x1},42 ${x1},${y1} ${x2},${y2} ${x2},42`}
+                                      fill={fill}
+                                      fillOpacity={0.75}
+                                    />
+                                  );
+                                })}
+                              </svg>
+                            </div>
                           )}
                         </div>
-                      </div>
 
-                      {/* Climb Metrics Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">Höhenunterschied</span>
-                          <span className="font-black text-emerald-600 dark:text-emerald-400 text-sm">
-                            +{Math.round(climb.ascentMeters)} m
-                          </span>
-                        </div>
+                        {/* Stacked 5-Band Slope Distribution & Pacing Note */}
+                        {realTel && (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>
+                                Steigungsverteilung
+                                {realTel.pacingLabel && realTel.pacingSplitPct !== null && (
+                                  <>
+                                    <span aria-hidden="true"> · </span>
+                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                      Pacing 2. vs. 1. Hälfte: {realTel.pacingSplitPct > 0 ? '+' : ''}
+                                      {realTel.pacingSplitPct}% ({realTel.pacingLabel === 'negative' ? 'Negativ-Split' : realTel.pacingLabel === 'even' ? 'Gleichmäßig' : 'Positiv-Split'})
+                                    </span>
+                                  </>
+                                )}
+                              </span>
+                              <div className="flex items-center gap-2 font-mono tabular-nums text-[10px]">
+                                {realTel.slopeDistribution
+                                  .filter((b) => b.sharePct > 0)
+                                  .map((b) => (
+                                    <span key={b.id} className="inline-flex items-center gap-1">
+                                      <span className="w-2 h-2 rounded-xs inline-block" style={{ backgroundColor: b.color }} />
+                                      <span>{b.label}: {b.sharePct}%</span>
+                                    </span>
+                                  ))}
+                              </div>
+                            </div>
+                            <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex gap-0.5">
+                              {realTel.slopeDistribution.map((b) =>
+                                b.sharePct > 0 ? (
+                                  <div
+                                    key={b.id}
+                                    style={{ width: `${b.sharePct}%`, backgroundColor: b.color }}
+                                    className="h-full first:rounded-l-full last:rounded-r-full"
+                                    title={`${b.label}: ${b.distanceKm} km (${b.sharePct}%)`}
+                                  />
+                                ) : null
+                              )}
+                            </div>
+                          </div>
+                        )}
 
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">Start → Gipfel</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            {Math.round(climb.startElevationM)}m → {Math.round(climb.endElevationM)}m
-                          </span>
-                        </div>
+                        {/* Isometric 3D Climb Profile Wall */}
+                        {open3DClimbMap[climb.index] && (
+                          <div className="pt-2">
+                            <Climb3DProfileCard
+                              climb={climb}
+                              trackPoints={track.points}
+                              ftp={customFtp}
+                              riderWeight={customWeight}
+                              onHoverSegment={(lat, lng) => onSelectTrackPoint?.(lat, lng)}
+                            />
+                          </div>
+                        )}
 
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">Ø / Max Steigung</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            {climb.avgGradePercent}% / <span className="text-rose-500 font-black">{climb.maxGradePercent}%</span>
-                          </span>
-                        </div>
-
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">
-                            {(activityType === 'running' || analysis.activityType === 'running') ? 'Prognose Laufzeit' : 'Prognose Fahrzeit'}
-                          </span>
-                          <span className="font-black text-indigo-600 dark:text-indigo-400 text-sm">
-                            {formatSecondsToTime(climb.estimatedTimeSeconds)}
-                          </span>
-                        </div>
-
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">
-                            {(activityType === 'cycling' && analysis.activityType !== 'running') ? 'Zielleistung' : 'Lauf-Pace'}
-                          </span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            {climb.estimatedPowerWatts ? `~${climb.estimatedPowerWatts} W` : 'Pacing Z3'}
-                          </span>
-                        </div>
-
-                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                          <span className="text-[10px] text-slate-400 block mb-0.5">Steigrate (VAM)</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            ~{climb.vam} m/h
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Visual Gradient Bar & Description */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                          <span className="italic">{climb.categoryDescription}</span>
-                          <span className="font-bold text-slate-700 dark:text-slate-300">
-                            Steigungsprofil {climb.avgGradePercent}%
-                          </span>
-                        </div>
-                        <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              climb.avgGradePercent > 10
-                                ? 'bg-gradient-to-r from-rose-500 to-red-600'
-                                : climb.avgGradePercent > 6
-                                ? 'bg-gradient-to-r from-amber-500 to-rose-500'
-                                : 'bg-gradient-to-r from-emerald-500 to-amber-500'
-                            }`}
-                            style={{ width: `${Math.min(100, (climb.avgGradePercent / 15) * 100)}%` }}
+                        {/* Historical Activity Climb Comparison Drawer */}
+                        {isHistoryOpen && (
+                          <ClimbHistoryComparisonPanel
+                            climbIndex={climb.index}
+                            climbLabel={climb.categoryLabel}
+                            activityType={activityType}
+                            scanState={scanState}
+                            onScan={(tol) => {
+                              void scanClimbHistory(climb, tol);
+                            }}
                           />
-                        </div>
+                        )}
                       </div>
-
-                      {/* Isometric 3D Climb Profile Wall */}
-                      {open3DClimbMap[climb.index] && (
-                        <div className="pt-2">
-                          <Climb3DProfileCard
-                            climb={climb}
-                            trackPoints={track.points}
-                            ftp={customFtp}
-                            riderWeight={customWeight}
-                            onHoverSegment={(lat, lng) => onSelectTrackPoint?.(lat, lng)}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
               ) : (
-                <div className="p-8 text-center rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="w-12 h-12 rounded-2xl bg-slate-200 dark:bg-slate-700 text-slate-500 flex items-center justify-center mx-auto mb-2">
+                <div className="p-8 text-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="w-12 h-12 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-500 flex items-center justify-center mx-auto mb-2">
                     <Mountain className="w-6 h-6" />
                   </div>
                   <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">
@@ -2487,6 +2975,23 @@ GPX Route Master Pro`;
                   </div>
                 )}
 
+                {/* Interactive Linked Elevation Chart in Splits Tab */}
+                {elevationData.length > 1 && (
+                  <IntensiveElevationChart
+                    data={elevationData}
+                    climbs={analysis.climbs}
+                    minElevation={analysis.minElevation}
+                    maxElevation={analysis.maxElevation}
+                    highlightedClimbIndex={highlightedClimbIndex}
+                    onSelectClimb={setHighlightedClimbIndex}
+                    highlightedSplit={highlightedSplit}
+                    onClearSplit={() => setHighlightedSplitIndex(null)}
+                    showClimbHighlights={showClimbHighlights}
+                    onToggleClimbHighlights={() => setShowClimbHighlights((prev) => !prev)}
+                    title="Höhenprofil verknüpft mit Etappen-Splits (Zeile klicken zum Markieren)"
+                  />
+                )}
+
                 {/* Diagram 6: Speed / Pace & Heart Rate by Gradient Buckets */}
                 {gradientBuckets.length > 0 && (
                   <div className="bg-white dark:bg-slate-900/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
@@ -2570,13 +3075,20 @@ GPX Route Master Pro`;
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-medium">
                       {realSplits.map((split) => {
                         const isFastest = fastestSplit && fastestSplit.splitIndex === split.splitIndex;
+                        const isHighlightedSplit = highlightedSplitIndex === split.splitIndex;
                         const pctBar = Math.min(100, Math.max(12, Math.round((split.avgSpeedKmh / maxSpeedInSplits) * 100)));
 
                         return (
                           <tr
                             key={split.splitIndex}
-                            className={`transition-colors text-slate-800 dark:text-slate-200 ${
-                              isFastest
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setHighlightedSplitIndex(isHighlightedSplit ? null : split.splitIndex);
+                            }}
+                            className={`transition-colors cursor-pointer text-slate-800 dark:text-slate-200 ${
+                              isHighlightedSplit
+                                ? 'bg-sky-50 dark:bg-sky-950/45 ring-1 ring-inset ring-sky-400/70'
+                                : isFastest
                                 ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/35'
                                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                             }`}
@@ -2717,7 +3229,8 @@ GPX Route Master Pro`;
                             <td className="p-2.5 text-right font-sans">
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   triggerHaptic('light');
                                   if (onSelection) {
                                     onSelection(split.bounds);
@@ -2725,10 +3238,10 @@ GPX Route Master Pro`;
                                   onClose();
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                title={`Kilometer-Abschnitt km ${split.startKm}–${split.endKm} auf Karte & im Höhenprofil markieren`}
+                                title={`Kilometer-Abschnitt km ${split.startKm}–${split.endKm} auf Karte anzoomen`}
                               >
                                 <Crosshair className="w-3 h-3" />
-                                <span>Fokus</span>
+                                <span>Karte</span>
                               </button>
                             </td>
                           </tr>
@@ -3633,24 +4146,29 @@ GPX Route Master Pro`;
             <PrintReportTab
               track={track}
               analysis={analysis}
+              activityType={activityType}
+              ftp={customFtp}
+              weightKg={customWeight}
+              maxHr={customMaxHr}
+              temperatureC={customTemp}
+              estimatedSpeedKmh={estimatedSpeed}
+              climbHistoryByIndex={climbHistoryForReport}
             />
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <div className="flex items-center gap-1.5 font-medium">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-            <span>
-              {activityType === 'running'
-                ? 'Laufmodell basiert auf biomechanischer Gravitations- & Leistungskurve'
-                : 'Streckenmodell basiert auf physikalischer Gravitations- & Leistungskurve'}
-            </span>
-          </div>
+        <div className="px-4 sm:px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 shrink-0">
+          <span className="truncate">
+            {activityType === 'running'
+              ? 'Laufanalyse · Minetti-GAP, Kritische Geschwindigkeit & Telemetrie'
+              : 'Streckenanalyse · Leistungsphysik, Bergwertungen & Historien-Vergleich'}
+          </span>
 
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-2 min-h-[44px] min-w-[90px] flex items-center justify-center rounded-xl font-bold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+            className="px-4 py-2 min-h-[40px] min-w-[90px] flex items-center justify-center rounded-lg font-semibold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors cursor-pointer shrink-0 ml-3"
           >
             Schließen
           </button>

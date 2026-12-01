@@ -63,6 +63,7 @@ import { calculateSurfaceStatsFromPoints, hydratePointsWithSurface } from "./uti
 import { sanitizeMetadataRecursive, sanitizePlainText, sanitizeTextMarkers } from "./utils/trackSanitizer.js";
 import { safeJsonParse, safeStringifyOrFallback } from "./domain/serialization/safeJson.js";
 import { performLocalIntensiveAnalysis, calculateCumulativeDistances, formatSecondsToTime } from "./utils/intensiveAnalysis.js";
+import { matchClimbAgainstActivity, type ClimbFingerprint, type HistoricalClimbAttempt } from "./utils/climbHistoryMatcher.js";
 import {
   getGarminPersonalApiStatus,
   purgeLegacyPersistentGarminSecrets,
@@ -1619,6 +1620,155 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
     } catch (err: any) {
       console.error("Error searching library by bounds:", err);
       res.status(500).json({ success: false, error: safeServerError(err, "Failed to search library by bounds") });
+    }
+  });
+
+  // Historical Climb Matcher API: Scan stored Garmin activities & GPX library tracks for past efforts on the same climb
+  app.post("/api/climbs/match-history", (req, res) => {
+    try {
+      const body = req.body || {};
+      const fp = body.fingerprint as Partial<ClimbFingerprint> | undefined;
+      if (
+        !fp ||
+        !fp.startPoint ||
+        !fp.peakPoint ||
+        !fp.bounds ||
+        !Number.isFinite(Number(fp.startPoint.lat)) ||
+        !Number.isFinite(Number(fp.startPoint.lng)) ||
+        !Number.isFinite(Number(fp.peakPoint.lat)) ||
+        !Number.isFinite(Number(fp.peakPoint.lng)) ||
+        !Number.isFinite(Number(fp.bounds.minLat)) ||
+        !Number.isFinite(Number(fp.bounds.maxLat)) ||
+        !Number.isFinite(Number(fp.bounds.minLng)) ||
+        !Number.isFinite(Number(fp.bounds.maxLng))
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: "Ungültiger Anstiegs-Fingerabdruck (Koordinaten oder Grenzen fehlen)."
+        });
+      }
+
+      const toleranceMeters = Math.max(
+        25,
+        Math.min(250, Number.isFinite(Number(body.toleranceMeters)) ? Number(body.toleranceMeters) : 85)
+      );
+      const weightKg = Math.max(
+        40,
+        Math.min(150, Number.isFinite(Number(body.weightKg)) ? Number(body.weightKg) : 75)
+      );
+      const excludeTrackId = typeof body.excludeTrackId === "string" ? body.excludeTrackId.trim() : "";
+
+      const rawCheckpoints = Array.isArray(fp.checkpoints) ? fp.checkpoints.slice(0, 32) : [];
+      const sanitizedCheckpoints = rawCheckpoints
+        .filter((cp: any) => cp && Number.isFinite(Number(cp.lat)) && Number.isFinite(Number(cp.lng)))
+        .map((cp: any, idx: number) => ({
+          lat: Number(cp.lat),
+          lng: Number(cp.lng),
+          ele: Number.isFinite(Number(cp.ele)) ? Number(cp.ele) : undefined,
+          progressPct: Number.isFinite(Number(cp.progressPct))
+            ? Number(cp.progressPct)
+            : Math.round((idx / Math.max(1, rawCheckpoints.length - 1)) * 100)
+        }));
+
+      const normalizedFingerprint: ClimbFingerprint = {
+        climbIndex: Number.isFinite(Number(fp.climbIndex)) ? Number(fp.climbIndex) : 0,
+        categoryLabel: typeof fp.categoryLabel === "string" ? fp.categoryLabel.slice(0, 40) : "Anstieg",
+        startPoint: { lat: Number(fp.startPoint.lat), lng: Number(fp.startPoint.lng) },
+        peakPoint: { lat: Number(fp.peakPoint.lat), lng: Number(fp.peakPoint.lng) },
+        bounds: {
+          minLat: Number(fp.bounds.minLat),
+          maxLat: Number(fp.bounds.maxLat),
+          minLng: Number(fp.bounds.minLng),
+          maxLng: Number(fp.bounds.maxLng)
+        },
+        distanceKm: Math.max(0.1, Number.isFinite(Number(fp.distanceKm)) ? Number(fp.distanceKm) : 0.5),
+        ascentMeters: Math.max(0, Number.isFinite(Number(fp.ascentMeters)) ? Number(fp.ascentMeters) : 0),
+        avgGradePercent: Number.isFinite(Number(fp.avgGradePercent)) ? Number(fp.avgGradePercent) : 4,
+        checkpoints:
+          sanitizedCheckpoints.length >= 2
+            ? sanitizedCheckpoints
+            : [
+                { lat: Number(fp.startPoint.lat), lng: Number(fp.startPoint.lng), progressPct: 0 },
+                { lat: Number(fp.peakPoint.lat), lng: Number(fp.peakPoint.lng), progressPct: 100 }
+              ]
+      };
+
+      const padDeg = Math.max(0.0015, (toleranceMeters / 111000) * 1.8);
+      const minLat = normalizedFingerprint.bounds.minLat - padDeg;
+      const maxLat = normalizedFingerprint.bounds.maxLat + padDeg;
+      const minLng = normalizedFingerprint.bounds.minLng - padDeg;
+      const maxLng = normalizedFingerprint.bounds.maxLng + padDeg;
+
+      const garminRecords = getGarminActivitiesInBounds(minLat, maxLat, minLng, maxLng);
+      const trackRecords = getTracksInBounds(minLat, maxLat, minLng, maxLng);
+
+      const matches: HistoricalClimbAttempt[] = [];
+      let scannedActivitiesCount = 0;
+
+      // 1. Scan Garmin activities first (most accurate real timestamps + HR/Power sensors)
+      for (const act of garminRecords) {
+        const candidateId = `garmin-act-${act.id}`;
+        if (excludeTrackId && (candidateId === excludeTrackId || String(act.id) === excludeTrackId)) {
+          continue;
+        }
+        if (!act.points_json) continue;
+        const parsedPts = safeJsonParse<unknown[]>(act.points_json, []).data;
+        if (!Array.isArray(parsedPts) || parsedPts.length < 4) continue;
+        scannedActivitiesCount++;
+        const actType: "cycling" | "running" =
+          String(act.type || "").toLowerCase().includes("run") ? "running" : "cycling";
+        const found = matchClimbAgainstActivity(
+          normalizedFingerprint,
+          {
+            id: candidateId,
+            name: act.name || "Garmin Aktivität",
+            source: "garmin",
+            date: act.date || "",
+            activityType: actType,
+            points: parsedPts
+          },
+          { toleranceMeters, weightKg, activityType: actType }
+        );
+        matches.push(...found);
+      }
+
+      // 2. Scan saved GPX library tracks
+      for (const rec of trackRecords) {
+        if (excludeTrackId && rec.id === excludeTrackId) continue;
+        if (!rec.points_json) continue;
+        const parsedPts = safeJsonParse<unknown[]>(rec.points_json, []).data;
+        if (!Array.isArray(parsedPts) || parsedPts.length < 4) continue;
+        scannedActivitiesCount++;
+        const recType: "cycling" | "running" =
+          rec.activity_type === "running" ? "running" : "cycling";
+        const found = matchClimbAgainstActivity(
+          normalizedFingerprint,
+          {
+            id: rec.id,
+            name: rec.name || "GPX Track",
+            source: "library",
+            date: rec.date_created || "",
+            activityType: recType,
+            points: parsedPts
+          },
+          { toleranceMeters, weightKg, activityType: recType }
+        );
+        matches.push(...found);
+      }
+
+      return res.json({
+        success: true,
+        toleranceMeters,
+        scannedActivitiesCount,
+        matchedCount: matches.length,
+        attempts: matches
+      });
+    } catch (err: any) {
+      console.error("Error matching historical climbs:", err);
+      return res.status(500).json({
+        success: false,
+        error: safeServerError(err, "Fehler beim Durchsuchen historischer Aktivitäten nach diesem Anstieg.")
+      });
     }
   });
 

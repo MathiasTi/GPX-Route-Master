@@ -394,7 +394,8 @@ export function runSportsMetricsEngineTests(): boolean {
 
   const cockpitSrc = fs.readFileSync(path.join(root, 'components/IntensiveTrackAnalysisModal.tsx'), 'utf8');
   assert(
-    cockpitSrc.includes("id=\"tab-cockpit-sports-metrics\"") &&
+    (cockpitSrc.includes('id="tab-cockpit-sports-metrics"') ||
+      cockpitSrc.includes("domId: 'tab-cockpit-sports-metrics'")) &&
       cockpitSrc.includes('<SportsMetricsTab'),
     'IntensiveTrackAnalysisModal.tsx wires dedicated Sport & Fitness metrics tab'
   );

@@ -22,7 +22,10 @@ import {
   Layers,
   Sparkles,
   X,
-  Filter
+  Filter,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -70,6 +73,7 @@ import type {
   CatalogActivityCategory,
   CatalogSource
 } from './ActivitiesManagerView';
+import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
 
 export type DashboardGranularity = 'week' | 'month' | 'year' | 'all';
 export type DashboardSportFilter = 'all' | 'cycling' | 'running' | 'hiking_other';
@@ -91,6 +95,7 @@ export interface ActivitiesDashboardViewProps {
     options?: { jumpToMap?: boolean; fitToTracks?: boolean; openStatsModal?: boolean }
   ) => void;
   onOpenActivitiesArchive: () => void;
+  onOpenFitnessCoach?: () => void;
   onOpenUploadPicker?: () => void;
   onOpenGarminSync?: () => void;
   onBackToMap: () => void;
@@ -455,7 +460,8 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
   ftp,
   userWeight,
   estimatedSpeed,
-  onLoadTracksToMap
+  onLoadTracksToMap,
+  onOpenFitnessCoach
 }) => {
   const appPrefs = useAppPreferences();
   const unitSystem = appPrefs.unitSystem;
@@ -474,6 +480,7 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
   const [tableSort, setTableSort] = useState<DashboardTableSort>('date-desc');
   const [chartFilter, setChartFilter] = useState<DashboardChartFilter | null>(null);
   const [efficiencyScope, setEfficiencyScope] = useState<'period' | 'all'>('all');
+  const [isCoachBannerExpanded, setIsCoachBannerExpanded] = useState<boolean>(true);
 
   const fetchCatalog = useCallback(async () => {
     setIsLoading(true);
@@ -500,6 +507,29 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
   const allActivities = useMemo(() => {
     return catalogItems.filter((item) => item.source === 'garmin' && !isStopWatchType(item.rawType));
   }, [catalogItems]);
+
+  const weeklyCoachAdvice = useMemo(() => {
+    if (allActivities.length === 0) return null;
+    return analyzeDualSportTrainingAdvice({
+      activities: allActivities.slice(0, 80).map((item) => ({
+        id: item.id,
+        date: item.timestampIso || '',
+        type: item.rawType || item.activityCategory || 'cycling',
+        name: item.name || 'Aktivität',
+        distance: item.distanceKm || 0,
+        duration: item.durationSec || 0,
+        ascent: item.ascentM || 0,
+        avg_hr: item.avgHr ?? undefined
+      })),
+      athlete: {
+        ftp: ftp || 250,
+        weightKg: userWeight || 75,
+        age: 35,
+        maxHr: 185,
+        rhrBaseline: appPrefs.rhrBaseline ?? 55
+      }
+    });
+  }, [allActivities, ftp, userWeight, appPrefs.rhrBaseline]);
 
   // Enrich each activity with parsed date keys (YMD, ISO week, month, year)
   const indexedActivities = useMemo(() => {
@@ -1268,8 +1298,9 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                   type="button"
                   disabled={!canGoPrevPeriod}
                   onClick={() => canGoPrevPeriod && setSelectedPeriodKey(periodOptions[currentPeriodIndex + 1].key)}
-                  className="p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer touch-manipulation"
                   title={`Vorherige ${granularity === 'week' ? 'Woche' : granularity === 'month' ? 'Monat' : 'Jahr'}`}
+                  aria-label="Vorheriger Zeitraum"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -1279,7 +1310,7 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                   aria-label="Konkreten Zeitraum auswählen"
                   value={activePeriodOption?.key || ''}
                   onChange={(e) => setSelectedPeriodKey(e.target.value)}
-                  className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer shadow-2xs max-w-[260px] sm:max-w-[320px]"
+                  className="px-3 py-2 lg:py-1.5 min-h-[44px] lg:min-h-[36px] rounded-xl text-xs font-extrabold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer shadow-2xs max-w-[260px] sm:max-w-[320px]"
                 >
                   {periodOptions.map((opt) => (
                     <option key={opt.key} value={opt.key}>
@@ -1292,8 +1323,9 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                   type="button"
                   disabled={!canGoNextPeriod}
                   onClick={() => canGoNextPeriod && setSelectedPeriodKey(periodOptions[currentPeriodIndex - 1].key)}
-                  className="p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer touch-manipulation"
                   title={`Nächste ${granularity === 'week' ? 'Woche' : granularity === 'month' ? 'Monat' : 'Jahr'}`}
+                  aria-label="Nächster Zeitraum"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -1302,7 +1334,7 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                   <button
                     type="button"
                     onClick={() => setSelectedPeriodKey(periodOptions[0].key)}
-                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-2 lg:py-1.5 min-h-[44px] lg:min-h-[36px] rounded-xl text-xs font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer whitespace-nowrap"
                   >
                     Aktuell
                   </button>
@@ -1367,40 +1399,158 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
           </div>
         ) : (
           <>
+            {/* Weekly Running & Cycling Coaching Banner */}
+            {weeklyCoachAdvice && (
+              <section
+                id="activities-weekly-coach-banner"
+                aria-label="Wöchentlicher Trainings-Fokus für Laufen und Radfahren"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        7-Tage Trainings-Fokus (Laufen &amp; Rad)
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                        Lauf {formatDistance(weeklyCoachAdvice.weeklyDashboardSummary.run7dKm, unitSystem, lang, 1)} · Rad {formatDistance(weeklyCoachAdvice.weeklyDashboardSummary.bike7dKm, unitSystem, lang, 1)} · {weeklyCoachAdvice.weeklyDashboardSummary.total7dHours.toFixed(1)} h · {weeklyCoachAdvice.weeklyDashboardSummary.total7dTss} TSS
+                      </span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                      {weeklyCoachAdvice.weeklyDashboardSummary.headline}
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onOpenFitnessCoach && (
+                      <button
+                        type="button"
+                        id="btn-dashboard-open-fitness-coach"
+                        onClick={onOpenFitnessCoach}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors cursor-pointer"
+                      >
+                        <Target className="w-3.5 h-3.5" />
+                        <span>Fitness-Coach öffnen</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsCoachBannerExpanded((v) => !v)}
+                      aria-expanded={isCoachBannerExpanded}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      title={isCoachBannerExpanded ? 'Details einklappen' : 'Details ausklappen'}
+                    >
+                      {isCoachBannerExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {isCoachBannerExpanded && (
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 space-y-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Nächster Impuls
+                      </span>
+                      <p className="text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
+                        {weeklyCoachAdvice.weeklyDashboardSummary.focusAction}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {weeklyCoachAdvice.crossTrainingSynergy.badge}
+                      </p>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 space-y-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Letzte Einheiten
+                      </span>
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        <strong className="text-slate-900 dark:text-white">Lauf:</strong>{' '}
+                        {weeklyCoachAdvice.weeklyDashboardSummary.latestNamedRun
+                          ? weeklyCoachAdvice.weeklyDashboardSummary.latestNamedRun.summaryText
+                          : 'Kein Lauf in 28 Tagen'}
+                      </p>
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        <strong className="text-slate-900 dark:text-white">Rad:</strong>{' '}
+                        {weeklyCoachAdvice.weeklyDashboardSummary.latestNamedRide
+                          ? weeklyCoachAdvice.weeklyDashboardSummary.latestNamedRide.summaryText
+                          : 'Keine Ausfahrt in 28 Tagen'}
+                      </p>
+                    </div>
+
+                    <div
+                      className={`p-3 rounded-xl border space-y-1 ${
+                        weeklyCoachAdvice.weeklyDashboardSummary.topWarning
+                          ? weeklyCoachAdvice.weeklyDashboardSummary.topWarning.severity === 'critical'
+                            ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200'
+                            : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+                          : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-700/60 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {weeklyCoachAdvice.weeklyDashboardSummary.topWarning ? (
+                        <>
+                          <span className="font-bold flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{weeklyCoachAdvice.weeklyDashboardSummary.topWarning.title}</span>
+                          </span>
+                          <span className="block font-mono tabular-nums text-[11px] opacity-90">
+                            {weeklyCoachAdvice.weeklyDashboardSummary.topWarning.metricBadge}
+                          </span>
+                          <p className="text-[11px] opacity-90 leading-relaxed">
+                            {weeklyCoachAdvice.weeklyDashboardSummary.topWarning.detail}
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
+                            Belastungs-Status: Stabil
+                          </span>
+                          <p className="text-xs leading-relaxed">
+                            Keine Überlastungs- oder Grey-Zone-Warnungen aktiv. Laufen ({weeklyCoachAdvice.running.readinessScore}/100) und Rad ({weeklyCoachAdvice.cycling.readinessScore}/100) sind sauber ausbalanciert.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* 8-Card KPI Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="activities-dashboard-kpis">
               {/* 1. Gefahrene Kilometer (Rad) */}
               {(() => {
                 const delta = granularity !== 'all' ? formatDeltaKm(periodStats.cyclingKm, prevStats.cyclingKm, unitSystem) : null;
                 return (
-                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-blue-200/80 dark:border-blue-900/50 shadow-xs flex flex-col justify-between gap-2">
+                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+                        <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200/70 dark:border-blue-800/60">
                           <Bike className="w-4 h-4" />
                         </div>
                         <div>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                             Gefahrene Kilometer (Rad)
                           </span>
-                          <span className="text-xl font-black font-mono tabular-nums text-blue-700 dark:text-blue-300">
+                          <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
                             {formatDistance(periodStats.cyclingKm, unitSystem, lang, 1)}
                           </span>
                         </div>
                       </div>
                       {delta && (
                         <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full font-mono ${
+                          className={`text-xs font-semibold font-mono tabular-nums ${
                             delta.positive
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {delta.text}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span>{periodStats.cyclingCount} Ausfahrten</span>
                       <span>
                         Ø {periodStats.cyclingCount > 0 ? formatDistance(periodStats.cyclingKm / periodStats.cyclingCount, unitSystem, lang, 1) : formatDistance(0, unitSystem, lang, 1)}/Tour
@@ -1414,34 +1564,34 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
               {(() => {
                 const delta = granularity !== 'all' ? formatDeltaKm(periodStats.totalKm, prevStats.totalKm, unitSystem) : null;
                 return (
-                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2">
+                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+                        <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200/70 dark:border-indigo-800/60">
                           <TrendingUp className="w-4 h-4" />
                         </div>
                         <div>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                             Gesamt-Kilometer
                           </span>
-                          <span className="text-xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                          <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
                             {formatDistance(periodStats.totalKm, unitSystem, lang, 1)}
                           </span>
                         </div>
                       </div>
                       {delta && (
                         <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full font-mono ${
+                          className={`text-xs font-semibold font-mono tabular-nums ${
                             delta.positive
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {delta.text}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span>{periodStats.count} Einheiten gesamt</span>
                       {periodCompareNoun && <span>vs. {periodCompareNoun}</span>}
                     </div>
@@ -1457,34 +1607,34 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                     ? formatPaceFromSecPerKm(periodStats.runningDurationSec / periodStats.runningKm, unitSystem, true)
                     : periodStats.runningPaceLabel;
                 return (
-                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-orange-200/80 dark:border-orange-900/50 shadow-xs flex flex-col justify-between gap-2">
+                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-orange-100 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400">
+                        <div className="p-2 rounded-xl bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border border-orange-200/70 dark:border-orange-800/60">
                           <Footprints className="w-4 h-4" />
                         </div>
                         <div>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                             Gelaufene Kilometer
                           </span>
-                          <span className="text-xl font-black font-mono tabular-nums text-orange-700 dark:text-orange-300">
+                          <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
                             {formatDistance(periodStats.runningKm, unitSystem, lang, 1)}
                           </span>
                         </div>
                       </div>
                       {delta && (
                         <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full font-mono ${
+                          className={`text-xs font-semibold font-mono tabular-nums ${
                             delta.positive
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {delta.text}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span>{periodStats.runningCount} Läufe</span>
                       <span>Ø Pace {runPaceDisplay}</span>
                     </div>
@@ -1501,34 +1651,34 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                 const climbRatioUnit = `${elevationUnit(unitSystem, lang)}/${distanceUnit(unitSystem)}`;
                 const vamText = formatVam(periodStats.vam, unitSystem, lang);
                 return (
-                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 shadow-xs flex flex-col justify-between gap-2">
+                  <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                        <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60">
                           <Mountain className="w-4 h-4" />
                         </div>
                         <div>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                             Höhenmeter (Anstieg)
                           </span>
-                          <span className="text-xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                          <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
                             {formatElevation(periodStats.ascentM, unitSystem, lang, true)}
                           </span>
                         </div>
                       </div>
                       {granularity !== 'all' && (
                         <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full font-mono ${
+                          className={`text-xs font-semibold font-mono tabular-nums ${
                             ascDiff >= 0
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {formatElevation(ascDiff, unitSystem, lang, true)}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800">
                       <span>-{Math.round(convertElevation(periodStats.descentM, unitSystem)).toLocaleString(locale)} {elevationUnit(unitSystem, lang)} Abstieg</span>
                       <span>{climbDensity} {climbRatioUnit} · {vamText}</span>
                     </div>

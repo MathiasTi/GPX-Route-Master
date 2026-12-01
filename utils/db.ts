@@ -555,10 +555,37 @@ function runInitDbStatements() {
     const hasV290 = (checkStmt.get('2.9.0') as { count: number }).count > 0;
     if (!hasV290) {
       const insertStmt = db.prepare('INSERT INTO app_version (version, updated_at, changelog) VALUES (?, ?, ?)');
-      insertStmt.run('2.9.0', new Date().toISOString(), 'Google & Apple Authentifizierung (OAuth 2.0 / OIDC) & Mandantenfähige Nutzerisolation: Verpflichtendes Login-Gate mit Google- und Apple-Anmeldung, kryptographisch gesicherten Sitzungen und strikter Trennung von GPX-Bibliothek, Garmin-Aktivitäten, Gesundheitsdaten und Nutzereinstellungen pro Konto.');
-    } else {
-      const updateStmt = db.prepare('UPDATE app_version SET updated_at = ? WHERE version = ?');
-      updateStmt.run(new Date().toISOString(), '2.9.0');
+      insertStmt.run('2.9.0', '2026-09-01T00:00:00.000Z', 'Zugangsschutz & Mandantentrennung: Passwortgeschützte Sitzungen, CSRF-Absicherung und isolierte Speicherung für GPX-Bibliothek, Garmin-Aktivitäten, Gesundheitsdaten und Nutzereinstellungen.');
+    }
+
+    const hasV2100 = (checkStmt.get('2.10.0') as { count: number }).count > 0;
+    if (!hasV2100) {
+      const insertStmt = db.prepare('INSERT INTO app_version (version, updated_at, changelog) VALUES (?, ?, ?)');
+      insertStmt.run('2.10.0', '2026-11-15T00:00:00.000Z', 'Dual-Sport Trainingsberatung (Laufen & Radfahren) & UI-Optimierung: Getrennte Running- und Cycling-Coach-Karten, 7/14-Tage Belastungs- und Erholungsanalyse, Aero-Decoupling, konkrete Pace-/Watt-/HF-Ziele sowie verbesserte mobile Navigation.');
+    }
+
+    const hasV2110 = (checkStmt.get('2.11.0') as { count: number }).count > 0;
+    if (!hasV2110) {
+      const insertStmt = db.prepare('INSERT INTO app_version (version, updated_at, changelog) VALUES (?, ?, ?)');
+      insertStmt.run('2.11.0', new Date().toISOString(), 'Auto-Deploy Härtung, automatische Build-Nummer & Upgrade-Diagnose: Automatisch hochzählende Git-Build-Nummer (#N) und Live-Commit in Sidebar & Über-Dialog, sichere Selbst-Updates und Auto-Stash im Deploy-Skript, intelligente Docker/Native-Erkennung sowie persistierter Auto-Deploy-Status.');
+    }
+
+    // Auto-record current package.json version once if a newer release is deployed
+    try {
+      const pkgPath = path.join(process.cwd(), 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const pkgVer = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+        if (/^\d+\.\d+\.\d+$/.test(pkgVer)) {
+          const hasCurrent = (checkStmt.get(pkgVer) as { count: number }).count > 0;
+          if (!hasCurrent) {
+            const insertStmt = db.prepare('INSERT INTO app_version (version, updated_at, changelog) VALUES (?, ?, ?)');
+            insertStmt.run(pkgVer, new Date().toISOString(), `Automatisch registriertes Release v${pkgVer}.`);
+          }
+        }
+      }
+    } catch {
+      // ignore package.json read errors
     }
   } catch (e) {
     console.error('Failed to seed app versions:', e);

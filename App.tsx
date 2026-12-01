@@ -29,6 +29,7 @@ import { arrayMove } from '@dnd-kit/sortable';
 import { AnimatePresence, motion } from 'motion/react';
 import type { AnalysisTab } from './components/IntensiveTrackAnalysisModal';
 import type { GarminDashboardTab } from './components/GarminDashboard';
+import type { FitnessDashboardTab } from './components/FitnessPerformanceAnalysis';
 import { MobileThumbBar } from './components/mobile/MobileThumbBar';
 import { MobileTelemetryPill } from './components/mobile/MobileTelemetryPill';
 import { MobileBottomNav } from './components/mobile/MobileBottomNav';
@@ -289,6 +290,7 @@ const App: React.FC = () => {
   const [fitnessPageInitialTab, setFitnessPageInitialTab] = useState<GarminDashboardTab>(() =>
     parseWorkspaceHash(window.location.hash).fitnessTab ?? 'overview'
   );
+  const [fitnessPerformanceInitialTab, setFitnessPerformanceInitialTab] = useState<FitnessDashboardTab | undefined>(undefined);
 
   const syncWorkspaceHash = useCallback((view: WorkspaceView, tab?: GarminDashboardTab) => {
     const nextHash = view === 'fitness' ? `#fitness/${tab || 'overview'}` : `#${view}`;
@@ -314,7 +316,8 @@ const App: React.FC = () => {
     }
   }, [syncWorkspaceHash]);
 
-  const openFitnessPage = useCallback((tab: GarminDashboardTab = 'overview') => {
+  const openFitnessPage = useCallback((tab: GarminDashboardTab = 'overview', perfTab?: FitnessDashboardTab) => {
+    setFitnessPerformanceInitialTab(perfTab);
     navigateWorkspace('fitness', tab);
   }, [navigateWorkspace]);
 
@@ -3523,6 +3526,7 @@ const App: React.FC = () => {
                   estimatedSpeed={estimatedSpeed}
                   onLoadTracksToMap={handleLoadCatalogTracksToMap}
                   onOpenActivitiesArchive={() => navigateWorkspace('activities')}
+                  onOpenFitnessCoach={() => openFitnessPage('performance', 'goals')}
                   onOpenUploadPicker={() => topbarUploadInputRef.current?.click()}
                   onOpenGarminSync={() => openSettingsModal('garmin')}
                   onBackToMap={() => navigateWorkspace('map')}
@@ -3543,6 +3547,7 @@ const App: React.FC = () => {
                 <GarminDashboard
                   variant="page"
                   initialTab={fitnessPageInitialTab}
+                  initialPerformanceTab={fitnessPerformanceInitialTab}
                   onTabChange={handleFitnessTabChange}
                   onClose={() => navigateWorkspace('map')}
                   onLoadTrack={(tr) => {
@@ -3770,7 +3775,7 @@ const App: React.FC = () => {
                       type="button"
                       id="btn-exit-3d-mode"
                       onClick={() => handleToggle3DMode()}
-                      className="absolute top-3 right-3 z-[450] min-h-[40px] px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 shadow-lg text-xs font-bold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                      className="absolute top-3 right-3 z-[450] min-h-[44px] lg:min-h-[40px] px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 shadow-lg text-xs font-bold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors touch-manipulation"
                       title="Zurück zur 2D-Kartenansicht (Taste 3)"
                     >
                       <MapIcon size={14} className="text-indigo-500" />

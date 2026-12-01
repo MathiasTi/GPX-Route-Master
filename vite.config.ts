@@ -1,4 +1,6 @@
+import fs from 'fs';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -7,10 +9,55 @@ import tailwindcss from '@tailwindcss/vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const resolveViteBuildMeta = () => {
+  const runGit = (args: string[]): string => {
+    try {
+      return execFileSync('git', ['-c', `safe.directory=${__dirname}`, ...args], {
+        cwd: __dirname,
+        timeout: 1500,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim();
+    } catch {
+      return '';
+    }
+  };
+
+  let appVersion = '2.11.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+      appVersion = pkg.version.trim();
+    }
+  } catch {
+    // ignore fallback
+  }
+
+  const pick = (val?: string) => {
+    const t = (val || '').trim();
+    return t && t.toLowerCase() !== 'unknown' ? t : '';
+  };
+
+  const buildNumber = pick(process.env.APP_BUILD_NUMBER) || runGit(['rev-list', '--count', 'HEAD']);
+  const buildCommit = pick(process.env.APP_GIT_COMMIT) || runGit(['rev-parse', '--short', 'HEAD']);
+  const buildTimeIso = pick(process.env.APP_BUILD_TIME) || new Date().toISOString();
+  const buildDateFormatted = new Date(buildTimeIso).toLocaleString('de-DE', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+
+  return { appVersion, buildNumber, buildCommit, buildTimeIso, buildDateFormatted };
+};
+
 export default defineConfig(({ mode, command }) => {
     const env = loadEnv(mode, '.', '');
     const rawAppUrl = process.env.APP_URL || env.APP_URL || '';
     const safeBuildAppUrl = command === 'build' && rawAppUrl.includes('ais-dev-') ? '' : rawAppUrl;
+    const buildMeta = resolveViteBuildMeta();
 
     return {
       server: {
@@ -72,14 +119,10 @@ export default defineConfig(({ mode, command }) => {
       define: {
         '__APP_URL__': JSON.stringify(safeBuildAppUrl),
         'process.env.APP_URL': JSON.stringify(safeBuildAppUrl),
-        'process.env.VITE_BUILD_DATE': JSON.stringify(new Date().toLocaleString('de-DE', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit'
-        }))
+        'process.env.VITE_APP_VERSION': JSON.stringify(buildMeta.appVersion),
+        'process.env.VITE_BUILD_NUMBER': JSON.stringify(buildMeta.buildNumber),
+        'process.env.VITE_BUILD_COMMIT': JSON.stringify(buildMeta.buildCommit),
+        'process.env.VITE_BUILD_DATE': JSON.stringify(buildMeta.buildDateFormatted)
       },
       resolve: {
         alias: {

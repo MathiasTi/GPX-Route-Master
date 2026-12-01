@@ -1390,7 +1390,26 @@ const Sidebar: React.FC<SidebarProps> = ({
     }
   };
   const [isAboutOpen, setIsAboutOpen] = useState(false);
-  const [latestBuildDate, setLatestBuildDate] = useState('');
+  const [liveBuild, setLiveBuild] = useState<{
+    version: string;
+    buildNumber: number | null;
+    commit: string;
+    branch: string;
+    buildTime: string;
+    runtimeMode: 'docker' | 'native';
+  }>(() => {
+    const envObj = (typeof process !== 'undefined' && process.env ? process.env : {}) as Record<string, string | undefined>;
+    const rawNum = envObj.VITE_BUILD_NUMBER || '';
+    const parsedNum = /^\d+$/.test(rawNum) ? Number.parseInt(rawNum, 10) : null;
+    return {
+      version: envObj.VITE_APP_VERSION || '2.11.0',
+      buildNumber: parsedNum,
+      commit: envObj.VITE_BUILD_COMMIT || '',
+      branch: '',
+      buildTime: envObj.VITE_BUILD_DATE || '',
+      runtimeMode: 'native'
+    };
+  });
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
   useEffect(() => {
@@ -1403,35 +1422,31 @@ const Sidebar: React.FC<SidebarProps> = ({
     };
   }, []);
 
-  // Load latest version on startup
+  // Load live running build metadata from /api/health on startup
   useEffect(() => {
-    const fetchLatestVersion = async () => {
+    let active = true;
+    const fetchLiveBuild = async () => {
       try {
-        const apiUrl = getApiUrl('/api/versions');
-        const res = await apiFetch(apiUrl);
+        const res = await apiFetch(getApiUrl('/api/health'), { cache: 'no-store' });
         if (!res.ok) return;
-        const text = await res.text();
-        if (!text || !text.trim().startsWith('{')) return;
-        const data = JSON.parse(text);
-        if (data.success && Array.isArray(data.versions) && data.versions.length > 0) {
-          try {
-            const dateObj = new Date(data.versions[0].updated_at);
-            setLatestBuildDate(dateObj.toLocaleString('de-DE', {
-              day: '2-digit',
-              month: '2-digit',
-              year: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit'
-            }));
-          } catch (err) {
-            setLatestBuildDate(data.versions[0].updated_at);
-          }
-        }
-      } catch (e) {
-        console.warn('Unable to load latest version in sidebar:', e);
+        const data = await res.json();
+        if (!active || !data || data.status !== 'ok') return;
+        setLiveBuild((prev) => ({
+          version: typeof data.version === 'string' && data.version.trim() ? data.version.trim() : prev.version,
+          buildNumber: typeof data.buildNumber === 'number' && Number.isInteger(data.buildNumber) ? data.buildNumber : prev.buildNumber,
+          commit: typeof data.commit === 'string' && data.commit.trim() && data.commit !== 'unknown' ? data.commit.trim() : prev.commit,
+          branch: typeof data.branch === 'string' && data.branch.trim() && data.branch !== 'unknown' ? data.branch.trim() : prev.branch,
+          buildTime: typeof data.buildTime === 'string' && data.buildTime.trim() ? data.buildTime.trim() : prev.buildTime,
+          runtimeMode: data.runtimeMode === 'docker' ? 'docker' : 'native'
+        }));
+      } catch {
+        // Keep bundled build metadata fallback silently
       }
     };
-    fetchLatestVersion();
+    fetchLiveBuild();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Auto-switch to Library tab when user draws a selection bound
@@ -1511,7 +1526,6 @@ const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div>
                 <h1 className="text-base font-bold tracking-tight whitespace-nowrap leading-none">GPX Master</h1>
-                <p className="text-[9px] text-slate-400 uppercase tracking-widest mt-1">OSM Pro Tools</p>
               </div>
             </div>
             
@@ -1519,8 +1533,9 @@ const Sidebar: React.FC<SidebarProps> = ({
               {onToggleTheme && (
                 <button 
                   onClick={onToggleTheme}
-                  className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition-all cursor-pointer shadow border border-slate-700/60 flex items-center justify-center group shrink-0"
+                  className="min-h-[44px] min-w-[44px] p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition-all cursor-pointer border border-slate-700/60 flex items-center justify-center group shrink-0 touch-manipulation"
                   title={isDark ? "In hellen Modus wechseln" : "In dunklen Modus wechseln"}
+                  aria-label={isDark ? "In hellen Modus wechseln" : "In dunklen Modus wechseln"}
                 >
                   {isDark ? (
                     <Sun className="w-4 h-4 text-amber-400 group-hover:rotate-45 transition-transform" />
@@ -1533,7 +1548,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   onClick={onLockApp}
-                  className="p-2 bg-slate-800 hover:bg-rose-950/80 text-slate-300 hover:text-rose-300 rounded-xl transition-all cursor-pointer shadow border border-slate-700/60 hover:border-rose-800/70 flex items-center justify-center shrink-0"
+                  className="min-h-[44px] min-w-[44px] p-2 bg-slate-800 hover:bg-rose-950/80 text-slate-300 hover:text-rose-300 rounded-xl transition-all cursor-pointer border border-slate-700/60 hover:border-rose-800/70 flex items-center justify-center shrink-0 touch-manipulation"
                   title="App sperren (Passwortschutz aktivieren)"
                   aria-label="App sperren"
                   id="btn-sidebar-lock-app"
@@ -2487,15 +2502,38 @@ const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                id="btn-footer-build-changelog"
-                onClick={() => setIsAboutOpen(true)}
-                className="text-[9.5px] font-mono font-semibold text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/40 px-2 py-0.5 rounded border border-slate-200/80 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-800 transition-colors cursor-pointer truncate max-w-[175px]"
-                title="Versionsverlauf & Changelog öffnen"
-              >
-                Build: {latestBuildDate || 'Changelog'}
-              </button>
+              {(() => {
+                const summaryParts: string[] = [];
+                if (liveBuild.version) summaryParts.push(`v${liveBuild.version.replace(/^v/i, '')}`);
+                if (liveBuild.buildNumber !== null) summaryParts.push(`#${liveBuild.buildNumber}`);
+                if (liveBuild.commit) summaryParts.push(liveBuild.commit.slice(0, 7));
+                const buildLabel = summaryParts.join(' · ') || 'Changelog';
+                const formattedTime = (() => {
+                  if (!liveBuild.buildTime) return '';
+                  const d = new Date(liveBuild.buildTime);
+                  return Number.isNaN(d.getTime())
+                    ? liveBuild.buildTime
+                    : d.toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+                })();
+                const tooltipParts = [
+                  liveBuild.buildNumber !== null ? `Build #${liveBuild.buildNumber}` : 'Live Build',
+                  liveBuild.commit ? `Commit ${liveBuild.commit}` : null,
+                  liveBuild.branch ? `Branch ${liveBuild.branch}` : null,
+                  liveBuild.runtimeMode === 'docker' ? 'Docker' : 'Native Node',
+                  formattedTime ? `Stand: ${formattedTime}` : null
+                ].filter(Boolean);
+                return (
+                  <button
+                    type="button"
+                    id="btn-footer-build-changelog"
+                    onClick={() => setIsAboutOpen(true)}
+                    className="text-[10px] font-mono tabular-nums font-semibold text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 px-1.5 py-0.5 rounded hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-colors cursor-pointer truncate max-w-[190px]"
+                    title={`${tooltipParts.join(' · ')} — Klick für Deploy-Diagnose & Changelog`}
+                  >
+                    {buildLabel}
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>

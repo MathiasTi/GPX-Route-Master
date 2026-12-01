@@ -1,6 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Calendar, GitCommit, Check, Save, Sparkles, RefreshCw, Layers, Terminal, Wifi, WifiOff, HardDrive, Trash2, Command } from 'lucide-react';
+import {
+  X,
+  Calendar,
+  GitCommit,
+  Check,
+  Save,
+  Sparkles,
+  RefreshCw,
+  Layers,
+  Terminal,
+  Wifi,
+  WifiOff,
+  HardDrive,
+  Trash2,
+  Command,
+  Server,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Clock,
+  Copy
+} from 'lucide-react';
 import { getApiUrl, apiFetch } from '../utils/api';
 import { getSWCacheStats, clearSWTileCache, SWCacheStats } from '../utils/serviceWorker';
 import { BrandLogo } from './BrandLogo';
@@ -10,6 +31,31 @@ interface AppVersion {
   version: string;
   updated_at: string;
   changelog: string;
+}
+
+interface LiveBuildInfo {
+  version?: string;
+  buildNumber?: number | null;
+  commit?: string;
+  branch?: string;
+  buildTime?: string;
+  startedAt?: string;
+  runtimeMode?: 'docker' | 'native';
+}
+
+interface DeployStatusInfo {
+  lastRunAt: string | null;
+  outcome: 'deployed' | 'up-to-date' | 'skipped' | 'failed' | 'unknown';
+  reason: string;
+  detectedMode: string;
+  branch: string;
+  localCommit: string;
+  remoteCommit: string;
+  buildNumber: number | null;
+  version: string;
+  liveVerified: boolean;
+  stashedLocalChanges: boolean;
+  selfUpdated: boolean;
 }
 
 interface AboutModalProps {
@@ -32,13 +78,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [swStats, setSwStats] = useState<SWCacheStats>({ tileCount: 0, shellCount: 0 });
   const [isClearingCache, setIsClearingCache] = useState(false);
-  const [liveBuildInfo, setLiveBuildInfo] = useState<{
-    version?: string;
-    commit?: string;
-    branch?: string;
-    buildTime?: string;
-    startedAt?: string;
-  } | null>(null);
+  const [liveBuildInfo, setLiveBuildInfo] = useState<LiveBuildInfo | null>(null);
+  const [deployStatus, setDeployStatus] = useState<DeployStatusInfo | null>(null);
+  const [isRefreshingBuild, setIsRefreshingBuild] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const fetchSWStats = async () => {
     const stats = await getSWCacheStats();
@@ -73,23 +116,67 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
     }
   };
 
-  useEffect(() => {
-    fetchVersions();
-    fetchSWStats();
-    apiFetch(getApiUrl('/api/health'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+  const fetchBuildAndDeployDiagnostics = useCallback(async () => {
+    setIsRefreshingBuild(true);
+    try {
+      const [healthRes, deployRes] = await Promise.all([
+        apiFetch(getApiUrl('/api/health'), { cache: 'no-store' }).catch(() => null),
+        apiFetch(getApiUrl('/api/deploy-status'), { cache: 'no-store' }).catch(() => null)
+      ]);
+
+      if (healthRes && healthRes.ok) {
+        const data = await healthRes.json();
         if (data && data.status === 'ok') {
           setLiveBuildInfo({
             version: data.version,
+            buildNumber: typeof data.buildNumber === 'number' ? data.buildNumber : null,
             commit: data.commit,
             branch: data.branch,
             buildTime: data.buildTime,
-            startedAt: data.startedAt
+            startedAt: data.startedAt,
+            runtimeMode: data.runtimeMode === 'docker' ? 'docker' : 'native'
           });
         }
-      })
-      .catch(() => {});
+      }
+
+      if (deployRes && deployRes.ok) {
+        const deployData = await deployRes.json();
+        if (deployData?.success) {
+          if (deployData.build) {
+            setLiveBuildInfo({
+              version: deployData.build.version,
+              buildNumber: typeof deployData.build.buildNumber === 'number' ? deployData.build.buildNumber : null,
+              commit: deployData.build.commit,
+              branch: deployData.build.branch,
+              buildTime: deployData.build.buildTime,
+              startedAt: deployData.build.startedAt,
+              runtimeMode: deployData.build.runtimeMode === 'docker' ? 'docker' : 'native'
+            });
+          }
+          setDeployStatus(deployData.deployStatus || null);
+        }
+      }
+    } catch {
+      // keep existing state on transient errors
+    } finally {
+      setIsRefreshingBuild(false);
+    }
+  }, []);
+
+  const handleCopyCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(cmd);
+      setTimeout(() => setCopiedCmd((prev) => (prev === cmd ? null : prev)), 2000);
+    } catch {
+      // clipboard unavailable in restricted contexts
+    }
+  };
+
+  useEffect(() => {
+    fetchVersions();
+    fetchSWStats();
+    fetchBuildAndDeployDiagnostics();
 
     const updateOnline = () => setIsOnline(navigator.onLine);
     window.addEventListener('online', updateOnline);
@@ -98,7 +185,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
       window.removeEventListener('online', updateOnline);
       window.removeEventListener('offline', updateOnline);
     };
-  }, []);
+  }, [fetchBuildAndDeployDiagnostics]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -214,43 +301,192 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
 
         {/* Content body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Main info card */}
-          <div className="bg-slate-50 dark:bg-slate-950/40 border border-slate-100 dark:border-slate-800/80 rounded-xl p-4 flex gap-4 items-start shadow-2xs">
-            <div className="p-2.5 rounded-xl bg-orange-50 dark:bg-orange-950/20 text-orange-600 dark:text-orange-400 border border-orange-200/40 dark:border-orange-900/30 shrink-0">
-              <Terminal className="w-5 h-5" />
+          {/* Live Build & Auto-Deploy Diagnostics */}
+          <div className="bg-slate-50 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="p-2 rounded-lg bg-slate-900/5 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700/70 shrink-0">
+                  <Server className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-wider">
+                    Live Build &amp; Auto-Deploy Diagnose
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Aktiver Server-Build, erkannte Laufzeitumgebung und Protokoll des letzten Upgrade-Laufs.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={fetchBuildAndDeployDiagnostics}
+                disabled={isRefreshingBuild}
+                className="p-2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                title="Live-Build & Deploy-Status neu laden"
+                aria-label="Live-Build und Deploy-Status aktualisieren"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingBuild ? 'animate-spin' : ''}`} />
+              </button>
             </div>
-            <div className="space-y-1.5 flex-1 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wide">
-                  GPX Route Master Engine
-                </h3>
-                {liveBuildInfo && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                    {liveBuildInfo.version && (
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 font-bold">
-                        v{liveBuildInfo.version}
-                      </span>
-                    )}
-                    {liveBuildInfo.commit && liveBuildInfo.commit !== 'unknown' && (
-                      <span
-                        title={`Branch: ${liveBuildInfo.branch || 'main'} · Gestartet: ${liveBuildInfo.startedAt || '—'}`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 font-bold"
-                      >
-                        <GitCommit className="w-3 h-3" />
-                        {liveBuildInfo.commit}
-                      </span>
-                    )}
-                    {liveBuildInfo.buildTime && (
-                      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-800">
-                        Build: {new Date(liveBuildInfo.buildTime).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}
-                      </span>
-                    )}
+
+            {/* Running build 4-metric hairline grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Version &amp; Build
+                </div>
+                <div className="mt-1 text-xs font-mono tabular-nums font-black text-slate-900 dark:text-slate-100 truncate">
+                  {liveBuildInfo?.version ? `v${liveBuildInfo.version}` : '—'}
+                  {typeof liveBuildInfo?.buildNumber === 'number' ? ` · #${liveBuildInfo.buildNumber}` : ''}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Git Commit
+                </div>
+                <div className="mt-1 text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1 truncate">
+                  <GitCommit className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">
+                    {liveBuildInfo?.commit && liveBuildInfo.commit !== 'unknown' ? liveBuildInfo.commit : '—'}
+                  </span>
+                </div>
+                {liveBuildInfo?.branch && liveBuildInfo.branch !== 'unknown' && (
+                  <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                    {liveBuildInfo.branch}
                   </div>
                 )}
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Ein professioneller Full-Stack-Routenmanager mit nahtloser GPX-Modulverkettung, intelligenter Höhenprofilberechnung und tiefer Garmin-SQLite-Datenbankanalyse zur Synchronisierung von Sport- & Gesundheitsmetriken.
-              </p>
+
+              <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Server-Modus
+                </div>
+                <div className="mt-1 text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {liveBuildInfo?.runtimeMode === 'docker' ? 'Docker Container' : 'Native Node'}
+                </div>
+                <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                  {liveBuildInfo?.runtimeMode === 'docker' ? 'compose / image' : 'systemd / direkt'}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Build-Zeit
+                </div>
+                <div className="mt-1 text-[11px] font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {liveBuildInfo?.buildTime
+                    ? new Date(liveBuildInfo.buildTime).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })
+                    : '—'}
+                </div>
+                {liveBuildInfo?.startedAt && (
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                    Start: {new Date(liveBuildInfo.startedAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Last Auto-Deploy Status Block */}
+            <div className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200/80 dark:border-slate-800 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  {deployStatus?.outcome === 'deployed' && (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="text-emerald-700 dark:text-emerald-300">Auto-Deploy: Erfolgreich aktualisiert</span>
+                    </>
+                  )}
+                  {deployStatus?.outcome === 'up-to-date' && (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="text-slate-800 dark:text-slate-200">Auto-Deploy: Bereits aktuell</span>
+                    </>
+                  )}
+                  {deployStatus?.outcome === 'skipped' && (
+                    <>
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="text-amber-700 dark:text-amber-300">Auto-Deploy: Übersprungen</span>
+                    </>
+                  )}
+                  {deployStatus?.outcome === 'failed' && (
+                    <>
+                      <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      <span className="text-rose-700 dark:text-rose-300">Auto-Deploy: Fehlgeschlagen</span>
+                    </>
+                  )}
+                  {(!deployStatus || deployStatus.outcome === 'unknown') && (
+                    <>
+                      <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span className="text-slate-600 dark:text-slate-300">Auto-Deploy: Noch kein Lauf protokolliert</span>
+                    </>
+                  )}
+                </div>
+
+                {deployStatus?.lastRunAt && (
+                  <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                    {new Date(deployStatus.lastRunAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}
+                  </span>
+                )}
+              </div>
+
+              {deployStatus ? (
+                <div className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  {deployStatus.reason && (
+                    <p className="leading-relaxed">{deployStatus.reason}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                    <span>Modus: {deployStatus.detectedMode}</span>
+                    <span>
+                      Git: {deployStatus.localCommit}
+                      {deployStatus.remoteCommit && deployStatus.remoteCommit !== 'unknown' && deployStatus.remoteCommit !== deployStatus.localCommit
+                        ? ` → ${deployStatus.remoteCommit}`
+                        : ''}
+                    </span>
+                    {deployStatus.buildNumber !== null && <span>Build: #{deployStatus.buildNumber}</span>}
+                    {deployStatus.stashedLocalChanges && <span>Lokale Änderungen zwischengespeichert</span>}
+                    {deployStatus.selfUpdated && <span>Skript selbst aktualisiert</span>}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Sobald <code className="font-mono text-[10px] text-slate-700 dark:text-slate-300">scripts/auto-deploy.sh</code> auf dem Server läuft (per 05:00-Timer oder manuell), erscheint hier das Ergebnis inklusive eventueller Fehlerursachen.
+                </p>
+              )}
+
+              {/* Copyable CLI diagnostic commands */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+                  <Terminal className="w-3 h-3" />
+                  <span>Server-Diagnose &amp; manuelles Upgrade (SSH)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {[
+                    { label: 'Diagnose prüfen', cmd: './scripts/auto-deploy.sh --diagnose' },
+                    { label: 'Upgrade erzwingen', cmd: './scripts/auto-deploy.sh --force --no-cache' }
+                  ].map((item) => {
+                    const isCopied = copiedCmd === item.cmd;
+                    return (
+                      <button
+                        key={item.cmd}
+                        type="button"
+                        onClick={() => handleCopyCommand(item.cmd)}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 text-left transition-colors cursor-pointer group"
+                        title={`${item.label}: Befehl kopieren`}
+                      >
+                        <code className="text-[10px] font-mono text-slate-700 dark:text-slate-300 truncate">
+                          {item.cmd}
+                        </code>
+                        {isCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -518,8 +754,15 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
           <span>Persistenz: SQLite (data/gpx_library.db)</span>
           {(() => {
             const bDate = (typeof process !== 'undefined' && process.env && (process.env as any).VITE_BUILD_DATE) || '';
-            return bDate ? (
-              <span className="font-mono text-[9px] lowercase normal-case">build: {bDate}</span>
+            const buildTag = [
+              liveBuildInfo?.version ? `v${liveBuildInfo.version}` : null,
+              typeof liveBuildInfo?.buildNumber === 'number' ? `#${liveBuildInfo.buildNumber}` : null,
+              liveBuildInfo?.commit && liveBuildInfo.commit !== 'unknown' ? liveBuildInfo.commit : null
+            ].filter(Boolean).join(' · ');
+            return buildTag || bDate ? (
+              <span className="font-mono tabular-nums text-[9.5px] normal-case">
+                {buildTag || `build: ${bDate}`}
+              </span>
             ) : null;
           })()}
           <span>© 2026 GPX Route Master</span>

@@ -24,7 +24,7 @@ import {
   isStrictCyclingType,
   isStrictRunningType
 } from '../utils/gpxUtils';
-import FitnessPerformanceAnalysis from './FitnessPerformanceAnalysis';
+import FitnessPerformanceAnalysis, { type FitnessDashboardTab } from './FitnessPerformanceAnalysis';
 import { GarminPersonalApiPanel } from './GarminPersonalApiPanel';
 import { GarminActivitiesAnalysis } from './GarminActivitiesAnalysis';
 import type { TrainingVitalsSnapshot } from '../utils/trainingPlanEngine';
@@ -49,6 +49,7 @@ interface GarminDashboardProps {
   onDataSynced?: () => void;
   onTabChange?: (tab: GarminDashboardTab) => void;
   initialTab?: GarminDashboardTab;
+  initialPerformanceTab?: FitnessDashboardTab;
   variant?: 'modal' | 'page';
   userWeight?: number;
   userAge?: number;
@@ -204,6 +205,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
   onDataSynced,
   onTabChange,
   initialTab = 'overview',
+  initialPerformanceTab,
   variant = 'modal',
   userWeight = 75,
   userAge = 35,
@@ -2608,6 +2610,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       <FitnessPerformanceAnalysis 
                         isEmbedded={true}
                         onClose={onClose}
+                        initialTab={initialPerformanceTab}
                         initialActivities={data?.activities}
                         userWeight={userWeight}
                         userAge={userAge}

@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
+        APP_BUILD_NUMBER: ${APP_BUILD_NUMBER:-unknown}
         APP_GIT_COMMIT: ${APP_GIT_COMMIT:-unknown}
         APP_GIT_BRANCH: ${APP_GIT_BRANCH:-unknown}
         APP_BUILD_TIME: ${APP_BUILD_TIME:-unknown}
@@ -14,6 +15,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      # Hinweis für Auto-Deploy: Lokale Zugangsdaten am besten in einer .env-Datei
+      # oder docker-compose.override.yml ablegen, damit git pull sauber bleibt.
       # Empfohlen für den Internetbetrieb: starkes Zugangspasswort (mind. 10 Zeichen) setzen
       # oder leer lassen, um es beim ersten Aufruf im Browser einzurichten:
       # - APP_PASSWORD=dein_langes_sicheres_passwort

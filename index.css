@@ -309,16 +309,21 @@ html.dark[data-ui-style="minimal-paper"] {
 
 @media print {
   html,
-  body {
+  body,
+  #root,
+  #app-workspace-root {
     background: #ffffff !important;
     color: #0f172a !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     overflow: visible !important;
+    position: static !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  /* Hide everything except the modal subtree containing #printable-activity-report */
+  /* Hide everything except the printable report subtree */
   body * {
     visibility: hidden !important;
   }
@@ -328,11 +333,17 @@ html.dark[data-ui-style="minimal-paper"] {
     visibility: visible !important;
   }
 
+  .print-modal-backdrop,
   #intensive-analysis-modal {
     position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: auto !important;
     max-width: none !important;
     max-height: none !important;
     height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
     overflow: visible !important;
     border: none !important;
     box-shadow: none !important;
@@ -340,9 +351,7 @@ html.dark[data-ui-style="minimal-paper"] {
   }
 
   #printable-activity-report {
-    position: absolute !important;
-    top: 0 !important;
-    left: 0 !important;
+    position: static !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;

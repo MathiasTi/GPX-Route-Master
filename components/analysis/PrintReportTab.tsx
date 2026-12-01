@@ -547,8 +547,10 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
   });
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const shareCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hydratedTrackIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    hydratedTrackIdRef.current = null;
     const saved = loadPersistedDraft(track.id);
     if (saved) {
       setCustomTitle(typeof saved.customTitle === 'string' ? saved.customTitle : '');
@@ -561,9 +563,11 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
       setAthleteNotes('');
       setSections(DEFAULT_SECTIONS);
     }
+    hydratedTrackIdRef.current = track.id;
   }, [track.id]);
 
   useEffect(() => {
+    if (hydratedTrackIdRef.current !== track.id) return;
     savePersistedDraft(track.id, {
       customTitle,
       sessionConditions,

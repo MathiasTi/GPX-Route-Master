@@ -3237,7 +3237,7 @@ const Map: React.FC<MapProps> = ({
               triggerHaptic('medium');
               setRecenterTrigger(prev => prev + 1);
             }}
-            className="pointer-events-auto min-h-[42px] min-w-[42px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-800 shadow-lg lg:backdrop-blur-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-[transform,background-color] duration-150 cursor-pointer active:scale-95 touch-manipulation"
+            className="pointer-events-auto min-h-[44px] min-w-[44px] lg:min-h-[38px] lg:min-w-[38px] flex items-center justify-center rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-800 shadow-lg lg:backdrop-blur-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-[transform,background-color] duration-150 cursor-pointer active:scale-95 touch-manipulation"
             title={`Route "${activeTrack.name}" zentrieren (Taste F)`}
             aria-label="Route auf Karte zentrieren"
             id="btn-toolbar-center-route"

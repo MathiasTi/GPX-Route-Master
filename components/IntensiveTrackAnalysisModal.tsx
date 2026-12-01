@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Printer, Clipboard, Heart, Activity, Zap,
@@ -66,6 +66,7 @@ import {
   matchClimbAgainstActivity,
   rankClimbAttempts
 } from '../utils/climbHistoryMatcher';
+import { buildPostActivityNextStepAdvice } from '../utils/dualSportTrainingAdvice';
 
 interface IntensiveElevationChartProps {
   data: Array<{
@@ -527,12 +528,33 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
   const [openHistoryClimbMap, setOpenHistoryClimbMap] = useState<Record<number, boolean>>({});
   const [climbHistoryScans, setClimbHistoryScans] = useState<Record<number, ClimbHistoryScanState>>({});
   const [isScanningAllClimbs, setIsScanningAllClimbs] = useState<boolean>(false);
+  const activeTrackIdRef = useRef<string>(track.id);
+  const scanAbortControllersRef = useRef<Map<number, AbortController>>(new Map());
+  const batchScanCancelledRef = useRef<boolean>(false);
+
+  const abortAllClimbScans = () => {
+    batchScanCancelledRef.current = true;
+    scanAbortControllersRef.current.forEach((ctrl) => {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore abort errors
+      }
+    });
+    scanAbortControllersRef.current.clear();
+  };
 
   useEffect(() => {
+    activeTrackIdRef.current = track.id;
+    abortAllClimbScans();
+    setIsScanningAllClimbs(false);
     setHighlightedClimbIndex(null);
     setHighlightedSplitIndex(null);
     setOpenHistoryClimbMap({});
     setClimbHistoryScans({});
+    return () => {
+      abortAllClimbScans();
+    };
   }, [track.id]);
 
   useEffect(() => {
@@ -640,6 +662,20 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     [track, analysis, sportsMetrics, runningMetrics, pauseAnalysis, capabilities, activityType]
   );
 
+  const postActivityAdvice = useMemo(
+    () =>
+      buildPostActivityNextStepAdvice({
+        activityType,
+        analysis,
+        sportsMetrics,
+        runningMetrics,
+        ftp: customFtp,
+        maxHr: customMaxHr,
+        rhrBaseline: Number(appPrefs.rhrBaseline) || 55
+      }),
+    [activityType, analysis, sportsMetrics, runningMetrics, customFtp, customMaxHr, appPrefs.rhrBaseline]
+  );
+
   // Real recorded climb telemetry + slope bands + inline sparkline per climb
   const realClimbTelemetryByIndex = useMemo<Record<number, RealClimbTelemetry>>(() => {
     const map: Record<number, RealClimbTelemetry> = {};
@@ -665,6 +701,20 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
 
   // Scan server SQLite history (Garmin + GPX Library) + loaded workspace tracks for a climb
   const scanClimbHistory = async (climb: IntensiveClimb, toleranceMeters: 50 | 85 | 150 = 85) => {
+    const requestTrackId = track.id;
+
+    // Abort any prior in-flight request for this climb index before starting a fresh scan
+    const prevCtrl = scanAbortControllersRef.current.get(climb.index);
+    if (prevCtrl) {
+      try {
+        prevCtrl.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const abortController = new AbortController();
+    scanAbortControllersRef.current.set(climb.index, abortController);
+
     const realTel = realClimbTelemetryByIndex[climb.index] || computeRealClimbTelemetry(climb, track.points || [], {
       activityType,
       weightKg: customWeight
@@ -724,6 +774,7 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       const resp = await apiFetch(getApiUrl('/api/climbs/match-history'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
         body: JSON.stringify({
           fingerprint,
           toleranceMeters,
@@ -744,7 +795,19 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
         serverError = `Server-Status ${resp.status}`;
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || abortController.signal.aborted) {
+        return;
+      }
       serverError = err?.message || 'Netzwerkfehler bei Historien-Suche.';
+    } finally {
+      if (scanAbortControllersRef.current.get(climb.index) === abortController) {
+        scanAbortControllersRef.current.delete(climb.index);
+      }
+    }
+
+    // Ignore stale responses if the user switched tracks or aborted mid-flight
+    if (abortController.signal.aborted || activeTrackIdRef.current !== requestTrackId) {
+      return;
     }
 
     const merged = [...serverMatches, ...localMatches];
@@ -775,16 +838,35 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     }));
   };
 
+  const handleCancelClimbScan = () => {
+    abortAllClimbScans();
+    setIsScanningAllClimbs(false);
+    setClimbHistoryScans((prev) => {
+      const next: Record<number, ClimbHistoryScanState> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        next[Number(k)] = v.status === 'loading' ? { ...v, status: 'idle' } : v;
+      });
+      return next;
+    });
+  };
+
   const handleScanAllClimbs = async () => {
     if (analysis.climbs.length === 0 || isScanningAllClimbs) return;
     triggerHaptic('medium');
+    batchScanCancelledRef.current = false;
+    const scanTrackId = track.id;
     setIsScanningAllClimbs(true);
     try {
       for (const climb of analysis.climbs) {
+        if (batchScanCancelledRef.current || activeTrackIdRef.current !== scanTrackId) {
+          break;
+        }
         await scanClimbHistory(climb, climbHistoryScans[climb.index]?.toleranceMeters || 85);
       }
     } finally {
-      setIsScanningAllClimbs(false);
+      if (activeTrackIdRef.current === scanTrackId) {
+        setIsScanningAllClimbs(false);
+      }
     }
   };
 
@@ -1211,7 +1293,7 @@ GPX Route Master Pro`;
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-xs cursor-pointer"
+      className="print-modal-backdrop fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-xs cursor-pointer"
       onClick={onClose}
     >
       <motion.div 
@@ -1986,20 +2068,116 @@ GPX Route Master Pro`;
                 title="Höhenprofil & Streckencharakteristik"
               />
 
+              {/* Post-Activity Next-Step Coach Card */}
+              <div
+                id="post-activity-next-step-card"
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <span className="font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        Nächster Trainingsschritt
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                      <span
+                        className={`font-semibold ${
+                          postActivityAdvice.recoveryTone === 'rose'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : postActivityAdvice.recoveryTone === 'amber'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {postActivityAdvice.recoveryReadinessLabel}
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        {postActivityAdvice.rationale}
+                      </span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1">
+                      {postActivityAdvice.headline}
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {postActivityAdvice.deepLinks.map((link) => (
+                      <button
+                        key={link.targetTab}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic();
+                          setActiveTab(link.targetTab);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        <span>{link.label}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        {postActivityAdvice.recommendedTomorrowSport === 'cycling' ? (
+                          <Bike className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        ) : (
+                          <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        )}
+                        <span>Morgen: {postActivityAdvice.tomorrowSessionTitle}</span>
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                        ~{postActivityAdvice.tomorrowDurationMin} min
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                      {postActivityAdvice.tomorrowIntensityLabel} · {postActivityAdvice.tomorrowTargets}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {postActivityAdvice.tomorrowDetail}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Droplets className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                        <span>Regeneration &amp; Verpflegung heute</span>
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                        ~{postActivityAdvice.recoveryHours} h Pause
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {postActivityAdvice.fuelingPriority}
+                    </p>
+                    {postActivityAdvice.crossTrainingSwapSuggested && (
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                        Cross-Training-Tipp: Gelenkschonendes Radfahren entlastet Sehnen nach hoher Lauf-Stoßbelastung.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {/* Climbs & Key Ascents Highlight Banner */}
-              <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-500/10 via-teal-500/5 to-indigo-500/10 border border-emerald-500/20 dark:border-emerald-500/30">
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-emerald-500 text-white shadow-xs">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/70">
                       <Mountain className="w-4 h-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                        Bergwertungen & Anstiegs-Fokus
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                        Bergwertungen &amp; Anstiegs-Fokus
                       </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                         {analysis.climbs.length > 0
-                          ? `${analysis.climbs.length} kategorisierte ${analysis.climbs.length === 1 ? 'Bergwertung' : 'Bergwertungen'} erkannt (+${Math.round(analysis.totalClimbAscentMeters)} Hm in Anstiegen)`
+                          ? `${analysis.climbs.length} kategorisierte ${analysis.climbs.length === 1 ? 'Bergwertung' : 'Bergwertungen'} erkannt · +${Math.round(analysis.totalClimbAscentMeters)} Hm in Anstiegen`
                           : 'Keine steilen kategorisierten Passagen auf diesem Streckenabschnitt'}
                       </p>
                     </div>
@@ -2311,23 +2489,35 @@ GPX Route Master Pro`;
 
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
                   {analysis.climbs.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={isScanningAllClimbs}
-                      onClick={handleScanAllClimbs}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {isScanningAllClimbs ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <History className="w-3.5 h-3.5" />
+                    <>
+                      <button
+                        type="button"
+                        disabled={isScanningAllClimbs}
+                        onClick={handleScanAllClimbs}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {isScanningAllClimbs ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <History className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isScanningAllClimbs
+                            ? 'Scanne alle Anstiege...'
+                            : 'Alle Anstiege in Historie scannen'}
+                        </span>
+                      </button>
+                      {isScanningAllClimbs && (
+                        <button
+                          type="button"
+                          onClick={handleCancelClimbScan}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Abbrechen</span>
+                        </button>
                       )}
-                      <span>
-                        {isScanningAllClimbs
-                          ? 'Scanne alle Anstiege...'
-                          : 'Alle Anstiege in Historie scannen'}
-                      </span>
-                    </button>
+                    </>
                   )}
                 </div>
               </div>

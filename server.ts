@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
+import { resolveServerBuildInfo, readDeployStatus } from "./utils/buildMetadata";
 import {
   initDb,
   closeDb,
@@ -294,74 +295,11 @@ async function startServer() {
   // Serve static assets from public directory
   app.use(express.static(path.join(process.cwd(), "public")));
 
-  const resolveServerBuildInfo = () => {
-    const startedAt = new Date().toISOString();
-    let version = "2.10.0";
-    try {
-      const pkgRaw = fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8");
-      const pkg = JSON.parse(pkgRaw);
-      if (typeof pkg?.version === "string" && pkg.version.trim()) {
-        version = pkg.version.trim();
-      }
-    } catch {
-      // fallback default
-    }
-
-    let fileBuildInfo: { commit?: string; branch?: string; buildTime?: string } = {};
-    try {
-      const buildInfoPath = path.join(process.cwd(), "dist", "build-info.json");
-      if (fs.existsSync(buildInfoPath)) {
-        fileBuildInfo = JSON.parse(fs.readFileSync(buildInfoPath, "utf8")) || {};
-      }
-    } catch {
-      fileBuildInfo = {};
-    }
-
-    const pickValid = (...candidates: Array<string | undefined>): string | undefined => {
-      for (const c of candidates) {
-        if (typeof c === "string") {
-          const t = c.trim();
-          if (t && t.toLowerCase() !== "unknown") return t;
-        }
-      }
-      return undefined;
-    };
-
-    let commit = pickValid(process.env.APP_GIT_COMMIT, fileBuildInfo.commit);
-    if (!commit) {
-      try {
-        commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
-          cwd: process.cwd(),
-          timeout: 1500,
-          encoding: "utf8"
-        }).trim();
-      } catch {
-        commit = "unknown";
-      }
-    }
-
-    let branch = pickValid(process.env.APP_GIT_BRANCH, fileBuildInfo.branch);
-    if (!branch) {
-      try {
-        branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
-          cwd: process.cwd(),
-          timeout: 1500,
-          encoding: "utf8"
-        }).trim();
-      } catch {
-        branch = "unknown";
-      }
-    }
-
-    const buildTime = pickValid(process.env.APP_BUILD_TIME, fileBuildInfo.buildTime) || startedAt;
-
-    return { version, commit, branch, buildTime, startedAt };
-  };
-
   const serverBuildInfo = resolveServerBuildInfo();
 
-  // Health check endpoint (includes running build metadata for deployment verification)
+  // Health check endpoint (minimal safe build metadata for deployment verification)
   app.get("/api/health", (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.json({ status: "ok", ...serverBuildInfo, timestamp: Date.now() });
   });
 
@@ -634,6 +572,18 @@ async function startServer() {
     ["/api/import-url", "/api/weather", "/api/analyze-surface", "/api/routing/valhalla", "/api/intensive-analysis"],
     outboundProxyLimiter.middleware
   );
+
+  // Authenticated deployment status & live build diagnostics (read-only; host paths & secrets stripped)
+  app.get("/api/deploy-status", (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const dataDir = path.join(process.cwd(), "data");
+    const deployStatus = readDeployStatus(dataDir);
+    return res.json({
+      success: true,
+      build: serverBuildInfo,
+      deployStatus
+    });
+  });
 
   // API route to resolve weather using Open-Meteo and OpenStreetMap Nominatim (High limits - completely free, no API key required)
   app.post("/api/weather", async (req, res) => {
@@ -1657,6 +1607,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         Math.min(150, Number.isFinite(Number(body.weightKg)) ? Number(body.weightKg) : 75)
       );
       const excludeTrackId = typeof body.excludeTrackId === "string" ? body.excludeTrackId.trim() : "";
+      const excludeBareId = excludeTrackId.replace(/^garmin-act-/, "");
 
       const rawCheckpoints = Array.isArray(fp.checkpoints) ? fp.checkpoints.slice(0, 32) : [];
       const sanitizedCheckpoints = rawCheckpoints
@@ -1699,6 +1650,36 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
       const minLng = normalizedFingerprint.bounds.minLng - padDeg;
       const maxLng = normalizedFingerprint.bounds.maxLng + padDeg;
 
+      // Guard compact tuple points [a, b, ...] in case a stored record uses [lat, lng] instead of [lng, lat]
+      const normalizeTupleOrderForBounds = (pts: unknown[]): unknown[] => {
+        if (!Array.isArray(pts) || pts.length < 4 || !Array.isArray(pts[0])) return pts;
+        const step = Math.max(1, Math.floor(pts.length / 40));
+        let hitsLngLat = 0;
+        let hitsLatLng = 0;
+        const loosePad = 0.08;
+        for (let i = 0; i < pts.length; i += step) {
+          const item = pts[i];
+          if (!Array.isArray(item) || item.length < 2) continue;
+          const v0 = Number(item[0]);
+          const v1 = Number(item[1]);
+          if (!Number.isFinite(v0) || !Number.isFinite(v1)) continue;
+          // Standard compact format is [lng, lat, ...]
+          if (v1 >= minLat - loosePad && v1 <= maxLat + loosePad && v0 >= minLng - loosePad && v0 <= maxLng + loosePad) {
+            hitsLngLat++;
+          }
+          // Swapped format [lat, lng, ...]
+          if (v0 >= minLat - loosePad && v0 <= maxLat + loosePad && v1 >= minLng - loosePad && v1 <= maxLng + loosePad) {
+            hitsLatLng++;
+          }
+        }
+        if (hitsLatLng > 0 && hitsLngLat === 0) {
+          return pts.map((item) =>
+            Array.isArray(item) && item.length >= 2 ? [item[1], item[0], ...item.slice(2)] : item
+          );
+        }
+        return pts;
+      };
+
       const garminRecords = getGarminActivitiesInBounds(minLat, maxLat, minLng, maxLng);
       const trackRecords = getTracksInBounds(minLat, maxLat, minLng, maxLng);
 
@@ -1708,12 +1689,17 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
       // 1. Scan Garmin activities first (most accurate real timestamps + HR/Power sensors)
       for (const act of garminRecords) {
         const candidateId = `garmin-act-${act.id}`;
-        if (excludeTrackId && (candidateId === excludeTrackId || String(act.id) === excludeTrackId)) {
+        const rawActId = String(act.id);
+        if (
+          excludeTrackId &&
+          (candidateId === excludeTrackId || rawActId === excludeTrackId || rawActId === excludeBareId)
+        ) {
           continue;
         }
         if (!act.points_json) continue;
         const parsedPts = safeJsonParse<unknown[]>(act.points_json, []).data;
         if (!Array.isArray(parsedPts) || parsedPts.length < 4) continue;
+        const normalizedPts = normalizeTupleOrderForBounds(parsedPts);
         scannedActivitiesCount++;
         const actType: "cycling" | "running" =
           String(act.type || "").toLowerCase().includes("run") ? "running" : "cycling";
@@ -1725,7 +1711,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
             source: "garmin",
             date: act.date || "",
             activityType: actType,
-            points: parsedPts
+            points: normalizedPts
           },
           { toleranceMeters, weightKg, activityType: actType }
         );
@@ -1734,10 +1720,18 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
 
       // 2. Scan saved GPX library tracks
       for (const rec of trackRecords) {
-        if (excludeTrackId && rec.id === excludeTrackId) continue;
+        const rawRecId = String(rec.id || "");
+        const bareRecId = rawRecId.replace(/^garmin-act-/, "");
+        if (
+          excludeTrackId &&
+          (rawRecId === excludeTrackId || bareRecId === excludeBareId)
+        ) {
+          continue;
+        }
         if (!rec.points_json) continue;
         const parsedPts = safeJsonParse<unknown[]>(rec.points_json, []).data;
         if (!Array.isArray(parsedPts) || parsedPts.length < 4) continue;
+        const normalizedPts = normalizeTupleOrderForBounds(parsedPts);
         scannedActivitiesCount++;
         const recType: "cycling" | "running" =
           rec.activity_type === "running" ? "running" : "cycling";
@@ -1749,7 +1743,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
             source: "library",
             date: rec.date_created || "",
             activityType: recType,
-            points: parsedPts
+            points: normalizedPts
           },
           { toleranceMeters, weightKg, activityType: recType }
         );

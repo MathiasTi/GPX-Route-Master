@@ -46,6 +46,10 @@ import {
   downloadWorkoutAsZwo,
   type GarminExportTargetMode
 } from '../utils/garminWorkoutExporter';
+import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
+import { DualSportCoachCards } from './analysis/DualSportCoachCards';
+
+export type FitnessDashboardTab = 'ctl' | 'load_safety' | 'power' | 'zones' | 'activities' | 'goals';
 
 interface FitnessPerformanceAnalysisProps {
   onClose?: () => void;
@@ -61,6 +65,7 @@ interface FitnessPerformanceAnalysisProps {
   initialActivities?: GarminActivity[];
   rhrBaseline?: number;
   vitals?: TrainingVitalsSnapshot | null;
+  initialTab?: FitnessDashboardTab;
 }
 
 interface GarminActivity {
@@ -100,7 +105,8 @@ export default function FitnessPerformanceAnalysis({
   isEmbedded = false,
   initialActivities,
   rhrBaseline,
-  vitals
+  vitals,
+  initialTab
 }: FitnessPerformanceAnalysisProps) {
   const appPrefs = useAppPreferences();
   // Local adjustable sports metrics
@@ -156,7 +162,13 @@ export default function FitnessPerformanceAnalysis({
   // "zones" = Training Zone Polarisation
   // "activities" = Detailed list
   // "goals" = Goals & Training Plan
-  const [activeTab, setActiveTab] = useState<'ctl' | 'load_safety' | 'power' | 'zones' | 'activities' | 'goals'>('ctl');
+  const [activeTab, setActiveTab] = useState<FitnessDashboardTab>(initialTab || 'ctl');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Goal and Trainingsplan States
   const [goalType, setGoalType] = useState<TrainingGoalType>('marathon');
@@ -424,24 +436,86 @@ export default function FitnessPerformanceAnalysis({
     if (onUpdateMaxHr) onUpdateMaxHr(val);
   };
 
-  // Detailed points loader for inspector
+  // Detailed points loader for inspector (supports both inline points_json and lazy server fetch)
   useEffect(() => {
+    const normalizeRawPoints = (raw: unknown[]): any[] => {
+      if (!Array.isArray(raw)) return [];
+      const stride = raw.length > 900 ? Math.ceil(raw.length / 900) : 1;
+      const out: any[] = [];
+      for (let i = 0; i < raw.length; i += stride) {
+        const pt = raw[i];
+        if (Array.isArray(pt)) {
+          // Compact tuple: [lng, lat, ele?, hr?, power?, time?]
+          out.push({
+            lng: Number(pt[0]),
+            lat: Number(pt[1]),
+            ele: pt[2] !== undefined && pt[2] !== null ? Number(pt[2]) : undefined,
+            hr: pt[3] !== undefined && pt[3] !== null ? Number(pt[3]) : undefined,
+            power: pt[4] !== undefined && pt[4] !== null ? Number(pt[4]) : undefined,
+            time: pt[5] ?? i
+          });
+        } else if (pt && typeof pt === 'object') {
+          out.push(pt);
+        }
+      }
+      return out;
+    };
+
     if (!selectedActivity) {
       setActivityPoints([]);
+      setLoadingPoints(false);
       return;
     }
-    
+
     if (selectedActivity.points_json) {
       try {
-        setActivityPoints(JSON.parse(selectedActivity.points_json));
-        return;
+        const parsed = JSON.parse(selectedActivity.points_json);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setActivityPoints(normalizeRawPoints(parsed));
+          setLoadingPoints(false);
+          return;
+        }
       } catch (e) {
-        console.error("Error parsing points_json direct:", e);
+        console.error('Error parsing points_json direct:', e);
       }
     }
 
-    // Fallback: fetch single activity (if server supports it or points list)
+    const controller = new AbortController();
+    setLoadingPoints(true);
     setActivityPoints([]);
+
+    (async () => {
+      try {
+        const resp = await apiFetch(
+          getApiUrl(`/api/activity-track-full?id=${encodeURIComponent(String(selectedActivity.id))}`),
+          { signal: controller.signal }
+        );
+        if (!resp.ok) {
+          if (!controller.signal.aborted) setActivityPoints([]);
+          return;
+        }
+        const json = await resp.json();
+        if (controller.signal.aborted) return;
+        if (json?.success && json.points_json) {
+          const parsed = typeof json.points_json === 'string' ? JSON.parse(json.points_json) : json.points_json;
+          setActivityPoints(Array.isArray(parsed) ? normalizeRawPoints(parsed) : []);
+        } else {
+          setActivityPoints([]);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+          setActivityPoints([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingPoints(false);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
   }, [selectedActivity]);
 
   // Stage 1: Parse points_json & pre-compute heavy telemetry ONCE when activities change (independent of FTP / maxHr)
@@ -1550,6 +1624,86 @@ export default function FitnessPerformanceAnalysis({
     resolvedVitals
   ]);
 
+  const dualSportAdvice = useMemo(() => {
+    const z3Pct = trainingZonesAggr.hrData?.[2]?.percent ?? 0;
+    return analyzeDualSportTrainingAdvice({
+      activities: [...calculatedActivities]
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+        .slice(0, 60)
+        .map((a) => ({
+          id: a.id,
+          date: a.date,
+          type: a.type,
+          name: a.name,
+          distance: a.distance,
+          duration: a.duration,
+          ascent: a.ascent,
+          tss: a.tss,
+          avg_hr: a.avg_hr,
+          ifScore: a.intensityFactor,
+          normalizedPower: a.np > 0 ? a.np : null,
+          avgPower: a.powerTelemetry?.avgPower ?? null
+        })),
+      athlete: {
+        ftp,
+        estimatedFtp: ftpEstimation.recommendedFtp,
+        weightKg: userWeight || 75,
+        age: userAge || 35,
+        maxHr,
+        rhrBaseline: effectiveRhr,
+        estimatedVdot: activityProfile.estimatedVdot,
+        recentAvgRunningPaceSecKm: activityProfile.recentAvgRunningPaceSecKm
+      },
+      load: {
+        ctl: currentFitness.ctl || 0,
+        atl: currentFitness.atl || 0,
+        tsb: currentFitness.tsb || 0,
+        acwr: currentFitness.acwr || 1.0,
+        monotony: activityProfile.recentMonotony,
+        z3GreyZonePct: z3Pct
+      },
+      vitals: resolvedVitals,
+      useVitalsAdaptation,
+      goal: {
+        sport: goalSport,
+        distanceKm: goalDistance,
+        elevationM: goalElevation,
+        phase: generatedPlan[selectedWeekIndex]?.phase,
+        isHillyGoal: adaptivePlan.assessment.isHillyGoal
+      }
+    });
+  }, [
+    calculatedActivities,
+    ftp,
+    ftpEstimation.recommendedFtp,
+    userWeight,
+    userAge,
+    maxHr,
+    effectiveRhr,
+    activityProfile.estimatedVdot,
+    activityProfile.recentAvgRunningPaceSecKm,
+    activityProfile.recentMonotony,
+    currentFitness,
+    trainingZonesAggr,
+    resolvedVitals,
+    useVitalsAdaptation,
+    goalSport,
+    goalDistance,
+    goalElevation,
+    generatedPlan,
+    selectedWeekIndex,
+    adaptivePlan.assessment.isHillyGoal
+  ]);
+
+  const handleSelectDualSportWorkout = useCallback((sport: 'running' | 'cycling') => {
+    setDailySportChoice(sport);
+    setSelectedDailyOptionIdx(0);
+    const hero = document.getElementById('daily-suggested-workout-card');
+    if (hero) {
+      hero.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, []);
+
   const activeDailyOption =
     selectedDailyOptionIdx > 0 && selectedDailyOptionIdx <= dailyRecommendation.alternatives.length
       ? dailyRecommendation.alternatives[selectedDailyOptionIdx - 1]
@@ -1608,26 +1762,23 @@ export default function FitnessPerformanceAnalysis({
   const mainContent = (
     <div className="w-full h-full flex flex-col overflow-hidden">
       {!isEmbedded && (
-        <div className="bg-slate-550 border-b border-slate-100 dark:border-slate-800 px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2 shrink-0">
+        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="bg-amber-500/10 p-2 rounded-xl border border-amber-500/20 shrink-0">
-              <Zap className="w-5 h-5 text-amber-500" />
+            <div className="bg-amber-50 dark:bg-amber-950/50 p-2 rounded-xl border border-amber-200/80 dark:border-amber-800/60 shrink-0">
+              <Zap className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             </div>
             <div className="min-w-0 flex-1">
-              <h1 className="text-sm sm:text-lg font-black text-slate-800 dark:text-white uppercase tracking-tight flex items-center gap-2 truncate">
+              <h1 className="text-sm sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
                 Leistungs- &amp; Fitness-Analyse
-                <span className="bg-amber-500/10 text-amber-500 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold border border-amber-500/20 hidden sm:inline-block">
-                  SPORTWISSENSCHAFT
-                </span>
               </h1>
-              <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
-                Wissenschaftliche CTL/ATL/TSB-Trainingsmodelle &amp; Power-Duration-Leistungskurven aus SQLite-Datenbanken
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                CTL/ATL/TSB-Trainingsmodelle · Power-Duration-Kurven · Laufen &amp; Radsport Coaching
               </p>
             </div>
           </div>
           <button 
             onClick={onClose}
-            className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer shrink-0"
+            className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
             title="Schließen"
             aria-label="Schließen"
           >
@@ -1827,7 +1978,7 @@ export default function FitnessPerformanceAnalysis({
           </div>
         ) : activities.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-lg mx-auto">
-            <Database className="w-16 h-16 text-slate-300 dark:text-slate-700 mb-3 animate-pulse" />
+            <Database className="w-16 h-16 text-slate-300 dark:text-slate-700 mb-3" />
             <h3 className="text-lg font-black text-slate-800 dark:text-white uppercase tracking-tight">Keine Garmin-Aktivitäten in SQLite gefunden</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
               Für eine sportwissenschaftliche Fitness-Analyse müssen zuerst Garmin-Aktivitäten importiert werden. 
@@ -2658,7 +2809,7 @@ export default function FitnessPerformanceAnalysis({
                     {/* Heart Rate Zones Chart */}
                     <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4">
                       <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider mb-4 flex items-center gap-1.5">
-                        <Heart className="w-4 h-4 text-rose-500 animate-pulse" />
+                        <Heart className="w-4 h-4 text-rose-500" />
                         Pulsbereiche (HF) - Gesamtverteilung
                       </h3>
 
@@ -2733,56 +2884,76 @@ export default function FitnessPerformanceAnalysis({
               {/* TAB 5: Interactive Goals & Sports Science Training Advisor */}
               {activeTab === 'goals' && (
                 <div className="space-y-6">
-                  {/* Banner Header */}
-                  <div className="bg-gradient-to-r from-indigo-600 to-indigo-800 text-white p-6 rounded-3xl shadow-lg relative overflow-hidden">
-                    <div className="absolute right-0 top-0 translate-x-12 -translate-y-6 opacity-10 pointer-events-none">
-                      <Target className="w-64 h-64 text-white" />
-                    </div>
-                    <div className="relative z-10 max-w-2xl">
-                      <span className="bg-white/20 text-white text-[10px] uppercase font-black tracking-widest px-2.5 py-1 rounded-full border border-white/10">
-                        Wissenschaftlicher Trainingsberater (EWMA-Modell)
-                      </span>
-                      <h2 className="text-xl font-black mt-2 uppercase tracking-tight">
-                        Dein individueller Trainingsrechner
+                  {/* Clean Flat Header */}
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          Trainings-Coach (EWMA &amp; Dual-Sport)
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          CTL {Math.round(currentFitness.ctl || 0)} · ATL {Math.round(currentFitness.atl || 0)} · TSB {Math.round(currentFitness.tsb || 0)}
+                        </span>
+                      </div>
+                      <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight mt-1">
+                        {dualSportAdvice.overallHeadline}
                       </h2>
-                      <p className="text-xs text-indigo-100 mt-1 leading-relaxed">
-                        Berechne präzise wöchentliche Trainingsstress-Zielwerte (TSS) und spezifische Schlüsseleinheiten basierend auf deiner aktuellen Fitness (CTL), Vitaldaten und deinem Ziel.
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        Präzise Tagesempfehlungen und 7-Tage-Steuerung für Laufen &amp; Radsport aus deinen letzten Aktivitäten, Vitaldaten und Belastungstrends.
                       </p>
                     </div>
                   </div>
 
                   {/* DAILY SUGGESTED WORKOUT HERO CARD */}
-                  <div className="bg-white dark:bg-slate-900 border border-indigo-200/80 dark:border-indigo-900/50 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
+                  <div
+                    id="daily-suggested-workout-card"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5"
+                  >
                     <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full">
-                            <Sparkles className="w-3 h-3" />
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                          <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                            <Sparkles className="w-3.5 h-3.5" />
                             Heutige Trainingsempfehlung
                           </span>
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
                           <span
-                            className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border ${
+                            className={`font-semibold ${
                               displayedDailyTone === 'rose'
-                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                                ? 'text-rose-700 dark:text-rose-400'
                                 : displayedDailyTone === 'sky'
-                                  ? 'bg-sky-500/10 border-sky-500/30 text-sky-600 dark:text-sky-400'
+                                  ? 'text-sky-700 dark:text-sky-400'
                                   : displayedDailyTone === 'emerald'
-                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                                    : 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
                             }`}
                           >
                             {displayedDailyZoneBadge}
                           </span>
-                          <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400">
-                            {displayedDailySport === 'running' ? '🏃 Laufen' : '🚴 Radsport'} · Readiness {dailyRecommendation.dailyReadinessScore}/100
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300">
+                            {displayedDailySport === 'running' ? 'Laufen' : 'Radsport'} · Readiness {dailyRecommendation.dailyReadinessScore}/100
                           </span>
                         </div>
-                        <h3 className="text-base sm:text-lg font-black text-slate-800 dark:text-white tracking-tight">
+                        <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                           {displayedDailyWorkout.title}
                         </h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                           {dailyRecommendation.sportReason} {displayedDailyWorkout.description}
                         </p>
+                        {dualSportAdvice.latestCitations.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              Basis letzte Einheiten:
+                            </span>
+                            {dualSportAdvice.latestCitations.slice(0, 2).map((cit, cIdx) => (
+                              <span key={`${cit.sport}-${cIdx}`} className="font-mono tabular-nums">
+                                {cit.summaryText}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {/* Intensity KPI Pills */}
@@ -3058,6 +3229,16 @@ export default function FitnessPerformanceAnalysis({
                     </div>
                   </div>
 
+                  {/* SIDE-BY-SIDE RUNNING & CYCLING COACH CARDS */}
+                  <DualSportCoachCards
+                    advice={dualSportAdvice}
+                    activeSportChoice={dailySportChoice}
+                    onSelectSportWorkout={(sport) => handleSelectDualSportWorkout(sport)}
+                    onExportFit={handleExportFit}
+                    onExportTcx={handleExportTcx}
+                    onExportZwo={handleExportZwo}
+                  />
+
                   {/* Main Work Grid */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* LEFT PANEL: Goal definition & GPX Parser */}
@@ -3220,7 +3401,7 @@ export default function FitnessPerformanceAnalysis({
                               id="gpx-goal-uploader"
                             />
                             <div className="flex flex-col items-center justify-center gap-1">
-                              <Upload className="w-5 h-5 text-indigo-500 mb-1 animate-pulse" />
+                              <Upload className="w-5 h-5 text-indigo-500 mb-1" />
                               <p className="text-[10px] font-black text-slate-700 dark:text-slate-300">
                                 GPX-Dateien hier hineinziehen oder klicken
                               </p>
@@ -3946,7 +4127,12 @@ export default function FitnessPerformanceAnalysis({
                     </div>
 
                     {/* Dual-Axis Telemetry Chart */}
-                    {activityPoints.length > 5 ? (
+                    {loadingPoints ? (
+                      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                        <span>Lade detaillierte Telemetrie-Punkte aus SQLite…</span>
+                      </div>
+                    ) : activityPoints.length > 5 ? (
                       <div className="bg-white dark:bg-slate-800 border border-slate-250/50 rounded-2xl p-4">
                         <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-4">
                           Detailliertes Telemetrie-Diagramm
@@ -3967,8 +4153,10 @@ export default function FitnessPerformanceAnalysis({
                                   if (!val) return '';
                                   try {
                                     const d = new Date(val);
-                                    return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-                                  } catch (e) {
+                                    return Number.isNaN(d.getTime())
+                                      ? String(val)
+                                      : d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+                                  } catch {
                                     return '';
                                   }
                                 }}

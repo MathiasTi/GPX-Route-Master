@@ -3,19 +3,30 @@ FROM node:22-bookworm AS builder
 
 WORKDIR /app
 
-ARG APP_GIT_COMMIT=unknown
-ARG APP_GIT_BRANCH=unknown
-ARG APP_BUILD_TIME=unknown
-
 # Abhängigkeiten kopieren
 COPY package*.json ./
 
 # Alle Abhängigkeiten installieren (inkl. devDependencies wie esbuild, typescript, vite)
+# Hinweis: Build-Metadaten-ARGs stehen bewusst erst NACH npm install, damit der
+# Abhängigkeits-Layer zwischen Commits gecacht bleibt, der eigentliche Build aber
+# bei jedem neuen Commit/Build-Timestamp garantiert frisch erzeugt wird.
 RUN npm install --no-fund
 
-# Quellcode kopieren und die Anwendung bauen
+# Quellcode kopieren
 COPY . .
-RUN npm run build && node -e 'const fs = require("fs"); fs.writeFileSync("/app/dist/build-info.json", JSON.stringify({ commit: process.env.APP_GIT_COMMIT || "unknown", branch: process.env.APP_GIT_BRANCH || "unknown", buildTime: process.env.APP_BUILD_TIME || new Date().toISOString() }, null, 2));'
+
+# Build-Metadaten (cache-busting ab dem Build-Schritt)
+ARG APP_BUILD_NUMBER=unknown
+ARG APP_GIT_COMMIT=unknown
+ARG APP_GIT_BRANCH=unknown
+ARG APP_BUILD_TIME=unknown
+ENV APP_BUILD_NUMBER=${APP_BUILD_NUMBER}
+ENV APP_GIT_COMMIT=${APP_GIT_COMMIT}
+ENV APP_GIT_BRANCH=${APP_GIT_BRANCH}
+ENV APP_BUILD_TIME=${APP_BUILD_TIME}
+
+# Anwendung inkl. dist/build-info.json bauen
+RUN npm run build
 
 # Prune devDependencies, um nur produktive Module zu behalten (better-sqlite3 bleibt erhalten und fertig kompiliert)
 RUN npm prune --omit=dev
@@ -25,6 +36,7 @@ FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 
+ARG APP_BUILD_NUMBER=unknown
 ARG APP_GIT_COMMIT=unknown
 ARG APP_GIT_BRANCH=unknown
 ARG APP_BUILD_TIME=unknown
@@ -35,6 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -
 # Produktions-Umgebungsvariablen setzen
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV APP_RUNTIME_MODE=docker
+ENV APP_BUILD_NUMBER=${APP_BUILD_NUMBER}
 ENV APP_GIT_COMMIT=${APP_GIT_COMMIT}
 ENV APP_GIT_BRANCH=${APP_GIT_BRANCH}
 ENV APP_BUILD_TIME=${APP_BUILD_TIME}

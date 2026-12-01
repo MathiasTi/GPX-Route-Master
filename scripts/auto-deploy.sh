@@ -591,9 +591,9 @@ show_status() {
   echo "  Docker daemon:   ${docker_state}"
   if [[ "$docker_state" == "ok" ]]; then
     local containers
-    containers="$(docker ps -a --filter "name=gpx-route-master" --format "  Container:       {{.Names}} | {{.Status}} | {{.CreatedAt}}" 2>/dev/null || true)"
+    containers="$(docker ps -a --filter "name=gpx-route-master" --format "Container:       {{.Names}} | {{.Status}} | {{.CreatedAt}}" 2>/dev/null || true)"
     if [[ -n "$containers" ]]; then
-      echo "$containers"
+      printf '%s\n' "$containers" | sed 's/^/  /'
     else
       echo "  Container:       none matching gpx-route-master"
     fi
@@ -603,15 +603,46 @@ show_status() {
   fi
 
   if command -v systemctl >/dev/null 2>&1; then
-    local app_svc_state timer_state
-    app_svc_state="$(systemctl is-active "$APP_SERVICE" 2>/dev/null || echo "not-found/inactive")"
-    timer_state="$(systemctl is-active gpx-route-master-autodeploy.timer 2>/dev/null || systemctl --user is-active gpx-route-master-autodeploy.timer 2>/dev/null || echo "not-installed")"
+    local app_svc_state="" timer_state="" timer_scope="system"
+    app_svc_state="$(systemctl is-active "$APP_SERVICE" 2>/dev/null || true)"
+    app_svc_state="${app_svc_state//$'\n'/}"
+    [[ -z "$app_svc_state" ]] && app_svc_state="not-found"
+
+    timer_state="$(systemctl is-active gpx-route-master-autodeploy.timer 2>/dev/null || true)"
+    timer_state="${timer_state//$'\n'/}"
+    if [[ -z "$timer_state" || "$timer_state" == "inactive" || "$timer_state" == "unknown" ]]; then
+      local user_timer_state=""
+      user_timer_state="$(systemctl --user is-active gpx-route-master-autodeploy.timer 2>/dev/null || true)"
+      user_timer_state="${user_timer_state//$'\n'/}"
+      if [[ -n "$user_timer_state" && "$user_timer_state" != "inactive" && "$user_timer_state" != "unknown" ]]; then
+        timer_state="$user_timer_state"
+        timer_scope="user"
+      fi
+    fi
+    [[ -z "$timer_state" ]] && timer_state="not-installed"
     echo "  App Service:     ${APP_SERVICE} (${app_svc_state})"
-    echo "  Deploy Timer:    gpx-route-master-autodeploy.timer (${timer_state})"
+    echo "  Deploy Timer:    gpx-route-master-autodeploy.timer (${timer_state}, ${timer_scope})"
+
+    if [[ "$detailed" == "true" ]]; then
+      local svc_show=""
+      if [[ "$timer_scope" == "user" ]]; then
+        svc_show="$(systemctl --user show gpx-route-master-autodeploy.service -p User -p Result -p ExecMainStatus -p ExecMainStartTimestamp 2>/dev/null || true)"
+      else
+        svc_show="$(systemctl show gpx-route-master-autodeploy.service -p User -p Result -p ExecMainStatus -p ExecMainStartTimestamp 2>/dev/null || true)"
+      fi
+      if [[ -n "$svc_show" ]]; then
+        local svc_user svc_res svc_code svc_ts
+        svc_user="$(printf '%s\n' "$svc_show" | sed -n 's/^User=//p' | head -n 1)"
+        svc_res="$(printf '%s\n' "$svc_show" | sed -n 's/^Result=//p' | head -n 1)"
+        svc_code="$(printf '%s\n' "$svc_show" | sed -n 's/^ExecMainStatus=//p' | head -n 1)"
+        svc_ts="$(printf '%s\n' "$svc_show" | sed -n 's/^ExecMainStartTimestamp=//p' | head -n 1)"
+        echo "  Deploy Service:  User=${svc_user:-root} | LastResult=${svc_res:-none} (exit=${svc_code:-?}) | LastRun=${svc_ts:-never}"
+      fi
+    fi
   fi
 
   if [[ "$detailed" == "true" ]]; then
-    echo "  Node / npm:      node=$(command -v node 2>/dev/null || echo 'MISSING') | npm=$(command -v npm 2>/dev/null || echo 'MISSING')"
+    echo "  Node / npm:      node=$(command -v node 2>/dev/null || echo 'not-installed-on-host (ok for Docker)') | npm=$(command -v npm 2>/dev/null || echo 'not-installed-on-host (ok for Docker)')"
     if command -v pgrep >/dev/null 2>&1; then
       local node_procs
       node_procs="$(pgrep -af 'server\.(ts|cjs)|tsx server' 2>/dev/null | head -n 3 || true)"

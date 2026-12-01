@@ -64,7 +64,7 @@ export function runAutoDeployAndBuildMetadataTests(): boolean {
     assert(out.includes('Environment="GIT_SYNC_STRATEGY=ff-only"'), 'Expected safe default GIT_SYNC_STRATEGY');
   });
 
-  test('auto-deploy.sh includes self-update re-exec, auto-stash, scoped safe.directory, and APP_BUILD_NUMBER', () => {
+  test('auto-deploy.sh includes self-update re-exec, auto-stash, scoped safe.directory, repo-owner privilege drop, and APP_BUILD_NUMBER', () => {
     const script = fs.readFileSync(path.join(repoRoot, 'scripts', 'auto-deploy.sh'), 'utf8');
     assert(script.includes('AUTO_DEPLOY_REEXEC=1'), 'Missing self-update re-exec guard');
     assert(script.includes('safe.directory=${REPO_DIR}'), 'Missing repo-scoped git safe.directory');
@@ -72,6 +72,10 @@ export function runAutoDeployAndBuildMetadataTests(): boolean {
     assert(script.includes('APP_BUILD_NUMBER'), 'Missing APP_BUILD_NUMBER propagation');
     assert(script.includes('deploy-status.json'), 'Missing persisted deploy-status.json output');
     assert(script.includes('--diagnose'), 'Missing --diagnose CLI flag');
+    assert(script.includes('--fix-permissions'), 'Missing --fix-permissions CLI flag');
+    assert(script.includes('run_as_repo_owner'), 'Missing repo-owner privilege drop helper');
+    assert(script.includes('repair_repo_ownership'), 'Missing automatic root-owned file repair');
+    assert(script.includes('chown -h '), 'Must use chown -h so symlinks are never dereferenced');
     assert(script.includes('git_repo stash push'), 'Missing safe auto-stash handling');
   });
 

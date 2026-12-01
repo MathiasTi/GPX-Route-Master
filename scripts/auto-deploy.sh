@@ -9,6 +9,7 @@ DEFAULT_REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 FORCE_DEPLOY="false"
 SHOW_STATUS="false"
 RUN_DIAGNOSE="false"
+FIX_PERMISSIONS="false"
 DOCKER_NO_CACHE="${DOCKER_NO_CACHE:-false}"
 AUTO_STASH="${AUTO_STASH:-true}"
 GIT_SYNC_STRATEGY="${GIT_SYNC_STRATEGY:-ff-only}"
@@ -22,6 +23,8 @@ APP_VERSION=""
 APP_GIT_COMMIT="unknown"
 APP_GIT_BRANCH=""
 APP_BUILD_TIME=""
+REPO_OWNER=""
+REPO_GROUP=""
 STATUS_WRITABLE="true"
 LOCK_DIR=""
 
@@ -34,7 +37,8 @@ running build is behind Git HEAD (unless --force is passed).
 
 Options:
   --status                Show local/remote Git state, active runtime mode, live /api/health & last deploy status
-  --diagnose              Run full read-only diagnostics (Docker/systemd permissions, PATH, Git, live build match)
+  --diagnose              Run full read-only diagnostics (Docker/systemd permissions, root-owned files, PATH, Git)
+  --fix-permissions       Repair root-owned files in the repo/.git back to the repository owner (run with sudo)
   --force                 Run build & deploy even if HEAD matches upstream and live build matches
   --no-cache              Pass --no-cache to docker compose build (forces fresh container layers)
   --auto-stash            Automatically stash & re-apply tracked local config changes before pull (default)
@@ -69,6 +73,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --diagnose)
       RUN_DIAGNOSE="true"
+      STATUS_WRITABLE="false"
+      shift
+      ;;
+    --fix-permissions)
+      FIX_PERMISSIONS="true"
       STATUS_WRITABLE="false"
       shift
       ;;
@@ -121,11 +130,13 @@ enrich_path() {
 
   # Include user-local bins and newest nvm Node version if present
   local candidate_homes=("${HOME:-}")
-  if [[ -n "${SUDO_USER:-}" ]]; then
-    local sudo_home=""
-    sudo_home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
-    [[ -n "$sudo_home" ]] && candidate_homes+=("$sudo_home")
-  fi
+  local candidate_user
+  for candidate_user in "${SUDO_USER:-}" "${REPO_OWNER:-}"; do
+    [[ -n "$candidate_user" ]] || continue
+    local user_home=""
+    user_home="$(getent passwd "$candidate_user" 2>/dev/null | cut -d: -f6 || true)"
+    [[ -n "$user_home" ]] && candidate_homes+=("$user_home")
+  done
 
   local h nvm_bin
   for h in "${candidate_homes[@]}"; do
@@ -149,8 +160,6 @@ enrich_path() {
   export PATH
 }
 
-enrich_path
-
 REPO_DIR="${REPO_DIR:-$DEFAULT_REPO_DIR}"
 GIT_REMOTE="${GIT_REMOTE:-origin}"
 DEPLOY_MODE="${DEPLOY_MODE:-auto}"
@@ -161,12 +170,99 @@ HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3000/api/health}"
 VERIFY_HEALTH="${VERIFY_HEALTH:-true}"
 HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-45}"
 
+resolve_repo_owner() {
+  if [[ -d "$REPO_DIR" ]]; then
+    if stat -c '%U' "$REPO_DIR" >/dev/null 2>&1; then
+      REPO_OWNER="$(stat -c '%U' "$REPO_DIR")"
+      REPO_GROUP="$(stat -c '%G' "$REPO_DIR")"
+    elif stat -f '%Su' "$REPO_DIR" >/dev/null 2>&1; then
+      REPO_OWNER="$(stat -f '%Su' "$REPO_DIR")"
+      REPO_GROUP="$(stat -f '%Sg' "$REPO_DIR")"
+    fi
+  fi
+}
+
+resolve_repo_owner
+enrich_path
+
 log() {
   printf '[%s] [auto-deploy] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
 }
 
+should_drop_to_repo_owner() {
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || return 1
+  [[ -n "$REPO_OWNER" && "$REPO_OWNER" != "root" && "$REPO_OWNER" != "UNKNOWN" ]] || return 1
+  id "$REPO_OWNER" >/dev/null 2>&1 || return 1
+  return 0
+}
+
+run_as_repo_owner() {
+  if should_drop_to_repo_owner; then
+    local -a env_vars=(
+      "PATH=${PATH}"
+      "APP_BUILD_NUMBER=${APP_BUILD_NUMBER:-}"
+      "APP_GIT_COMMIT=${APP_GIT_COMMIT:-}"
+      "APP_GIT_BRANCH=${APP_GIT_BRANCH:-}"
+      "APP_BUILD_TIME=${APP_BUILD_TIME:-}"
+    )
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$REPO_OWNER" -- env "${env_vars[@]}" "$@"
+      return $?
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo -n -H -u "$REPO_OWNER" -- env "${env_vars[@]}" "$@"
+      return $?
+    fi
+  fi
+  "$@"
+}
+
+chown_to_repo_owner() {
+  if should_drop_to_repo_owner && [[ -n "$REPO_GROUP" ]]; then
+    local target
+    for target in "$@"; do
+      [[ -e "$target" || -L "$target" ]] && chown -h "${REPO_OWNER}:${REPO_GROUP}" "$target" 2>/dev/null || true
+    done
+  fi
+}
+
+repair_repo_ownership() {
+  local verbose="${1:-false}"
+  if ! should_drop_to_repo_owner; then
+    if [[ "$verbose" == "true" ]]; then
+      if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+        die "--fix-permissions requires root privileges. Run: sudo $0 --fix-permissions"
+      else
+        log "Repository owner is '${REPO_OWNER:-root}'; no ownership reassignment needed."
+      fi
+    fi
+    return 0
+  fi
+
+  local fixed_count=0
+  # Only touch root-owned files in repo & .git (skip ./data to avoid rewriting large Garmin backups or DBs)
+  if command -v find >/dev/null 2>&1; then
+    fixed_count="$(find "$REPO_DIR" \( -path "${REPO_DIR}/data" -prune \) -o -uid 0 -print 2>/dev/null | wc -l | tr -d ' ')"
+    if [[ "${fixed_count:-0}" -gt 0 ]]; then
+      log "Fixing ownership of ${fixed_count} root-owned file(s) in repository back to ${REPO_OWNER}:${REPO_GROUP}..."
+      find "$REPO_DIR" \( -path "${REPO_DIR}/data" -prune \) -o -uid 0 -exec chown -h "${REPO_OWNER}:${REPO_GROUP}" {} + 2>/dev/null || true
+    elif [[ "$verbose" == "true" ]]; then
+      log "No root-owned files found in repository (owner: ${REPO_OWNER}:${REPO_GROUP})."
+    fi
+  fi
+
+  chown_to_repo_owner "${REPO_DIR}/data/deploy-status.json" "$LOCK_FILE"
+}
+
+count_root_owned_repo_files() {
+  if [[ -z "$REPO_OWNER" || "$REPO_OWNER" == "root" ]] || ! command -v find >/dev/null 2>&1; then
+    echo "0"
+    return 0
+  fi
+  find "$REPO_DIR" \( -path "${REPO_DIR}/data" -prune \) -o -uid 0 -print 2>/dev/null | wc -l | tr -d ' '
+}
+
 git_repo() {
-  git -C "$REPO_DIR" -c "safe.directory=${REPO_DIR}" "$@"
+  run_as_repo_owner git -C "$REPO_DIR" -c "safe.directory=${REPO_DIR}" "$@"
 }
 
 extract_json_field() {
@@ -294,6 +390,7 @@ with open(out_file, "w", encoding="utf-8") as f:
       "$LOCAL_SHORT" "$REMOTE_SHORT" "$build_json" "${APP_VERSION:-}" \
       "$live_verified" "$STASHED_LOCAL_CHANGES" "$SELF_UPDATED" > "$tmp_file" 2>/dev/null && mv -f "$tmp_file" "$status_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
   fi
+  chown_to_repo_owner "$status_file"
 }
 
 die() {
@@ -458,7 +555,7 @@ show_status() {
   else
     echo "=== GPX Route Master Deployment Status ==="
   fi
-  echo "Repo:          ${REPO_DIR}"
+  echo "Repo:          ${REPO_DIR} (owner: ${REPO_OWNER:-unknown}:${REPO_GROUP:-unknown})"
   echo "User:          $(id -un) (uid=$(id -u), groups=$(id -Gn 2>/dev/null || echo 'unknown'))"
   echo "App Version:   v${APP_VERSION:-unknown}"
   echo "Branch:        ${GIT_BRANCH} (remote: ${GIT_REMOTE}/${GIT_BRANCH})"
@@ -470,6 +567,14 @@ show_status() {
   fi
   if [[ "$is_shallow" == "true" ]]; then
     echo "Git History:   SHALLOW clone (build number reflects shallow commit depth; run 'git fetch --unshallow' for full count)"
+  fi
+  local root_owned_count
+  root_owned_count="$(count_root_owned_repo_files)"
+  if [[ "${root_owned_count:-0}" -gt 0 ]]; then
+    echo "Ownership:     WARNING — ${root_owned_count} file(s) in repo/.git belong to root (blocks normal 'git pull')"
+    echo "               Fix: sudo ${SCRIPT_DIR}/auto-deploy.sh --fix-permissions"
+  else
+    echo "Ownership:     clean (matches repo owner ${REPO_OWNER:-unknown})"
   fi
   if [[ -n "$dirty" ]]; then
     echo "Worktree:      DIRTY (AUTO_STASH=${AUTO_STASH})"
@@ -569,6 +674,11 @@ show_status() {
   fi
 }
 
+if [[ "$FIX_PERMISSIONS" == "true" ]]; then
+  repair_repo_ownership "true"
+  exit 0
+fi
+
 if [[ "$SHOW_STATUS" == "true" ]]; then
   show_status "false"
   exit 0
@@ -590,6 +700,7 @@ release_lock() {
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK_FILE"
+  chown_to_repo_owner "$LOCK_FILE"
   if ! flock -n 9; then
     log "Another auto-deploy instance is already running. Exiting cleanly."
     exit 0
@@ -604,6 +715,8 @@ else
 fi
 
 cd "$REPO_DIR"
+# Ensure any pre-existing root-owned files in .git or repo do not break non-root git operations
+repair_repo_ownership "false"
 resolve_git_branch
 APP_VERSION="$(resolve_package_version)"
 LOCAL_SHORT="$(git_repo rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
@@ -728,16 +841,16 @@ log "Deploying build metadata: version=v${APP_VERSION:-unknown} build=#${APP_BUI
 if [[ "$RUN_TESTS" == "true" ]]; then
   command -v npm >/dev/null 2>&1 || die "npm is required when RUN_TESTS=true (not found on PATH)."
   log "Running pre-deploy typecheck & test suite..."
-  npm run lint
-  npm test
+  run_as_repo_owner npm run lint
+  run_as_repo_owner npm test
 fi
 
 write_build_info_file() {
-  mkdir -p "${REPO_DIR}/dist"
+  run_as_repo_owner mkdir -p "${REPO_DIR}/dist"
   if [[ -f "${REPO_DIR}/scripts/write-build-info.mjs" ]] && command -v node >/dev/null 2>&1; then
-    node "${REPO_DIR}/scripts/write-build-info.mjs"
+    run_as_repo_owner node "${REPO_DIR}/scripts/write-build-info.mjs"
   elif command -v node >/dev/null 2>&1; then
-    node -e '
+    run_as_repo_owner node -e '
       const fs = require("fs");
       const [outFile, version, buildNum, commit, branch, buildTime] = process.argv.slice(1);
       const parsedNum = /^\d+$/.test(buildNum) ? Number.parseInt(buildNum, 10) : null;
@@ -749,6 +862,7 @@ write_build_info_file() {
     printf '{"version":"%s","buildNumber":%s,"commit":"%s","branch":"%s","buildTime":"%s"}\n' \
       "${APP_VERSION:-2.11.0}" "$build_json" "$APP_GIT_COMMIT" "$APP_GIT_BRANCH" "$APP_BUILD_TIME" > "${REPO_DIR}/dist/build-info.json"
   fi
+  chown_to_repo_owner "${REPO_DIR}/dist" "${REPO_DIR}/dist/build-info.json"
 }
 
 deploy_docker() {
@@ -778,14 +892,14 @@ deploy_docker() {
 
 deploy_systemd_node() {
   command -v npm >/dev/null 2>&1 || die "npm is required for native Node build (not found in PATH=${PATH})."
-  log "Installing dependencies & building production bundle..."
+  log "Installing dependencies & building production bundle as ${REPO_OWNER:-$(id -un)}..."
   if [[ -f "${REPO_DIR}/package-lock.json" ]]; then
     # Use npm ci when lockfile exists so package-lock.json is not dirtied on every deploy
-    npm ci --no-fund || npm install --no-fund --no-package-lock
+    run_as_repo_owner npm ci --no-fund || run_as_repo_owner npm install --no-fund --no-package-lock
   else
-    npm install --no-fund
+    run_as_repo_owner npm install --no-fund
   fi
-  npm run build
+  run_as_repo_owner npm run build
   write_build_info_file
 
   if command -v systemctl >/dev/null 2>&1; then

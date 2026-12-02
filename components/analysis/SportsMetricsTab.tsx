@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Award,
+  CheckCircle2,
   Droplets,
   Flame,
+  Footprints,
   Info,
   Mountain,
   ShieldCheck,
@@ -15,6 +18,9 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -27,6 +33,7 @@ import {
   formatPaceMinPerKm,
   formatRaceTime
 } from '../../utils/sportsMetricsEngine';
+import { computeRunningDeepMechanics } from '../../utils/runningDeepMechanicsEngine';
 import { triggerHaptic } from '../../utils/haptics';
 
 export interface SportsMetricsTabProps {
@@ -82,6 +89,11 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
         activityTypeOverride: activityType
       }),
     [track, ftp, weightKg, maxHr, estimatedSpeedKmh, climate, activityType]
+  );
+
+  const runningDeep = useMemo(
+    () => (metrics.sport === 'running' ? computeRunningDeepMechanics(track) : null),
+    [track, metrics.sport]
   );
 
   const decouplingTone =
@@ -575,6 +587,322 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Section 4: Running Deep Mechanics, Minetti GAP, Cadence/Stride & Q1-Q4 Fatigue Drift */}
+      {metrics.sport === 'running' && runningDeep && (
+        <section id="cockpit-running-deep-mechanics" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Footprints className="w-3.5 h-3.5 text-indigo-500" />
+              <span>Lauf-Tiefenanalyse: GAP, Kadenz, Schrittlänge &amp; Ermüdungsdrift (Q1–Q4)</span>
+            </h4>
+            {runningDeep.hasData && (
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                Ø Pace {runningDeep.avgPaceFormatted}/km · GAP {runningDeep.avgGapPaceFormatted}/km
+              </span>
+            )}
+          </div>
+
+          {!runningDeep.hasData ? (
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
+              {runningDeep.diagnosisDetail}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Diagnostic synthesis row + 4 Key KPIs */}
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
+                <div className="flex items-start gap-2.5 text-xs">
+                  {runningDeep.diagnosisTone === 'emerald' || runningDeep.diagnosisTone === 'indigo' ? (
+                    <CheckCircle2
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        runningDeep.diagnosisTone === 'emerald'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-indigo-600 dark:text-indigo-400'
+                      }`}
+                    />
+                  ) : (
+                    <AlertTriangle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        runningDeep.diagnosisTone === 'rose'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    />
+                  )}
+                  <div className="space-y-0.5">
+                    <div
+                      className={`font-semibold ${
+                        runningDeep.diagnosisTone === 'emerald'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : runningDeep.diagnosisTone === 'indigo'
+                          ? 'text-indigo-600 dark:text-indigo-400'
+                          : runningDeep.diagnosisTone === 'rose'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {runningDeep.diagnosisTitle}
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {runningDeep.diagnosisDetail}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Steigungsbereinigte GAP</div>
+                    <div className="font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                      {runningDeep.avgGapPaceFormatted} /km
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      Ist {runningDeep.avgPaceFormatted}/km
+                      {runningDeep.gapSavingsSecPerKm !== null && runningDeep.gapSavingsSecPerKm !== 0
+                        ? ` (${runningDeep.gapSavingsSecPerKm > 0 ? '+' : ''}${runningDeep.gapSavingsSecPerKm} s)`
+                        : ''}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Ø Kadenz &amp; Schrittlänge</div>
+                    <div className="font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                      {runningDeep.avgCadenceSpm !== null ? `${runningDeep.avgCadenceSpm} spm` : '–'}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {runningDeep.avgStrideLengthM !== null
+                        ? `Schritt ${runningDeep.avgStrideLengthM.toFixed(2)} m`
+                        : 'Kein Kadenz-Sensor'}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Q4 vs. Q1 Laufmechanik</div>
+                    <div className="font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                      {runningDeep.drift.strideLengthDriftCm !== null
+                        ? `${runningDeep.drift.strideLengthDriftCm > 0 ? '+' : ''}${runningDeep.drift.strideLengthDriftCm} cm`
+                        : runningDeep.drift.gapDriftPct !== null
+                        ? `${runningDeep.drift.gapDriftPct > 0 ? '+' : ''}${runningDeep.drift.gapDriftPct}% GAP`
+                        : '–'}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {runningDeep.drift.cadenceDriftSpm !== null
+                        ? `Kadenz ${runningDeep.drift.cadenceDriftSpm > 0 ? '+' : ''}${runningDeep.drift.cadenceDriftSpm} spm`
+                        : 'GAP-Tempo-Drift Q4/Q1'}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Kardiale Kosten (Schläge/km)</div>
+                    <div className="font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                      {runningDeep.avgCardiacCostBeatsPerKm !== null
+                        ? `${runningDeep.avgCardiacCostBeatsPerKm}`
+                        : '–'}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {runningDeep.drift.cardiacCostDriftPct !== null
+                        ? `Q4-Drift ${runningDeep.drift.cardiacCostDriftPct > 0 ? '+' : ''}${runningDeep.drift.cardiacCostDriftPct}%`
+                        : 'Keine Herzfrequenz'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quarter Matrix + Chart */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Q1-Q4 Table */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 overflow-x-auto">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Quartals-Verlauf (Q1 → Q4 Ermüdungsmatrix)
+                  </div>
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                        <th className="py-1.5 text-left font-medium">Viertel</th>
+                        <th className="py-1.5 text-right font-medium">Pace</th>
+                        <th className="py-1.5 text-right font-medium">GAP</th>
+                        <th className="py-1.5 text-right font-medium">Ø HF</th>
+                        <th className="py-1.5 text-right font-medium">Kadenz</th>
+                        <th className="py-1.5 text-right font-medium">Schritt</th>
+                        <th className="py-1.5 text-right font-medium">Schl./km</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                      {runningDeep.quarters.map((q) => (
+                        <tr key={q.quarter} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                            {q.label}
+                            <span className="ml-1 text-[10px] font-mono font-normal text-slate-400">
+                              {q.distanceKm} km
+                            </span>
+                          </td>
+                          <td className="py-2 text-right text-slate-800 dark:text-slate-200">
+                            {q.avgPaceFormatted}
+                          </td>
+                          <td className="py-2 text-right font-semibold text-indigo-600 dark:text-indigo-400">
+                            {q.avgGapPaceFormatted}
+                          </td>
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {q.avgHr !== null ? q.avgHr : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {q.avgCadenceSpm !== null ? q.avgCadenceSpm : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {q.avgStrideLengthM !== null ? `${q.avgStrideLengthM.toFixed(2)}m` : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-600 dark:text-slate-300">
+                            {q.cardiacCostBeatsPerKm !== null ? q.cardiacCostBeatsPerKm : '–'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Q1-Q4 Trend Chart + Terrain Breakdown */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Q1 → Q4 Verlauf ({runningDeep.hasHr ? 'Kardiale Kosten & GAP-Pace' : 'GAP vs. Ist-Pace'})
+                  </div>
+                  <div className="h-40 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart
+                        data={runningDeep.quarters.map((q) => ({
+                          label: q.label,
+                          gapPaceSec: q.avgGapPaceSecKm,
+                          paceSec: q.avgPaceSecKm,
+                          cardiacCost: q.cardiacCostBeatsPerKm,
+                          strideCm: q.avgStrideLengthM ? Math.round(q.avgStrideLengthM * 100) : null
+                        }))}
+                        margin={{ top: 6, right: 10, left: 0, bottom: 2 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 11, fill: '#64748b' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          yAxisId="pace"
+                          reversed
+                          tick={{ fontSize: 10, fill: '#64748b' }}
+                          tickFormatter={(v) => formatPaceMinPerKm(v).replace(' /km', '')}
+                          axisLine={false}
+                          tickLine={false}
+                          width={42}
+                        />
+                        {runningDeep.hasHr && (
+                          <YAxis
+                            yAxisId="hrCost"
+                            orientation="right"
+                            tick={{ fontSize: 10, fill: '#e11d48' }}
+                            axisLine={false}
+                            tickLine={false}
+                            width={40}
+                          />
+                        )}
+                        <Tooltip
+                          formatter={(val: any, name: any) => {
+                            if (String(name).includes('Pace') || String(name).includes('GAP')) {
+                              return [formatPaceMinPerKm(Number(val)), String(name)];
+                            }
+                            return [`${val} Schläge/km`, String(name)];
+                          }}
+                          contentStyle={{
+                            borderRadius: '0.75rem',
+                            border: '1px solid #334155',
+                            backgroundColor: '#0f172a',
+                            color: '#f8fafc',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Line
+                          yAxisId="pace"
+                          type="monotone"
+                          dataKey="gapPaceSec"
+                          name="GAP-Pace"
+                          stroke="#4f46e5"
+                          strokeWidth={2}
+                          dot={{ r: 3.5 }}
+                          connectNulls
+                        />
+                        {runningDeep.hasHr ? (
+                          <Line
+                            yAxisId="hrCost"
+                            type="monotone"
+                            dataKey="cardiacCost"
+                            name="Schläge/km"
+                            stroke="#e11d48"
+                            strokeWidth={2}
+                            dot={{ r: 3.5 }}
+                            connectNulls
+                          />
+                        ) : (
+                          <Line
+                            yAxisId="pace"
+                            type="monotone"
+                            dataKey="paceSec"
+                            name="Ist-Pace"
+                            stroke="#0ea5e9"
+                            strokeWidth={2}
+                            strokeDasharray="4 3"
+                            dot={{ r: 3 }}
+                            connectNulls
+                          />
+                        )}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Terrain Band Summary */}
+                  {runningDeep.terrainBands.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
+                      <table className="w-full text-[11px]">
+                        <thead>
+                          <tr className="text-slate-500 dark:text-slate-400">
+                            <th className="py-1 text-left font-medium">Gelände</th>
+                            <th className="py-1 text-right font-medium">Anteil</th>
+                            <th className="py-1 text-right font-medium">Pace</th>
+                            <th className="py-1 text-right font-medium">GAP</th>
+                            <th className="py-1 text-right font-medium">Kadenz</th>
+                            <th className="py-1 text-right font-medium">Ø HF</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                          {runningDeep.terrainBands.map((band) => (
+                            <tr key={band.id}>
+                              <td className="py-1 font-sans text-slate-700 dark:text-slate-300">
+                                {band.label}
+                              </td>
+                              <td className="py-1 text-right text-slate-500 dark:text-slate-400">
+                                {band.sharePct}% ({band.distanceKm} km)
+                              </td>
+                              <td className="py-1 text-right text-slate-800 dark:text-slate-200">
+                                {band.avgPaceFormatted}
+                              </td>
+                              <td className="py-1 text-right font-semibold text-indigo-600 dark:text-indigo-400">
+                                {band.avgGapPaceFormatted}
+                              </td>
+                              <td className="py-1 text-right text-slate-700 dark:text-slate-300">
+                                {band.avgCadenceSpm !== null ? `${band.avgCadenceSpm}` : '–'}
+                              </td>
+                              <td className="py-1 text-right text-slate-700 dark:text-slate-300">
+                                {band.avgHr !== null ? `${band.avgHr}` : '–'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

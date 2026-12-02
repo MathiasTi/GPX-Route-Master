@@ -267,10 +267,11 @@ export function runDualSportAdviceAndBugFixesTests(): boolean {
     assert.ok(analysisModal.includes('post-activity-next-step-card'), 'IntensiveTrackAnalysisModal must render Post-Activity Next-Step Coach card');
     assert.ok(serverTs.includes('normalizeTupleOrderForBounds'), 'server.ts climb matcher must guard swapped compact coordinate tuples');
 
-    // Bug #4 & #5: Fitness light-mode contrast + lazy activity points fetch + DualSportCoachCards
+    // Bug #4 & #5: Fitness light-mode contrast + lazy activity points fetch + dedicated TrainingStudioWorkspace
+    const trainingStudio = fs.readFileSync(path.join(root, 'components/TrainingStudioWorkspace.tsx'), 'utf-8');
     assert.ok(!fitnessView.includes('bg-slate-550'), 'FitnessPerformanceAnalysis must no longer use low-contrast bg-slate-550 header');
     assert.ok(fitnessView.includes('/api/activity-track-full?id='), 'FitnessPerformanceAnalysis inspector must lazily fetch /api/activity-track-full');
-    assert.ok(fitnessView.includes('DualSportCoachCards'), 'FitnessPerformanceAnalysis must render side-by-side DualSportCoachCards');
+    assert.ok(trainingStudio.includes('dualSportLoad72h'), 'TrainingStudioWorkspace must surface dual-sport running/cycling load telemetry');
 
     // Activities Dashboard weekly coach banner
     assert.ok(activitiesDash.includes('activities-weekly-coach-banner'), 'ActivitiesDashboardView must render weekly running & cycling coaching banner');

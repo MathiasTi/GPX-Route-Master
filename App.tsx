@@ -5,7 +5,7 @@ import Sidebar from './components/Sidebar';
 import { PasswordGate } from './components/PasswordGate';
 import Map from './components/Map';
 import ElevationProfile from './components/ElevationProfile';
-import { Activity, BarChart2, BarChart3, Menu, RefreshCw, FileText, WifiOff, X, Map as MapIcon, ListFilter, Sun, Moon, Lock, Compass, Settings as SettingsIcon, Languages, ChevronDown, MoreHorizontal, BookOpen, Keyboard, Upload } from 'lucide-react';
+import { Activity, BarChart2, BarChart3, Menu, RefreshCw, FileText, WifiOff, X, Map as MapIcon, ListFilter, Sun, Moon, Lock, Compass, Settings as SettingsIcon, Languages, ChevronDown, MoreHorizontal, BookOpen, Keyboard, Upload, Dumbbell } from 'lucide-react';
 import {
   AppPreferences,
   AppPreferencesProvider,
@@ -64,6 +64,9 @@ const AppSettingsModal = React.lazy(() => import('./components/AppSettingsModal'
 const GarminDashboard = React.lazy(() =>
   import('./components/GarminDashboard').then((m) => ({ default: m.GarminDashboard }))
 );
+const TrainingStudioWorkspace = React.lazy(() =>
+  import('./components/TrainingStudioWorkspace').then((m) => ({ default: m.TrainingStudioWorkspace }))
+);
 const ActivitiesManagerView = React.lazy(() =>
   import('./components/ActivitiesManagerView').then((m) => ({ default: m.ActivitiesManagerView }))
 );
@@ -116,7 +119,7 @@ const VALID_FITNESS_TABS: readonly GarminDashboardTab[] = [
   'stress'
 ];
 
-type WorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness';
+type WorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness' | 'training';
 
 function parseWorkspaceHash(hash: string): { view: WorkspaceView; fitnessTab?: GarminDashboardTab } {
   const cleaned = hash.replace(/^#\/?/, '').trim().toLowerCase();
@@ -132,6 +135,9 @@ function parseWorkspaceHash(hash: string): { view: WorkspaceView; fitnessTab?: G
     cleaned.startsWith('dashboard/')
   ) {
     return { view: 'dashboard' };
+  }
+  if (cleaned === 'training' || cleaned.startsWith('training/')) {
+    return { view: 'training' };
   }
   if (cleaned === 'fitness' || cleaned.startsWith('fitness/')) {
     const rawTab = cleaned.slice('fitness'.length).replace(/^\//, '');
@@ -2993,10 +2999,11 @@ const App: React.FC = () => {
         <div className="lg:hidden min-w-0 flex-1 flex items-center justify-center gap-1.5 px-1">
           <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
             {activeWorkspaceView === 'map' && tr(appPrefs.language, 'Karte', 'Map')}
-            {activeWorkspaceView === 'planned' && tr(appPrefs.language, 'Geplante Touren', 'Planned Tours')}
+            {activeWorkspaceView === 'planned' && tr(appPrefs.language, 'Touren', 'Tours')}
             {activeWorkspaceView === 'activities' && tr(appPrefs.language, 'Aktivitäten', 'Activities')}
             {activeWorkspaceView === 'dashboard' && tr(appPrefs.language, 'Dashboard', 'Dashboard')}
-            {activeWorkspaceView === 'fitness' && tr(appPrefs.language, 'Fitness & Gesundheit', 'Fitness & Health')}
+            {activeWorkspaceView === 'fitness' && tr(appPrefs.language, 'Fitness', 'Fitness')}
+            {activeWorkspaceView === 'training' && tr(appPrefs.language, 'Training', 'Training')}
           </span>
           {activeWorkspaceView === 'map' && tracks.length > 0 && (
             <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
@@ -3015,7 +3022,7 @@ const App: React.FC = () => {
           )}
         </div>
 
-        {/* Desktop All 5 Pages Inline Navigation (lg+) */}
+        {/* Desktop All 6 Pages Inline Navigation (lg+) — concise 1-word labels */}
         <nav
           aria-label={tr(appPrefs.language, 'Hauptnavigation', 'Main Navigation')}
           className="hidden lg:flex items-center gap-1 min-w-0"
@@ -3049,7 +3056,7 @@ const App: React.FC = () => {
             }`}
           >
             <Compass size={14} />
-            <span>{tr(appPrefs.language, 'Geplante Touren', 'Planned Tours')}</span>
+            <span>{tr(appPrefs.language, 'Touren', 'Tours')}</span>
             {plannedToursCount !== null && (
               <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
                 {plannedToursCount.toLocaleString(getLocale(appPrefs.language))}
@@ -3087,7 +3094,7 @@ const App: React.FC = () => {
             }`}
           >
             <BarChart3 size={14} />
-            <span>{tr(appPrefs.language, 'Aktivitäten-Dashboard', 'Activities Dashboard')}</span>
+            <span>{tr(appPrefs.language, 'Dashboard', 'Dashboard')}</span>
           </button>
 
           <button
@@ -3101,7 +3108,21 @@ const App: React.FC = () => {
             }`}
           >
             <Activity size={14} />
-            <span>{tr(appPrefs.language, 'Fitness & Gesundheit', 'Fitness & Health')}</span>
+            <span>{tr(appPrefs.language, 'Fitness', 'Fitness')}</span>
+          </button>
+
+          <button
+            type="button"
+            id="nav-tab-training-studio"
+            onClick={() => navigateWorkspace('training')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeWorkspaceView === 'training'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
+            }`}
+          >
+            <Dumbbell size={14} />
+            <span>{tr(appPrefs.language, 'Training', 'Training')}</span>
           </button>
         </nav>
 
@@ -3526,7 +3547,7 @@ const App: React.FC = () => {
                   estimatedSpeed={estimatedSpeed}
                   onLoadTracksToMap={handleLoadCatalogTracksToMap}
                   onOpenActivitiesArchive={() => navigateWorkspace('activities')}
-                  onOpenFitnessCoach={() => openFitnessPage('performance', 'goals')}
+                  onOpenFitnessCoach={() => navigateWorkspace('training')}
                   onOpenUploadPicker={() => topbarUploadInputRef.current?.click()}
                   onOpenGarminSync={() => openSettingsModal('garmin')}
                   onBackToMap={() => navigateWorkspace('map')}
@@ -3568,6 +3589,34 @@ const App: React.FC = () => {
                   onUpdateWeight={setUserWeight}
                   onUpdateAge={setUserAge}
                   onUpdateMaxHr={handleMaxHrChange}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+
+        {/* Full-Screen Training Studio Workspace */}
+        {activeWorkspaceView === 'training' && (
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom,0px))] lg:pb-0">
+            <ErrorBoundary
+              fallbackTitle={tr(appPrefs.language, 'Trainings-Studio konnte nicht geladen werden', 'Training Studio could not be loaded')}
+              fallbackMessage={tr(appPrefs.language, 'Beim Laden des Trainings-Studios ist ein Fehler aufgetreten. Bitte lade die Seite neu.', 'Failed to load Training Studio. Please reload the page.')}
+            >
+              <Suspense fallback={<LazyViewFallback label={tr(appPrefs.language, 'Trainings-Studio wird geladen…', 'Loading Training Studio…')} />}>
+                <TrainingStudioWorkspace
+                  userProfile={{
+                    weight: userWeight,
+                    bikeWeight: appPrefs.bikeWeight ?? 9,
+                    ftp,
+                    age: userAge,
+                    maxHr: userMaxHr,
+                  }}
+                  onUpdateUserProfile={(patch) => {
+                    if (patch.ftp !== undefined) setFtp(patch.ftp);
+                    if (patch.age !== undefined) setUserAge(patch.age);
+                    if (patch.maxHr !== undefined) handleMaxHrChange(patch.maxHr);
+                    if (patch.weight !== undefined) setUserWeight(patch.weight);
+                  }}
                 />
               </Suspense>
             </ErrorBoundary>

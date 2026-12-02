@@ -1,8 +1,8 @@
 import React from 'react';
-import { Map as MapIcon, Compass, ListFilter, BarChart3, Activity } from 'lucide-react';
+import { Map as MapIcon, Compass, ListFilter, BarChart3, Activity, Dumbbell } from 'lucide-react';
 import { triggerHaptic } from '../../utils/haptics';
 
-export type MobileWorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness';
+export type MobileWorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness' | 'training';
 
 export interface MobileBottomNavProps {
   activeView: MobileWorkspaceView;
@@ -36,7 +36,7 @@ const NAV_ITEMS: NavItemConfig[] = [
     id: 'planned',
     domId: 'mobile-nav-tab-planned',
     labelDe: 'Touren',
-    labelEn: 'Planned',
+    labelEn: 'Tours',
     accentActiveClass: 'text-emerald-600 dark:text-emerald-400',
     indicatorClass: 'bg-emerald-600 dark:bg-emerald-400',
     Icon: Compass
@@ -44,8 +44,8 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'activities',
     domId: 'mobile-nav-tab-activities',
-    labelDe: 'Aktivitäten',
-    labelEn: 'Activities',
+    labelDe: 'Aktiv.',
+    labelEn: 'Activ.',
     accentActiveClass: 'text-indigo-600 dark:text-indigo-400',
     indicatorClass: 'bg-indigo-600 dark:bg-indigo-400',
     Icon: ListFilter
@@ -53,8 +53,8 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'dashboard',
     domId: 'mobile-nav-tab-dashboard',
-    labelDe: 'Dashboard',
-    labelEn: 'Dashboard',
+    labelDe: 'Stats',
+    labelEn: 'Stats',
     accentActiveClass: 'text-indigo-600 dark:text-indigo-400',
     indicatorClass: 'bg-indigo-600 dark:bg-indigo-400',
     Icon: BarChart3
@@ -67,6 +67,15 @@ const NAV_ITEMS: NavItemConfig[] = [
     accentActiveClass: 'text-orange-600 dark:text-orange-400',
     indicatorClass: 'bg-orange-500 dark:bg-orange-400',
     Icon: Activity
+  },
+  {
+    id: 'training',
+    domId: 'mobile-nav-tab-training',
+    labelDe: 'Training',
+    labelEn: 'Training',
+    accentActiveClass: 'text-indigo-600 dark:text-indigo-400',
+    indicatorClass: 'bg-indigo-600 dark:bg-indigo-400',
+    Icon: Dumbbell
   }
 ];
 
@@ -82,7 +91,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
       aria-label={language === 'en' ? 'Primary Mobile Navigation' : 'Mobile Hauptnavigation'}
       className="lg:hidden fixed bottom-0 left-0 right-0 z-[95] bg-white/98 dark:bg-slate-950/98 border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_16px_-6px_rgba(15,23,42,0.12)] select-none pb-[env(safe-area-inset-bottom,0px)] mobile-contain"
     >
-      <div className="grid grid-cols-5 items-center h-[60px] max-w-2xl mx-auto px-1">
+      <div className="grid grid-cols-6 items-center h-[60px] max-w-2xl mx-auto px-1">
         {NAV_ITEMS.map(({ id, domId, labelDe, labelEn, accentActiveClass, indicatorClass, Icon }) => {
           const isActive = activeView === id;
           const label = language === 'en' ? labelEn : labelDe;

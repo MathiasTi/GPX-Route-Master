@@ -556,12 +556,12 @@ export function encodeWorkoutToZwo(workout: PlannedWorkout, options: GarminWorko
 
   let body = '';
   for (const step of workout.steps) {
-    const durSec = Math.max(60, Math.round(step.durationMinutes * 60));
+    const durSec = Math.max(15, Math.round(step.durationMinutes * 60));
     const powerRatio = stepFtpRatio(step);
     const code = inferStepIntensityCode(step.name);
 
     if (step.reps && step.reps > 1) {
-      const offSec = Math.max(30, Math.round((step.restDurationMinutes || 2) * 60));
+      const offSec = Math.max(10, Math.round((step.restDurationMinutes ?? 2) * 60));
       body += `    <IntervalsT Repeat="${step.reps}" OnDuration="${durSec}" OffDuration="${offSec}" OnPower="${powerRatio.toFixed(2)}" OffPower="0.50" />\n`;
     } else if (code === 2) {
       body += `    <Warmup Duration="${durSec}" PowerLow="0.48" PowerHigh="${powerRatio.toFixed(2)}" />\n`;

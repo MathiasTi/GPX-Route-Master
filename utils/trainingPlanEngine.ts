@@ -12,12 +12,17 @@ export interface TrainingVitalsSnapshot {
   rhrBaseline: number | null;
   rhr7dDelta: number | null;
   rhrTodayDelta?: number | null;
+  rhrStdDev30d?: number | null;
+  rhrZScore?: number | null;
+  bodyBattery?: number | null;
+  bodyBatterySource?: 'manual' | 'derived' | 'unavailable';
   stressAvg7d: number | null;
   stressLatest?: number | null;
   stepsAvg7d: number | null;
 }
 
 export type TrainingGoalType = '10k' | 'halfmarathon' | 'marathon' | 'granfondo' | 'tour';
+export type TrainingTidPreference = 'adaptive' | 'polarized' | 'pyramidal';
 
 export interface TrainingPlanInput {
   goal: {
@@ -29,6 +34,7 @@ export interface TrainingPlanInput {
     planWeeks: 4 | 8 | 12;
     sessionsPerWeek: 'auto' | 3 | 4 | 5 | 6;
     useVitalsAdaptation: boolean;
+    tidPreference?: TrainingTidPreference;
   };
   athlete: {
     ftp: number;
@@ -85,6 +91,8 @@ export interface PlannedWorkout {
   category: WorkoutCategory;
   description: string;
   rationale: string;
+  scientificBasis?: string;
+  fuelingSummary?: string;
   tss: number;
   estimatedDurationMin: number;
   targetDistanceKm?: number;
@@ -288,6 +296,25 @@ export function evaluateVitalsAndLoadGuard(
     } else if (vitals.rhr7dDelta !== null && vitals.rhr7dDelta >= 2.0) {
       if (vitalLevel === 'optimal') vitalLevel = 'caution';
       vitalTriggers.push(`Ruhepuls leicht erhöht (+${vitals.rhr7dDelta.toFixed(1)} bpm)`);
+    }
+
+    if (vitals.rhrZScore !== null && vitals.rhrZScore !== undefined && vitals.rhrZScore >= 1.5) {
+      vitalLevel = 'recovery';
+      vitalTriggers.push(`Ruhepuls signifikant über 30d-SWC (Z = +${vitals.rhrZScore.toFixed(1)} SD)`);
+    } else if (vitals.rhrZScore !== null && vitals.rhrZScore !== undefined && vitals.rhrZScore >= 0.85) {
+      if (vitalLevel === 'optimal') vitalLevel = 'caution';
+      vitalTriggers.push(`Ruhepuls über individueller SWC (Z = +${vitals.rhrZScore.toFixed(1)} SD)`);
+    }
+
+    if (vitals.bodyBattery !== null && vitals.bodyBattery !== undefined) {
+      const bbLabel = vitals.bodyBatterySource === 'manual' ? 'Body Battery' : 'Energie-Reserve';
+      if (vitals.bodyBattery < 30) {
+        vitalLevel = 'recovery';
+        vitalTriggers.push(`${bbLabel} kritisch (${Math.round(vitals.bodyBattery)}/100)`);
+      } else if (vitals.bodyBattery < 50) {
+        if (vitalLevel === 'optimal') vitalLevel = 'caution';
+        vitalTriggers.push(`${bbLabel} reduziert (${Math.round(vitals.bodyBattery)}/100)`);
+      }
     }
 
     if (vitals.stressAvg7d !== null && vitals.stressAvg7d > 55) {

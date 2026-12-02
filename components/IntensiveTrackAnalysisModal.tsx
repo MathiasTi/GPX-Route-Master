@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Printer, Clipboard, Heart, Activity, Zap,
-  Layers, Trophy, Clock, Bike,
+  Layers, Trophy, Clock, Bike, Timer,
   Navigation, CheckCircle, RefreshCw, Droplets, Flame, ShieldAlert,
   MapPin, Plus, Info, Gauge, ChevronRight, ChevronLeft, ChevronDown,
   TrendingUp, Mountain, Compass, Crosshair, BookOpen, Table, FileText, History, AlertTriangle, Sparkles
@@ -37,6 +37,7 @@ import { ZonesTab } from './analysis/ZonesTab';
 import { RawDataTab } from './analysis/RawDataTab';
 import { PrintReportTab } from './analysis/PrintReportTab';
 import { SportsMetricsTab } from './analysis/SportsMetricsTab';
+import { IntervalsAndBestEffortsTab } from './analysis/IntervalsAndBestEffortsTab';
 import { NumericProfileInput } from './NumericProfileInput';
 import { Climb3DProfileCard } from './analysis/Climb3DProfileCard';
 import {
@@ -437,7 +438,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
   );
 };
 
-export type AnalysisTab = 'overview' | 'metrics' | 'power' | 'climbs' | 'zones' | 'nutrition' | 'splits' | 'tactics' | 'pauses' | 'rawdata' | 'report' | 'pois';
+export type AnalysisTab = 'overview' | 'metrics' | 'intervals' | 'power' | 'climbs' | 'zones' | 'nutrition' | 'splits' | 'tactics' | 'pauses' | 'rawdata' | 'report' | 'pois';
 
 export interface IntensiveTrackAnalysisModalProps {
   track: GPXTrack;
@@ -1596,7 +1597,7 @@ GPX Route Master Pro`;
           const activeWorkspace: PrimaryWorkspace =
             activeTab === 'overview'
               ? 'summary'
-              : activeTab === 'metrics' || activeTab === 'power' || activeTab === 'zones'
+              : activeTab === 'metrics' || activeTab === 'intervals' || activeTab === 'power' || activeTab === 'zones'
               ? 'performance'
               : activeTab === 'climbs' || activeTab === 'splits' || activeTab === 'pauses' || activeTab === 'pois'
               ? 'route'
@@ -1628,6 +1629,7 @@ GPX Route Master Pro`;
             activeWorkspace === 'performance'
               ? [
                   { id: 'metrics', label: 'Sport & Fitness', icon: <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />, domId: 'tab-cockpit-sports-metrics' },
+                  { id: 'intervals', label: 'Intervalle & PRs', icon: <Timer className="w-3.5 h-3.5 text-indigo-500 shrink-0" />, domId: 'tab-cockpit-intervals' },
                   ...(capabilities.hasPowerPhysicsTabData
                     ? [{
                         id: 'power' as AnalysisTab,
@@ -4329,6 +4331,16 @@ GPX Route Master Pro`;
               estimatedSpeedKmh={estimatedSpeed}
               initialTempC={customTemp}
               onOpenGlossary={onOpenGlossary}
+            />
+          )}
+
+          {activeTab === 'intervals' && (
+            <IntervalsAndBestEffortsTab
+              track={track}
+              activityType={activityType}
+              ftp={customFtp}
+              weightKg={customWeight}
+              onSelectTrackPoint={onSelectTrackPoint}
             />
           )}
 

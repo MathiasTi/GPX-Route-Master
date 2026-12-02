@@ -4,14 +4,14 @@ import {
   X, Activity, Zap, Heart, TrendingUp, Calendar, Filter, Award, 
   Info, BarChart2, CheckCircle2, ChevronRight, ChevronDown, Play, Maximize2,
   Database, RefreshCw, Layers, Sparkles, Sliders, AlertTriangle,
-  Upload, Target, Trash2, Plus, FileText, ShieldCheck
+  Upload, Target, Trash2, Plus, FileText, ShieldCheck, Scale, Repeat
 } from 'lucide-react';
 import { 
   ResponsiveContainer, LineChart, Line, AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, Tooltip, CartesianGrid, Legend, ReferenceLine, ScatterChart, Scatter
 } from 'recharts';
 import { getApiUrl, apiFetch } from '../utils/api';
-import { parseGPX, isCyclingType, isRunningType, isStopWatchType } from '../utils/gpxUtils';
+import { isCyclingType, isRunningType, isStopWatchType } from '../utils/gpxUtils';
 import { useAppPreferences } from '../utils/appSettings';
 import {
   formatDistance,
@@ -25,31 +25,14 @@ import {
 import { NumericProfileInput } from './NumericProfileInput';
 import { estimateCriticalPowerFromBests } from '../utils/wbalEngine';
 import { LoadSafetyProfileTab } from './analysis/LoadSafetyProfileTab';
-import { calculateVdotFromEffort, type LongitudinalActivityInput } from '../utils/sportsMetricsEngine';
+import { type LongitudinalActivityInput } from '../utils/sportsMetricsEngine';
 import { estimateFtpFromActivities } from '../utils/ftpEstimator';
-import {
-  generateAdaptiveTrainingPlan,
-  type TrainingVitalsSnapshot,
-  type TrainingGoalType,
-  type PlannedWorkout
-} from '../utils/trainingPlanEngine';
-import {
-  suggestDailyWorkout,
-  getWorkoutStepVisuals,
-  type DailySportChoice,
-  type DailyTimeBudgetMin,
-  type DailyFeelChoice
-} from '../utils/dailyWorkoutEngine';
-import {
-  downloadWorkoutAsFit,
-  downloadWorkoutAsTcx,
-  downloadWorkoutAsZwo,
-  type GarminExportTargetMode
-} from '../utils/garminWorkoutExporter';
-import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
-import { DualSportCoachCards } from './analysis/DualSportCoachCards';
+import type { TrainingVitalsSnapshot } from '../utils/trainingPlanEngine';
+import { SeasonPolarizationTab } from './analysis/SeasonPolarizationTab';
+import { PrAndHausrundenTab, type PrAndHausrundenActivity } from './analysis/PrAndHausrundenTab';
+import type { SeasonActivityInput } from '../utils/seasonAndPolarizationEngine';
 
-export type FitnessDashboardTab = 'ctl' | 'load_safety' | 'power' | 'zones' | 'activities' | 'goals';
+export type FitnessDashboardTab = 'ctl' | 'load_safety' | 'season_8020' | 'prs_routes' | 'power' | 'zones' | 'activities';
 
 interface FitnessPerformanceAnalysisProps {
   onClose?: () => void;
@@ -161,7 +144,6 @@ export default function FitnessPerformanceAnalysis({
   // "power" = Power Duration MMP Curve
   // "zones" = Training Zone Polarisation
   // "activities" = Detailed list
-  // "goals" = Goals & Training Plan
   const [activeTab, setActiveTab] = useState<FitnessDashboardTab>(initialTab || 'ctl');
 
   useEffect(() => {
@@ -170,27 +152,7 @@ export default function FitnessPerformanceAnalysis({
     }
   }, [initialTab]);
 
-  // Goal and Trainingsplan States
-  const [goalType, setGoalType] = useState<TrainingGoalType>('marathon');
-  const [goalName, setGoalName] = useState('Saison-Highlight');
-  const [goalDistance, setGoalDistance] = useState<number>(42.2);
-  const [goalElevation, setGoalElevation] = useState<number>(300);
-  const [goalSport, setGoalSport] = useState<'running' | 'cycling'>('running');
-  const [uploadedGpxTracks, setUploadedGpxTracks] = useState<any[]>([]);
-  const [gpxLoading, setGpxLoading] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
-  const [planDuration, setPlanDuration] = useState<4 | 8 | 12>(8);
-  const [sessionsPerWeek, setSessionsPerWeek] = useState<'auto' | 3 | 4 | 5 | 6>('auto');
-  const [useVitalsAdaptation, setUseVitalsAdaptation] = useState<boolean>(true);
-  const [selectedWeekIndex, setSelectedWeekIndex] = useState<number>(0);
-  const [historyAnalysisRange, setHistoryAnalysisRange] = useState<'1week' | '4weeks' | 'all'>('4weeks');
   const [performanceMetric, setPerformanceMetric] = useState<'speed' | 'hr' | 'both'>('both');
-  const [dailySportChoice, setDailySportChoice] = useState<DailySportChoice>('auto');
-  const [dailyTimeBudget, setDailyTimeBudget] = useState<DailyTimeBudgetMin>('auto');
-  const [dailyFeel, setDailyFeel] = useState<DailyFeelChoice>('auto');
-  const [exportTargetMode, setExportTargetMode] = useState<GarminExportTargetMode>('auto');
-  const [selectedDailyOptionIdx, setSelectedDailyOptionIdx] = useState<number>(0);
-  const [showGarminImportHint, setShowGarminImportHint] = useState<boolean>(false);
 
   useEffect(() => {
     if (isEmbedded || !onClose) return;
@@ -202,121 +164,6 @@ export default function FitnessPerformanceAnalysis({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isEmbedded, onClose]);
-
-  // Sync default presets when goalType changes
-  useEffect(() => {
-    if (goalType === '10k') {
-      setGoalName('Mein 10K-Wettkampf');
-      setGoalDistance(10.0);
-      setGoalElevation(60);
-      setGoalSport('running');
-    } else if (goalType === 'marathon') {
-      setGoalName('Mein Marathon');
-      setGoalDistance(42.2);
-      setGoalElevation(300);
-      setGoalSport('running');
-    } else if (goalType === 'halfmarathon') {
-      setGoalName('Mein Halbmarathon');
-      setGoalDistance(21.1);
-      setGoalElevation(150);
-      setGoalSport('running');
-    } else if (goalType === 'granfondo') {
-      setGoalName('Alpen-Gran Fondo / Radmarathon');
-      setGoalDistance(135);
-      setGoalElevation(2400);
-      setGoalSport('cycling');
-    } else if (goalType === 'tour') {
-      setGoalName('Alpenpass-Herausforderung / Radtour');
-      setGoalDistance(100);
-      setGoalElevation(1500);
-      setGoalSport('cycling');
-    }
-  }, [goalType]);
-
-  // Handle Drag & Drop for GPX
-  const handleDrag = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.type === "dragenter" || e.type === "dragover") {
-      setDragActive(true);
-    } else if (e.type === "dragleave") {
-      setDragActive(false);
-    }
-  };
-
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      await processGpxFiles(Array.from(e.dataTransfer.files));
-    }
-  };
-
-  const processGpxFiles = async (files: File[]) => {
-    setGpxLoading(true);
-    const loadedTracks: any[] = [];
-    let addedDistance = 0;
-    let addedElevation = 0;
-
-    for (const file of files) {
-      if (!file.name.toLowerCase().endsWith('.gpx')) continue;
-      try {
-        const text = await file.text();
-        const parsed = await parseGPX(text, file.name);
-        if (parsed) {
-          loadedTracks.push({
-            id: parsed.id,
-            name: parsed.name || file.name.replace(/\.[^/.]+$/, ""),
-            distance: parsed.distance,
-            ascent: parsed.ascent,
-            descent: parsed.descent,
-            maxSlope: parsed.maxSlope,
-            pointsCount: parsed.points.length
-          });
-          addedDistance += parsed.distance;
-          addedElevation += parsed.ascent;
-        }
-      } catch (err) {
-        console.error("Error reading GPX file for goal:", err);
-      }
-    }
-
-    if (loadedTracks.length > 0) {
-      setUploadedGpxTracks(prev => [...prev, ...loadedTracks]);
-      // If first upload of custom tour, we can set values directly. Otherwise we add them.
-      setGoalDistance(prev => {
-        if (uploadedGpxTracks.length === 0) return parseFloat(addedDistance.toFixed(1));
-        return parseFloat((prev + addedDistance).toFixed(1));
-      });
-      setGoalElevation(prev => {
-        if (uploadedGpxTracks.length === 0) return Math.round(addedElevation);
-        return Math.round(prev + addedElevation);
-      });
-      // Automatically toggle sport type if it detects activity type or long distance
-      const hasCycling = loadedTracks.some(t => t.name.toLowerCase().includes('cycle') || t.name.toLowerCase().includes('bike') || t.distance > 30);
-      if (hasCycling) {
-        setGoalSport('cycling');
-      } else {
-        setGoalSport('running');
-      }
-    }
-    setGpxLoading(false);
-  };
-
-  const handleGpxUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    await processGpxFiles(Array.from(files));
-  };
-
-  const removeUploadedTrack = (id: string) => {
-    const trackToRemove = uploadedGpxTracks.find(t => t.id === id);
-    if (!trackToRemove) return;
-    setUploadedGpxTracks(prev => prev.filter(t => t.id !== id));
-    setGoalDistance(prev => Math.max(0, parseFloat((prev - trackToRemove.distance).toFixed(1))));
-    setGoalElevation(prev => Math.max(0, Math.round(prev - trackToRemove.ascent)));
-  };
 
   // Sync initialActivities when provided by parent dashboard
   useEffect(() => {
@@ -627,6 +474,7 @@ export default function FitnessPerformanceAnalysis({
         variabilityIndex: calculatedVi,
         peaks,
         pointsCount: points.length,
+        points,
         powerSamples,
         hrSamples
       };
@@ -675,6 +523,7 @@ export default function FitnessPerformanceAnalysis({
         hasHr: entry.hasHr,
         peaks: entry.peaks,
         pointsCount: entry.pointsCount,
+        points: entry.points,
         powerSamples: entry.powerSamples,
         hrSamples
       };
@@ -1069,6 +918,44 @@ export default function FitnessPerformanceAnalysis({
       }));
   }, [calculatedActivities]);
 
+  const seasonActivities = useMemo<SeasonActivityInput[]>(() => {
+    return calculatedActivities
+      .filter((act) => Boolean(act.date) && !isStopWatchType(act.type))
+      .map((act) => ({
+        id: act.id,
+        name: act.name,
+        date: act.date,
+        sport: isRunningType(act.type, act.name) ? 'running' : 'cycling',
+        distanceKm: Number(act.distance) || 0,
+        durationSec: Number(act.duration) || 0,
+        ascentM: Number(act.ascent) || 0,
+        tss: act.tss || 0,
+        avgHr: act.avg_hr ?? null,
+        intensityFactor: act.intensityFactor ?? null,
+        hrSamples: act.hrSamples,
+        powerSamples: act.powerSamples
+      }));
+  }, [calculatedActivities]);
+
+  const prRouteActivities = useMemo<PrAndHausrundenActivity[]>(() => {
+    return calculatedActivities
+      .filter((act) => Boolean(act.date) && !isStopWatchType(act.type))
+      .map((act) => ({
+        id: act.id,
+        name: act.name,
+        date: act.date,
+        sport: isRunningType(act.type, act.name) ? 'running' : 'cycling',
+        distanceKm: Number(act.distance) || 0,
+        durationSec: Number(act.duration) || 0,
+        ascentM: Number(act.ascent) || 0,
+        avgHr: act.avg_hr ?? null,
+        avgPowerW: act.powerTelemetry?.avgPower ?? null,
+        np: act.hasPower ? act.np : null,
+        peaks: act.hasPower ? act.peaks : null,
+        points: act.points
+      }));
+  }, [calculatedActivities]);
+
   // All-time Power Curve Peak Values (filtered by sport)
   const allTimePowerCurve = useMemo(() => {
     const durations = [1, 5, 15, 60, 300, 1200, 3600];
@@ -1321,7 +1208,6 @@ export default function FitnessPerformanceAnalysis({
     });
   }, [calculatedActivities, filterType, searchQuery]);
 
-  const resolvedVitals = vitals ?? fetchedVitals;
 
   // Multi-method auto FTP estimate from synced activities
   const ftpEstimation = useMemo(() => {
@@ -1331,433 +1217,6 @@ export default function FitnessPerformanceAnalysis({
       lookbackDays: 90
     });
   }, [calculatedActivities, userWeight, appPrefs.bikeWeight]);
-
-  // Rich Activity & Performance Background Profiler (Feeds the Adaptive Trainingsplan)
-  const activityProfile = useMemo(() => {
-    if (!calculatedActivities || calculatedActivities.length === 0) {
-      return {
-        avgWeeklySessions: 0,
-        avgWeeklyDistance: 0,
-        avgWeeklyDuration: 0,
-        avgWeeklyAscentM: 0,
-        longestSessionDistanceKm: 0,
-        longestSessionDurationMin: 0,
-        recentAvgCyclingSpeedKmh: null as number | null,
-        recentAvgRunningPaceSecKm: null as number | null,
-        estimatedVdot: null as number | null,
-        recentMonotony: null as number | null,
-        hasRecentRunning: false,
-        hasRecentCycling: false,
-        isTrained: false,
-        filteredCount: 0,
-        historyRangeLabel: 'Ganze Historie'
-      };
-    }
-
-    const allDates = calculatedActivities
-      .map((a) => new Date(a.date).getTime())
-      .filter((ms) => Number.isFinite(ms));
-    const latestDateMs = allDates.length > 0 ? Math.max(...allDates) : Date.now();
-
-    let filtered = calculatedActivities;
-    let diffWeeks = 4;
-    let rangeLabel = 'Letzte 4 Wochen';
-
-    if (historyAnalysisRange === '1week') {
-      const cutoff = latestDateMs - 7 * 24 * 60 * 60 * 1000;
-      filtered = calculatedActivities.filter((a) => new Date(a.date).getTime() >= cutoff);
-      diffWeeks = 1;
-      rangeLabel = 'Letzte 1 Woche';
-    } else if (historyAnalysisRange === '4weeks') {
-      const cutoff = latestDateMs - 28 * 24 * 60 * 60 * 1000;
-      filtered = calculatedActivities.filter((a) => new Date(a.date).getTime() >= cutoff);
-      diffWeeks = 4;
-      rangeLabel = 'Letzte 4 Wochen';
-    } else {
-      const minDate = allDates.length > 0 ? Math.min(...allDates) : latestDateMs - 7 * 86400000;
-      const diffDays = Math.max(7, (latestDateMs - minDate) / (1000 * 60 * 60 * 24));
-      diffWeeks = diffDays / 7;
-      rangeLabel = 'Ganze Historie';
-    }
-
-    const newestFirstActivities = [...calculatedActivities].sort((a, b) =>
-      String(b.date || '').localeCompare(String(a.date || ''))
-    );
-
-    if (filtered.length === 0) {
-      filtered = newestFirstActivities.slice(0, 3);
-      const dates = filtered.map((a) => new Date(a.date).getTime()).filter((ms) => Number.isFinite(ms));
-      const minDate = dates.length > 0 ? Math.min(...dates) : latestDateMs - 7 * 86400000;
-      const maxDate = dates.length > 0 ? Math.max(...dates) : latestDateMs;
-      const diffDays = Math.max(7, (maxDate - minDate) / (1000 * 60 * 60 * 24));
-      diffWeeks = diffDays / 7;
-    }
-
-    const totalSessions = filtered.length;
-    const totalDistance = filtered.reduce((sum, a) => sum + (a.distance || 0), 0);
-    const totalDuration = filtered.reduce((sum, a) => sum + (a.duration || 0), 0) / 3600;
-    const totalAscent = filtered.reduce((sum, a) => sum + (a.ascent || 0), 0);
-
-    const hasRecentRunning = filtered.some((a) => isRunningType(a.type, a.name));
-    const hasRecentCycling = filtered.some((a) => isCyclingType(a.type, a.name));
-
-    const goalMatched = filtered.filter((a) =>
-      goalSport === 'running' ? isRunningType(a.type, a.name) : isCyclingType(a.type, a.name)
-    );
-    const longestPool = goalMatched.length > 0 ? goalMatched : filtered;
-    const longestSessionDistanceKm = longestPool.reduce(
-      (max, a) => Math.max(max, Number(a.distance) || 0),
-      0
-    );
-    const longestSessionDurationMin = Math.round(
-      longestPool.reduce((max, a) => Math.max(max, Number(a.duration) || 0), 0) / 60
-    );
-
-    const cyclingSpeeds = newestFirstActivities
-      .filter((a) => isCyclingType(a.type, a.name) && (a.distance || 0) >= 5 && (a.duration || 0) >= 900)
-      .slice(0, 25)
-      .map((a) => Number(a.distance) / (Number(a.duration) / 3600))
-      .filter((s) => Number.isFinite(s) && s >= 10 && s <= 48)
-      .sort((a, b) => a - b);
-    const recentAvgCyclingSpeedKmh =
-      cyclingSpeeds.length > 0 ? Number(cyclingSpeeds[Math.floor(cyclingSpeeds.length / 2)].toFixed(1)) : null;
-
-    const runActs = newestFirstActivities.filter(
-      (a) => isRunningType(a.type, a.name) && (a.distance || 0) >= 2 && (a.duration || 0) >= 600
-    );
-    const runningPaces = runActs
-      .slice(0, 20)
-      .map((a) => Number(a.duration) / Number(a.distance))
-      .filter((p) => Number.isFinite(p) && p >= 180 && p <= 650)
-      .sort((a, b) => a - b);
-    const recentAvgRunningPaceSecKm =
-      runningPaces.length > 0 ? Math.round(runningPaces[Math.floor(runningPaces.length / 2)]) : null;
-
-    let bestVdot: number | null = null;
-    for (const rAct of runActs.slice(0, 30)) {
-      if (Number(rAct.distance) >= 3 && Number(rAct.duration) >= 720) {
-        const vdot = calculateVdotFromEffort(Number(rAct.distance) * 1000, Number(rAct.duration));
-        if (vdot && (!bestVdot || vdot > bestVdot)) {
-          bestVdot = vdot;
-        }
-      }
-    }
-
-    // Recent 7-day Foster Monotony estimate from fitnessTrendData
-    const last7Trend = fitnessTrendData.slice(-7);
-    let recentMonotony: number | null = null;
-    if (last7Trend.length === 7) {
-      const tssVals = last7Trend.map((d) => d.tss || 0);
-      const mean = tssVals.reduce((s, v) => s + v, 0) / 7;
-      const variance = tssVals.reduce((s, v) => s + Math.pow(v - mean, 2), 0) / 7;
-      const std = Math.sqrt(variance);
-      if (std > 1 && mean > 0) {
-        recentMonotony = Number((mean / std).toFixed(2));
-      }
-    }
-
-    const avgWeeklySessions = totalSessions / diffWeeks;
-    const avgWeeklyDistance = totalDistance / diffWeeks;
-    const avgWeeklyDuration = totalDuration / diffWeeks;
-    const avgWeeklyAscentM = totalAscent / diffWeeks;
-
-    return {
-      avgWeeklySessions: parseFloat(avgWeeklySessions.toFixed(1)),
-      avgWeeklyDistance: parseFloat(avgWeeklyDistance.toFixed(1)),
-      avgWeeklyDuration: parseFloat(avgWeeklyDuration.toFixed(1)),
-      avgWeeklyAscentM: Math.round(avgWeeklyAscentM),
-      longestSessionDistanceKm: parseFloat(longestSessionDistanceKm.toFixed(1)),
-      longestSessionDurationMin,
-      recentAvgCyclingSpeedKmh,
-      recentAvgRunningPaceSecKm,
-      estimatedVdot: bestVdot,
-      recentMonotony,
-      hasRecentRunning,
-      hasRecentCycling,
-      isTrained: (currentFitness.ctl || 0) > 35 || avgWeeklySessions >= 2.5,
-      filteredCount: totalSessions,
-      historyRangeLabel: rangeLabel
-    };
-  }, [calculatedActivities, currentFitness.ctl, historyAnalysisRange, goalSport, fitnessTrendData]);
-
-  // Holistic Adaptive Training Plan combining Athlete Stats, History, Load & Garmin Vitals
-  const adaptivePlan = useMemo(() => {
-    const z3Pct = trainingZonesAggr.hrData?.[2]?.percent ?? 0;
-    return generateAdaptiveTrainingPlan({
-      goal: {
-        name: goalName,
-        type: goalType,
-        sport: goalSport,
-        distanceKm: goalDistance,
-        elevationM: goalElevation,
-        planWeeks: planDuration,
-        sessionsPerWeek,
-        useVitalsAdaptation
-      },
-      athlete: {
-        ftp,
-        estimatedFtp: ftpEstimation.recommendedFtp,
-        weightKg: userWeight || 75,
-        bikeWeightKg: appPrefs.bikeWeight ?? 8.5,
-        age: userAge || 35,
-        maxHr,
-        rhrBaseline: effectiveRhr
-      },
-      load: {
-        ctl: currentFitness.ctl || 0,
-        atl: currentFitness.atl || 0,
-        tsb: currentFitness.tsb || 0,
-        acwr: currentFitness.acwr || 1.0,
-        monotony: activityProfile.recentMonotony,
-        polarizationClass: trainingZonesAggr.classification,
-        z3GreyZonePct: z3Pct
-      },
-      history: {
-        avgWeeklySessions: activityProfile.avgWeeklySessions,
-        avgWeeklyDistanceKm: activityProfile.avgWeeklyDistance,
-        avgWeeklyDurationHrs: activityProfile.avgWeeklyDuration,
-        avgWeeklyAscentM: activityProfile.avgWeeklyAscentM,
-        longestSessionDistanceKm: activityProfile.longestSessionDistanceKm,
-        longestSessionDurationMin: activityProfile.longestSessionDurationMin,
-        recentAvgCyclingSpeedKmh: activityProfile.recentAvgCyclingSpeedKmh,
-        recentAvgRunningPaceSecKm: activityProfile.recentAvgRunningPaceSecKm,
-        estimatedVdot: activityProfile.estimatedVdot
-      },
-      vitals: resolvedVitals
-    });
-  }, [
-    goalName,
-    goalType,
-    goalSport,
-    goalDistance,
-    goalElevation,
-    planDuration,
-    sessionsPerWeek,
-    useVitalsAdaptation,
-    ftp,
-    ftpEstimation.recommendedFtp,
-    userWeight,
-    appPrefs.bikeWeight,
-    userAge,
-    maxHr,
-    effectiveRhr,
-    currentFitness,
-    activityProfile,
-    trainingZonesAggr,
-    resolvedVitals
-  ]);
-
-  const trainingRecommendations = adaptivePlan.assessment;
-  const generatedPlan = adaptivePlan.weeks;
-
-  const dailyRecommendation = useMemo(() => {
-    const z3Pct = trainingZonesAggr.hrData?.[2]?.percent ?? 0;
-    return suggestDailyWorkout({
-      requestedSport: dailySportChoice,
-      timeBudgetMin: dailyTimeBudget,
-      userFeel: dailyFeel,
-      useVitalsAdaptation,
-      goal: {
-        sport: goalSport,
-        distanceKm: goalDistance,
-        elevationM: goalElevation,
-        phase: generatedPlan[selectedWeekIndex]?.phase,
-        isHillyGoal: adaptivePlan.assessment.isHillyGoal
-      },
-      athlete: {
-        ftp,
-        estimatedFtp: ftpEstimation.recommendedFtp,
-        weightKg: userWeight || 75,
-        age: userAge || 35,
-        maxHr,
-        rhrBaseline: effectiveRhr,
-        estimatedVdot: activityProfile.estimatedVdot,
-        recentAvgRunningPaceSecKm: activityProfile.recentAvgRunningPaceSecKm
-      },
-      load: {
-        ctl: currentFitness.ctl || 0,
-        atl: currentFitness.atl || 0,
-        tsb: currentFitness.tsb || 0,
-        acwr: currentFitness.acwr || 1.0,
-        monotony: activityProfile.recentMonotony,
-        z3GreyZonePct: z3Pct
-      },
-      recentActivities: [...calculatedActivities]
-        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-        .slice(0, 40)
-        .map((a) => ({
-          date: a.date,
-          type: a.type,
-          name: a.name,
-          distance: a.distance,
-          duration: a.duration,
-          ascent: a.ascent,
-          tss: a.tss,
-          avg_hr: a.avg_hr,
-          ifScore: a.intensityFactor
-        })),
-      vitals: resolvedVitals
-    });
-  }, [
-    dailySportChoice,
-    dailyTimeBudget,
-    dailyFeel,
-    useVitalsAdaptation,
-    goalSport,
-    goalDistance,
-    goalElevation,
-    generatedPlan,
-    selectedWeekIndex,
-    adaptivePlan.assessment.isHillyGoal,
-    ftp,
-    ftpEstimation.recommendedFtp,
-    userWeight,
-    userAge,
-    maxHr,
-    effectiveRhr,
-    activityProfile.estimatedVdot,
-    activityProfile.recentAvgRunningPaceSecKm,
-    activityProfile.recentMonotony,
-    currentFitness,
-    trainingZonesAggr,
-    calculatedActivities,
-    resolvedVitals
-  ]);
-
-  const dualSportAdvice = useMemo(() => {
-    const z3Pct = trainingZonesAggr.hrData?.[2]?.percent ?? 0;
-    return analyzeDualSportTrainingAdvice({
-      activities: [...calculatedActivities]
-        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-        .slice(0, 60)
-        .map((a) => ({
-          id: a.id,
-          date: a.date,
-          type: a.type,
-          name: a.name,
-          distance: a.distance,
-          duration: a.duration,
-          ascent: a.ascent,
-          tss: a.tss,
-          avg_hr: a.avg_hr,
-          ifScore: a.intensityFactor,
-          normalizedPower: a.np > 0 ? a.np : null,
-          avgPower: a.powerTelemetry?.avgPower ?? null
-        })),
-      athlete: {
-        ftp,
-        estimatedFtp: ftpEstimation.recommendedFtp,
-        weightKg: userWeight || 75,
-        age: userAge || 35,
-        maxHr,
-        rhrBaseline: effectiveRhr,
-        estimatedVdot: activityProfile.estimatedVdot,
-        recentAvgRunningPaceSecKm: activityProfile.recentAvgRunningPaceSecKm
-      },
-      load: {
-        ctl: currentFitness.ctl || 0,
-        atl: currentFitness.atl || 0,
-        tsb: currentFitness.tsb || 0,
-        acwr: currentFitness.acwr || 1.0,
-        monotony: activityProfile.recentMonotony,
-        z3GreyZonePct: z3Pct
-      },
-      vitals: resolvedVitals,
-      useVitalsAdaptation,
-      goal: {
-        sport: goalSport,
-        distanceKm: goalDistance,
-        elevationM: goalElevation,
-        phase: generatedPlan[selectedWeekIndex]?.phase,
-        isHillyGoal: adaptivePlan.assessment.isHillyGoal
-      }
-    });
-  }, [
-    calculatedActivities,
-    ftp,
-    ftpEstimation.recommendedFtp,
-    userWeight,
-    userAge,
-    maxHr,
-    effectiveRhr,
-    activityProfile.estimatedVdot,
-    activityProfile.recentAvgRunningPaceSecKm,
-    activityProfile.recentMonotony,
-    currentFitness,
-    trainingZonesAggr,
-    resolvedVitals,
-    useVitalsAdaptation,
-    goalSport,
-    goalDistance,
-    goalElevation,
-    generatedPlan,
-    selectedWeekIndex,
-    adaptivePlan.assessment.isHillyGoal
-  ]);
-
-  const handleSelectDualSportWorkout = useCallback((sport: 'running' | 'cycling') => {
-    setDailySportChoice(sport);
-    setSelectedDailyOptionIdx(0);
-    const hero = document.getElementById('daily-suggested-workout-card');
-    if (hero) {
-      hero.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  }, []);
-
-  const activeDailyOption =
-    selectedDailyOptionIdx > 0 && selectedDailyOptionIdx <= dailyRecommendation.alternatives.length
-      ? dailyRecommendation.alternatives[selectedDailyOptionIdx - 1]
-      : null;
-  const displayedDailyWorkout = activeDailyOption ? activeDailyOption.workout : dailyRecommendation.primaryWorkout;
-  const displayedDailySport = activeDailyOption ? activeDailyOption.sport : dailyRecommendation.resolvedSport;
-  const displayedDailyTone = activeDailyOption ? activeDailyOption.tone : dailyRecommendation.tone;
-  const displayedDailyZoneBadge = activeDailyOption ? activeDailyOption.zoneBadge : dailyRecommendation.zoneBadge;
-  const displayedDailyRecoveryHours = activeDailyOption
-    ? activeDailyOption.estimatedRecoveryHours
-    : dailyRecommendation.estimatedRecoveryHours;
-
-  useEffect(() => {
-    setSelectedDailyOptionIdx(0);
-  }, [dailySportChoice, dailyTimeBudget, dailyFeel, goalSport, useVitalsAdaptation]);
-
-  const handleExportFit = useCallback(
-    (workout: PlannedWorkout, sportOverride?: 'running' | 'cycling') => {
-      downloadWorkoutAsFit(workout, {
-        sport: sportOverride || goalSport,
-        targetMode: exportTargetMode,
-        ftp,
-        maxHr,
-        rhr: effectiveRhr
-      });
-    },
-    [goalSport, exportTargetMode, ftp, maxHr, effectiveRhr]
-  );
-
-  const handleExportTcx = useCallback(
-    (workout: PlannedWorkout, sportOverride?: 'running' | 'cycling') => {
-      downloadWorkoutAsTcx(workout, {
-        sport: sportOverride || goalSport,
-        targetMode: exportTargetMode,
-        ftp,
-        maxHr,
-        rhr: effectiveRhr
-      });
-    },
-    [goalSport, exportTargetMode, ftp, maxHr, effectiveRhr]
-  );
-
-  const handleExportZwo = useCallback(
-    (workout: PlannedWorkout, sportOverride?: 'running' | 'cycling') => {
-      downloadWorkoutAsZwo(workout, {
-        sport: sportOverride || goalSport,
-        targetMode: 'power',
-        ftp,
-        maxHr,
-        rhr: effectiveRhr
-      });
-    },
-    [goalSport, ftp, maxHr, effectiveRhr]
-  );
 
   const mainContent = (
     <div className="w-full h-full flex flex-col overflow-hidden">
@@ -2013,6 +1472,24 @@ export default function FitnessPerformanceAnalysis({
                 <ShieldCheck className="w-4 h-4" />
                 Load Safety &amp; Profil
               </button>
+
+              <button
+                id="btn-fitness-tab-season-8020"
+                onClick={() => { setActiveTab('season_8020'); setSelectedActivity(null); }}
+                className={`w-full flex items-center justify-center md:justify-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black uppercase transition-all cursor-pointer border whitespace-nowrap shrink-0 ${activeTab === 'season_8020' ? 'bg-amber-500 border-amber-500 text-white shadow-md' : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200/50 dark:border-slate-700/50 text-slate-700 dark:text-slate-300'}`}
+              >
+                <Scale className="w-4 h-4" />
+                Saison &amp; 80/20
+              </button>
+
+              <button
+                id="btn-fitness-tab-prs-routes"
+                onClick={() => { setActiveTab('prs_routes'); setSelectedActivity(null); }}
+                className={`w-full flex items-center justify-center md:justify-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black uppercase transition-all cursor-pointer border whitespace-nowrap shrink-0 ${activeTab === 'prs_routes' ? 'bg-amber-500 border-amber-500 text-white shadow-md' : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200/50 dark:border-slate-700/50 text-slate-700 dark:text-slate-300'}`}
+              >
+                <Repeat className="w-4 h-4" />
+                PRs &amp; Hausrunden
+              </button>
               
               <button
                 onClick={() => { setActiveTab('power'); setSelectedActivity(null); }}
@@ -2028,14 +1505,6 @@ export default function FitnessPerformanceAnalysis({
               >
                 <Heart className="w-4 h-4" />
                 Puls- & Wattbereiche
-              </button>
-
-              <button
-                onClick={() => { setActiveTab('goals'); setSelectedActivity(null); }}
-                className={`w-full flex items-center justify-center md:justify-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black uppercase transition-all cursor-pointer border whitespace-nowrap shrink-0 ${activeTab === 'goals' ? 'bg-amber-500 border-amber-500 text-white shadow-md' : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200/50 dark:border-slate-700/50 text-slate-700 dark:text-slate-300'}`}
-              >
-                <Target className="w-4 h-4" />
-                Ziele & Trainingsplan
               </button>
               
               <button
@@ -2055,6 +1524,22 @@ export default function FitnessPerformanceAnalysis({
                   activities={longitudinalActivities}
                   dailySeries={fitnessTrendData}
                   ftp={ftp}
+                  weightKg={userWeight}
+                />
+              )}
+
+              {activeTab === 'season_8020' && (
+                <SeasonPolarizationTab
+                  activities={seasonActivities}
+                  ftp={ftp}
+                  maxHr={maxHr}
+                  rhr={effectiveRhr}
+                />
+              )}
+
+              {activeTab === 'prs_routes' && (
+                <PrAndHausrundenTab
+                  activities={prRouteActivities}
                   weightKg={userWeight}
                 />
               )}
@@ -2875,1056 +2360,6 @@ export default function FitnessPerformanceAnalysis({
                             </span>
                           </div>
                         ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 5: Interactive Goals & Sports Science Training Advisor */}
-              {activeTab === 'goals' && (
-                <div className="space-y-6">
-                  {/* Clean Flat Header */}
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                          Trainings-Coach (EWMA &amp; Dual-Sport)
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">
-                          CTL {Math.round(currentFitness.ctl || 0)} · ATL {Math.round(currentFitness.atl || 0)} · TSB {Math.round(currentFitness.tsb || 0)}
-                        </span>
-                      </div>
-                      <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight mt-1">
-                        {dualSportAdvice.overallHeadline}
-                      </h2>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                        Präzise Tagesempfehlungen und 7-Tage-Steuerung für Laufen &amp; Radsport aus deinen letzten Aktivitäten, Vitaldaten und Belastungstrends.
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* DAILY SUGGESTED WORKOUT HERO CARD */}
-                  <div
-                    id="daily-suggested-workout-card"
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5"
-                  >
-                    <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                          <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                            <Sparkles className="w-3.5 h-3.5" />
-                            Heutige Trainingsempfehlung
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                          <span
-                            className={`font-semibold ${
-                              displayedDailyTone === 'rose'
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : displayedDailyTone === 'sky'
-                                  ? 'text-sky-700 dark:text-sky-400'
-                                  : displayedDailyTone === 'emerald'
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {displayedDailyZoneBadge}
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300">
-                            {displayedDailySport === 'running' ? 'Laufen' : 'Radsport'} · Readiness {dailyRecommendation.dailyReadinessScore}/100
-                          </span>
-                        </div>
-                        <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                          {displayedDailyWorkout.title}
-                        </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                          {dailyRecommendation.sportReason} {displayedDailyWorkout.description}
-                        </p>
-                        {dualSportAdvice.latestCitations.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold text-slate-700 dark:text-slate-300">
-                              Basis letzte Einheiten:
-                            </span>
-                            {dualSportAdvice.latestCitations.slice(0, 2).map((cit, cIdx) => (
-                              <span key={`${cit.sport}-${cIdx}`} className="font-mono tabular-nums">
-                                {cit.summaryText}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Intensity KPI Pills */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
-                        <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-3 py-2 rounded-2xl text-center">
-                          <span className="block text-[8.5px] font-extrabold text-slate-400 uppercase">RPE (1–10)</span>
-                          <span className="text-sm font-mono font-black text-slate-800 dark:text-white">
-                            {activeDailyOption ? `${activeDailyOption.rpeRange[0]}–${activeDailyOption.rpeRange[1]}` : `${dailyRecommendation.rpeRange[0]}–${dailyRecommendation.rpeRange[1]}`}
-                          </span>
-                        </div>
-                        <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-3 py-2 rounded-2xl text-center">
-                          <span className="block text-[8.5px] font-extrabold text-slate-400 uppercase">Ziel-IF</span>
-                          <span className="text-sm font-mono font-black text-indigo-500">
-                            {(activeDailyOption ? activeDailyOption.targetIf : dailyRecommendation.targetIf).toFixed(2)}
-                          </span>
-                        </div>
-                        <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-3 py-2 rounded-2xl text-center">
-                          <span className="block text-[8.5px] font-extrabold text-slate-400 uppercase">Dauer / TSS</span>
-                          <span className="text-sm font-mono font-black text-amber-500">
-                            {displayedDailyWorkout.estimatedDurationMin}m · {displayedDailyWorkout.tss}
-                          </span>
-                        </div>
-                        <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-3 py-2 rounded-2xl text-center">
-                          <span className="block text-[8.5px] font-extrabold text-slate-400 uppercase">Erholung</span>
-                          <span className="text-sm font-mono font-black text-emerald-500">
-                            ~{displayedDailyRecoveryHours} h
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Controls Bar: Sport, Time Budget, Daily Feel, Garmin Target Mode */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="space-y-1">
-                        <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">Sportart heute</span>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl">
-                          {([
-                            { id: 'auto', label: 'Auto' },
-                            { id: 'running', label: 'Laufen' },
-                            { id: 'cycling', label: 'Rad' }
-                          ] as const).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setDailySportChoice(opt.id)}
-                              className={`flex-1 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition-all ${
-                                dailySportChoice === opt.id
-                                  ? 'bg-indigo-600 text-white shadow-xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">Zeitbudget</span>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl">
-                          {(['auto', 30, 45, 60, 90] as const).map((mins) => (
-                            <button
-                              key={String(mins)}
-                              type="button"
-                              onClick={() => setDailyTimeBudget(mins)}
-                              className={`flex-1 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition-all ${
-                                dailyTimeBudget === mins
-                                  ? 'bg-indigo-600 text-white shadow-xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
-                              }`}
-                            >
-                              {mins === 'auto' ? 'Auto' : `${mins}m`}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">Tagesform</span>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl">
-                          {([
-                            { id: 'auto', label: 'Auto' },
-                            { id: 'fresh', label: 'Frisch' },
-                            { id: 'normal', label: 'Normal' },
-                            { id: 'tired', label: 'Müde' }
-                          ] as const).map((f) => (
-                            <button
-                              key={f.id}
-                              type="button"
-                              onClick={() => setDailyFeel(f.id)}
-                              className={`flex-1 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition-all ${
-                                dailyFeel === f.id
-                                  ? 'bg-indigo-600 text-white shadow-xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
-                              }`}
-                            >
-                              {f.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">Garmin Ziel-Steuerung</span>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl">
-                          {([
-                            { id: 'auto', label: 'Auto' },
-                            { id: 'power', label: 'Watt' },
-                            { id: 'hr', label: 'Puls' },
-                            { id: 'pace', label: 'Pace' }
-                          ] as const).map((tm) => (
-                            <button
-                              key={tm.id}
-                              type="button"
-                              onClick={() => setExportTargetMode(tm.id)}
-                              className={`flex-1 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition-all ${
-                                exportTargetMode === tm.id
-                                  ? 'bg-amber-500 text-slate-900 shadow-xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
-                              }`}
-                            >
-                              {tm.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Visual Intensity Profile + Why Today Factors */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-                      <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 rounded-2xl p-3.5 flex flex-col justify-between gap-3">
-                        <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                          <span>Intensitätsprofil</span>
-                          <span className="font-mono text-slate-500 dark:text-slate-300">
-                            {displayedDailyWorkout.estimatedDurationMin} Min {displayedDailyWorkout.targetDistanceKm ? `· ~${formatDistance(displayedDailyWorkout.targetDistanceKm, appPrefs.unitSystem, appPrefs.language, 1)}` : ''}
-                          </span>
-                        </div>
-                        <div className="h-16 flex items-end gap-1 pt-2">
-                          {getWorkoutStepVisuals(displayedDailyWorkout, displayedDailySport, ftp, maxHr, effectiveRhr).map((seg, idx) => (
-                            <div
-                              key={idx}
-                              title={`${seg.label}: ${seg.minutes} Min`}
-                              style={{ flexGrow: Math.max(1, seg.minutes), height: `${seg.heightPct}%` }}
-                              className={`${seg.colorClass} rounded-t-md min-w-[6px] transition-all opacity-90 hover:opacity-100`}
-                            />
-                          ))}
-                        </div>
-                        <div className="space-y-1 border-t border-slate-200/70 dark:border-slate-700 pt-2">
-                          {displayedDailyWorkout.steps.map((st, sIdx) => (
-                            <div key={sIdx} className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                              <span className="font-bold text-slate-700 dark:text-slate-200">
-                                {st.reps && st.reps > 1 ? `${st.reps}× ` : ''}{st.name} ({st.durationMinutes}m{st.restDurationMinutes ? ` / +${st.restDurationMinutes}m` : ''})
-                              </span>
-                              <span className="font-mono font-bold text-slate-500 dark:text-slate-300">
-                                {displayedDailySport === 'cycling' && st.targetWattsRange
-                                  ? `${st.targetWattsRange[0]}–${st.targetWattsRange[1]} W`
-                                  : st.targetPaceRangeSecKm
-                                    ? `${formatPaceFromSecPerKm(st.targetPaceRangeSecKm[0], appPrefs.unitSystem, false)}–${formatPaceFromSecPerKm(st.targetPaceRangeSecKm[1], appPrefs.unitSystem, true)}`
-                                    : st.targetHrBpmRange
-                                      ? `${st.targetHrBpmRange[0]}–${st.targetHrBpmRange[1]} bpm`
-                                      : ''}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="lg:col-span-7 flex flex-col justify-between gap-3">
-                        <div className="space-y-2">
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                            Warum heute dieses Training?
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {dailyRecommendation.factors.slice(0, 4).map((f, idx) => (
-                              <div
-                                key={idx}
-                                className={`p-2.5 rounded-xl border text-[10px] space-y-0.5 ${
-                                  f.impact === 'limit'
-                                    ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300'
-                                    : f.impact === 'caution'
-                                      ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/50 text-amber-700 dark:text-amber-300'
-                                      : f.impact === 'positive'
-                                        ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-1 font-extrabold">
-                                  <span>{f.label}</span>
-                                  <span className="font-mono">{f.value}</span>
-                                </div>
-                                <p className="opacity-85 leading-snug">{f.detail}</p>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Alternatives & Garmin Export Actions */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedDailyOptionIdx(0)}
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
-                                selectedDailyOptionIdx === 0
-                                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                              }`}
-                            >
-                              Empfehlung
-                            </button>
-                            {dailyRecommendation.alternatives.map((alt, aIdx) => (
-                              <button
-                                key={aIdx}
-                                type="button"
-                                onClick={() => setSelectedDailyOptionIdx(aIdx + 1)}
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
-                                  selectedDailyOptionIdx === aIdx + 1
-                                    ? 'bg-indigo-600 border-indigo-600 text-white'
-                                    : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400'
-                                }`}
-                              >
-                                {alt.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleExportFit(displayedDailyWorkout, displayedDailySport)}
-                              className="flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-slate-900 font-black px-3 py-1.5 rounded-xl text-[10px] transition-all cursor-pointer shadow-xs"
-                              title="Als native binäre Garmin .FIT Workout-Datei herunterladen"
-                            >
-                              <Upload className="w-3 h-3 rotate-180" />
-                              Garmin .FIT
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleExportTcx(displayedDailyWorkout, displayedDailySport)}
-                              className="flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold px-2.5 py-1.5 rounded-xl text-[10px] transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
-                              title="Als Training Center Database (.TCX) herunterladen"
-                            >
-                              <FileText className="w-3 h-3" />
-                              .TCX
-                            </button>
-                            {displayedDailySport === 'cycling' && (
-                              <button
-                                type="button"
-                                onClick={() => handleExportZwo(displayedDailyWorkout, displayedDailySport)}
-                                className="flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold px-2.5 py-1.5 rounded-xl text-[10px] transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
-                                title="Als Zwift / Smart-Trainer (.ZWO) herunterladen"
-                              >
-                                .ZWO
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setShowGarminImportHint((v) => !v)}
-                              className="p-1.5 rounded-xl text-slate-400 hover:text-indigo-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                              title="Garmin Import-Hinweis anzeigen"
-                            >
-                              <Info className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {showGarminImportHint && (
-                          <div className="bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60 rounded-xl p-2.5 text-[10px] text-indigo-800 dark:text-indigo-200 leading-relaxed">
-                            <strong>Garmin Import:</strong> Verbinde deine Garmin-Uhr oder deinen Edge per USB (macOS z. B. mit OpenMTP / Android File Transfer) und kopiere die heruntergeladene <code className="font-mono font-bold">.fit</code>-Datei in den Ordner <code className="font-mono font-bold">GARMIN/NewFiles/</code>. Nach dem Trennen erscheint die Einheit automatisch unter <em>Training → Trainings</em>.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* SIDE-BY-SIDE RUNNING & CYCLING COACH CARDS */}
-                  <DualSportCoachCards
-                    advice={dualSportAdvice}
-                    activeSportChoice={dailySportChoice}
-                    onSelectSportWorkout={(sport) => handleSelectDualSportWorkout(sport)}
-                    onExportFit={handleExportFit}
-                    onExportTcx={handleExportTcx}
-                    onExportZwo={handleExportZwo}
-                  />
-
-                  {/* Main Work Grid */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    {/* LEFT PANEL: Goal definition & GPX Parser */}
-                    <div className="lg:col-span-5 space-y-6">
-                      <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 p-5 rounded-3xl space-y-5">
-                        <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                          <Sliders className="w-4 h-4 text-indigo-500" />
-                          1. Ziel-Konfiguration
-                        </h3>
-
-                        {/* Presets */}
-                        <div className="space-y-1.5">
-                          <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Ziel-Schablone wählen</label>
-                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-                            {[
-                              { id: '10k' as const, label: '10K' },
-                              { id: 'halfmarathon' as const, label: 'Halbmarathon' },
-                              { id: 'marathon' as const, label: 'Marathon' },
-                              { id: 'granfondo' as const, label: 'Gran Fondo' },
-                              { id: 'tour' as const, label: 'Eigene Tour' }
-                            ].map((preset) => (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                onClick={() => setGoalType(preset.id)}
-                                className={`py-2 px-1.5 rounded-xl text-[11px] font-extrabold transition-all border cursor-pointer ${
-                                  goalType === preset.id
-                                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                                    : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                                }`}
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Sessions per week & Vitals Adaptation */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                              Einheiten pro Woche ({adaptivePlan.resolvedSessionsPerWeek}×)
-                            </label>
-                            <div className="flex bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-0.5 rounded-xl">
-                              {(['auto', 3, 4, 5, 6] as const).map((cnt) => (
-                                <button
-                                  key={String(cnt)}
-                                  type="button"
-                                  onClick={() => setSessionsPerWeek(cnt)}
-                                  className={`flex-1 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition-all ${
-                                    sessionsPerWeek === cnt
-                                      ? 'bg-indigo-600 text-white'
-                                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
-                                  }`}
-                                >
-                                  {cnt === 'auto' ? 'Auto' : `${cnt}×`}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                              Vitaldaten-Anpassung
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => setUseVitalsAdaptation((v) => !v)}
-                              className={`w-full py-1.5 px-3 rounded-xl border text-[11px] font-bold flex items-center justify-between cursor-pointer transition-colors ${
-                                useVitalsAdaptation
-                                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                              }`}
-                            >
-                              <span>{useVitalsAdaptation ? 'Aktiv (Garmin Vital & Last)' : 'Aus (Basisplan)'}</span>
-                              <span className="font-mono text-[10px]">{useVitalsAdaptation ? 'AN' : 'AUS'}</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Goal Name */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Name des Ziels</label>
-                          <input
-                            type="text"
-                            value={goalName}
-                            onChange={e => setGoalName(e.target.value)}
-                            placeholder="Z.B. Hamburg Marathon"
-                            className="w-full px-3 py-2 text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-800 dark:text-white"
-                          />
-                        </div>
-
-                        {/* Sport Selector */}
-                        <div className="space-y-1.5">
-                          <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Sportart</label>
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => setGoalSport('running')}
-                              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-1.5 ${goalSport === 'running' ? 'bg-emerald-500/10 border-emerald-500 text-emerald-500' : 'bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700 text-slate-600 dark:text-slate-400'}`}
-                            >
-                              🏃 Laufen
-                            </button>
-                            <button
-                              onClick={() => setGoalSport('cycling')}
-                              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-1.5 ${goalSport === 'cycling' ? 'bg-amber-500/10 border-amber-500 text-amber-500' : 'bg-white border-slate-200 dark:bg-slate-800 dark:border-slate-700 text-slate-600 dark:text-slate-400'}`}
-                            >
-                              🚴 Radsport
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Distance & Elevation inputs */}
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Distanz (km)</label>
-                            <div className="relative">
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={goalDistance}
-                                onChange={e => setGoalDistance(Math.max(0, parseFloat(e.target.value) || 0))}
-                                className="w-full pl-3 pr-8 py-2 text-xs font-mono font-extrabold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-800 dark:text-white"
-                              />
-                              <span className="absolute right-3 top-2.5 text-[9px] font-bold text-slate-400 uppercase">km</span>
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Höhenmeter (hm)</label>
-                            <div className="relative">
-                              <input
-                                type="number"
-                                value={goalElevation}
-                                onChange={e => setGoalElevation(Math.max(0, parseInt(e.target.value) || 0))}
-                                className="w-full pl-3 pr-8 py-2 text-xs font-mono font-extrabold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-800 dark:text-white"
-                              />
-                              <span className="absolute right-3 top-2.5 text-[9px] font-bold text-slate-400 uppercase">m</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* GPX Upload Zone */}
-                        <div className="space-y-2">
-                          <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                            GPX-Dateien laden (Optional für exakte Strecke)
-                          </label>
-                          <div
-                            onDragEnter={handleDrag}
-                            onDragOver={handleDrag}
-                            onDragLeave={handleDrag}
-                            onDrop={handleDrop}
-                            className={`border-2 border-dashed rounded-2xl p-4 text-center transition-all relative ${dragActive ? 'border-indigo-500 bg-indigo-500/5' : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'} hover:border-indigo-500/50 cursor-pointer`}
-                          >
-                            <input
-                              type="file"
-                              multiple
-                              accept=".gpx"
-                              onChange={handleGpxUpload}
-                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                              id="gpx-goal-uploader"
-                            />
-                            <div className="flex flex-col items-center justify-center gap-1">
-                              <Upload className="w-5 h-5 text-indigo-500 mb-1" />
-                              <p className="text-[10px] font-black text-slate-700 dark:text-slate-300">
-                                GPX-Dateien hier hineinziehen oder klicken
-                              </p>
-                              <p className="text-[8px] text-slate-400">
-                                Ermittelt Höhenprofil & Distanz mehrerer GPX-Abschnitte dynamisch
-                              </p>
-                            </div>
-                          </div>
-
-                          {gpxLoading && (
-                            <div className="text-center py-2 text-[10px] font-bold text-slate-400 flex items-center justify-center gap-1.5">
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
-                              Lese GPX-Tracks ein...
-                            </div>
-                          )}
-
-                          {/* Uploaded GPX Tracks list */}
-                          {uploadedGpxTracks.length > 0 && (
-                            <div className="space-y-1.5 pt-2">
-                              <div className="flex justify-between items-center">
-                                <span className="text-[9px] font-extrabold text-slate-400 uppercase">Geladene Route ({uploadedGpxTracks.length})</span>
-                                <button
-                                  onClick={() => {
-                                    setUploadedGpxTracks([]);
-                                    setGoalDistance(
-                                      goalType === '10k' ? 10 : goalType === 'marathon' ? 42.2 : goalType === 'halfmarathon' ? 21.1 : goalType === 'granfondo' ? 135 : 100
-                                    );
-                                    setGoalElevation(
-                                      goalType === '10k' ? 60 : goalType === 'marathon' ? 300 : goalType === 'halfmarathon' ? 150 : goalType === 'granfondo' ? 2400 : 1500
-                                    );
-                                  }}
-                                  className="text-[8px] font-bold text-rose-500 hover:underline cursor-pointer"
-                                >
-                                  Alle löschen
-                                </button>
-                              </div>
-                              <div className="max-h-36 overflow-y-auto space-y-1 pr-1 border border-slate-100 dark:border-slate-800 rounded-xl p-1.5 bg-white dark:bg-slate-900">
-                                {uploadedGpxTracks.map((track) => (
-                                  <div key={track.id} className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/40 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800 text-[10px]">
-                                    <div className="truncate flex-1 pr-2">
-                                      <span className="font-extrabold text-slate-700 dark:text-slate-300 block truncate">{track.name}</span>
-                                      <span className="font-mono text-slate-400 text-[8px] font-medium">
-                                        {track.distance.toFixed(1)} km | ▲ {Math.round(track.ascent)} hm | {track.pointsCount} Punkte
-                                      </span>
-                                    </div>
-                                    <button
-                                      onClick={() => removeUploadedTrack(track.id)}
-                                      className="text-slate-400 hover:text-rose-500 p-1 transition-colors cursor-pointer"
-                                      title="Track entfernen"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* RIGHT PANEL: Sports Science Recommendations */}
-                    <div className="lg:col-span-7 space-y-6">
-                      {/* Vorbereitungs Score Card */}
-                      <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 p-5 rounded-3xl space-y-4">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Berechnete Bereitschaft</span>
-                            <h3 className="text-sm font-black text-slate-800 dark:text-white mt-0.5">
-                              Ziel-Vorbereitungsindex
-                            </h3>
-                          </div>
-                          <div className={`text-xl font-mono font-black ${trainingRecommendations.readinessScore >= 80 ? 'text-emerald-500' : trainingRecommendations.readinessScore >= 50 ? 'text-amber-500' : 'text-rose-500'}`}>
-                            {trainingRecommendations.readinessScore}%
-                          </div>
-                        </div>
-
-                        {/* Progress bar */}
-                        <div className="h-2 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                          <div 
-                            className={`h-full rounded-full transition-all duration-500 ${trainingRecommendations.readinessScore >= 80 ? 'bg-emerald-500' : trainingRecommendations.readinessScore >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
-                            style={{ width: `${trainingRecommendations.readinessScore}%` }}
-                          />
-                        </div>
-
-                        {/* Comparison blocks */}
-                        <div className="grid grid-cols-2 gap-4 pt-2">
-                          <div className="bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-150 dark:border-slate-750">
-                            <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Aktuelle Fitness (CTL)</span>
-                            <span className="text-base font-mono font-black text-slate-800 dark:text-white">{currentFitness.ctl}</span>
-                          </div>
-                          <div className="bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-150 dark:border-slate-750">
-                            <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Empfohlene Fitness (Ziel-CTL)</span>
-                            <span className="text-base font-mono font-black text-indigo-500">{trainingRecommendations.targetCtl}</span>
-                          </div>
-                        </div>
-
-                        {/* Text callout feedback based on readiness */}
-                        <div className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 pt-1">
-                          {trainingRecommendations.readinessScore >= 90 ? (
-                            <div className="flex gap-2 items-start bg-emerald-500/5 text-emerald-600 dark:text-emerald-400 border border-emerald-500/10 p-3 rounded-2xl">
-                              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                              <p>
-                                <strong>Hervorragend vorbereitet!</strong> Dein aerobes CTL-Belastungsniveau ist stark genug, um das Ziel <strong>'{goalName}'</strong> souverän und gesund zu bewältigen. Halte dieses Level stabil und vermeide extreme Erhöhungen vor dem Event.
-                              </p>
-                            </div>
-                          ) : trainingRecommendations.readinessScore >= 60 ? (
-                            <div className="flex gap-2 items-start bg-amber-500/5 text-amber-600 dark:text-amber-400 border border-amber-500/10 p-3 rounded-2xl">
-                              <Award className="w-4 h-4 shrink-0 mt-0.5" />
-                              <p>
-                                <strong>Solide Zwischenbasis!</strong> Du bist bereits auf einem guten Weg. Um das Risiko für muskuläre Übermüdung oder Krämpfe zu minimieren, solltest du deine Fitness durch progressive Steigerungen um weitere <strong>{trainingRecommendations.ctlGap} CTL-Punkte</strong> ausbauen.
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="flex gap-2 items-start bg-rose-500/5 text-rose-600 dark:text-rose-400 border border-rose-500/10 p-3 rounded-2xl">
-                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                              <p>
-                                <strong>Intensiver Trainingsaufbau empfohlen!</strong> Deine aktuelle Fitness (CTL = {currentFitness.ctl}) liegt deutlich unter dem sportwissenschaftlichen Zielkorridor. Um Verletzungen der Sehnen oder Gelenke zu verhindern, solltest du ein strukturiertes Ausdauertraining beginnen.
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Bento grid metrics */}
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-750 p-3 rounded-2xl">
-                          <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Wochen-TSS Ziel</span>
-                          <span className="text-sm font-mono font-black text-slate-800 dark:text-white block mt-0.5">
-                            {trainingRecommendations.weeklyTssTargetRange[0]} - {trainingRecommendations.weeklyTssTargetRange[1]}
-                          </span>
-                          <span className="text-[7.5px] font-bold text-slate-400">Punkte Trainingsstress</span>
-                        </div>
-
-                        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-750 p-3 rounded-2xl">
-                          <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Est. Event-Dauer</span>
-                          <span className="text-sm font-mono font-black text-indigo-500 block mt-0.5">
-                            {trainingRecommendations.estDurationHours} Std
-                          </span>
-                          <span className="text-[7.5px] font-bold text-slate-400">Unter Belastung</span>
-                        </div>
-
-                        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-750 p-3 rounded-2xl">
-                          <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Est. Event-Stress</span>
-                          <span className="text-sm font-mono font-black text-amber-500 block mt-0.5">
-                            {trainingRecommendations.estTss} TSS
-                          </span>
-                          <span className="text-[7.5px] font-bold text-slate-400">Einzeltagesreiz</span>
-                        </div>
-
-                        <div className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-750 p-3 rounded-2xl">
-                          <span className="block text-[8px] font-extrabold text-slate-400 uppercase">Sichere Steigerung</span>
-                          <span className="text-sm font-mono font-black text-emerald-500 block mt-0.5">
-                            +{trainingRecommendations.safeWeeklyCtlRamp} CTL / W
-                          </span>
-                          <span className="text-[7.5px] font-bold text-slate-400">{trainingRecommendations.deloadRatioLabel}</span>
-                        </div>
-                      </div>
-
-                      {/* 4-Pillar Adaptive Context Strip (Athlete + History + Vitals + Signals) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 rounded-2xl space-y-1.5">
-                          <span className="text-[9px] font-black uppercase tracking-wider text-amber-500 block">
-                            Athletenprofil
-                          </span>
-                          <div className="text-xs font-mono font-bold text-slate-800 dark:text-slate-100">
-                            {ftp} W ({userWeight > 0 ? (ftp / userWeight).toFixed(2) : '0.00'} W/kg) · {formatWeight(userWeight, appPrefs.unitSystem, 1)}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                            Alter {userAge} J. · Karvonen {effectiveRhr}–{maxHr} bpm
-                          </div>
-                          {ftpEstimation.recommendedFtp !== null && (
-                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-800 text-[10px]">
-                              <span className="text-indigo-600 dark:text-indigo-400 font-bold">
-                                eFTP: {ftpEstimation.recommendedFtp} W ({ftpEstimation.bestMethod?.label})
-                              </span>
-                              {Math.abs(ftpEstimation.recommendedFtp - ftp) >= 5 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSaveFtp(ftpEstimation.recommendedFtp!)}
-                                  className="px-1.5 py-0.5 rounded bg-indigo-600 text-white font-bold text-[9px] cursor-pointer"
-                                >
-                                  Übernehmen
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 rounded-2xl space-y-1.5">
-                          <span className="text-[9px] font-black uppercase tracking-wider text-indigo-500 block">
-                            Trainingshistorie
-                          </span>
-                          <div className="text-xs font-mono font-bold text-slate-800 dark:text-slate-100">
-                            CTL {currentFitness.ctl} · TSB {currentFitness.tsb} · ACWR {currentFitness.acwr}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                            Längste: {formatDistance(activityProfile.longestSessionDistanceKm, appPrefs.unitSystem, appPrefs.language, 1)} · {activityProfile.avgWeeklySessions}×/Woche
-                          </div>
-                          {activityProfile.estimatedVdot && (
-                            <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              VDOT {activityProfile.estimatedVdot.toFixed(1)} · Schwelle {formatPaceFromSecPerKm(adaptivePlan.runningPaces.thresholdSecKm, appPrefs.unitSystem, true)}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 rounded-2xl space-y-1.5">
-                          <span className="text-[9px] font-black uppercase tracking-wider text-rose-500 block">
-                            Garmin Vitaldaten &amp; Schutz
-                          </span>
-                          <div className="text-xs font-mono font-bold text-slate-800 dark:text-slate-100">
-                            Readiness: {resolvedVitals?.readinessScore ?? '—'} · Schlaf: {resolvedVitals?.sleepHoursAvg7d ?? '—'} h
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                            RHR-Trend: {resolvedVitals?.rhr7dDelta !== null && resolvedVitals?.rhr7dDelta !== undefined ? `${resolvedVitals.rhr7dDelta >= 0 ? '+' : ''}${resolvedVitals.rhr7dDelta} bpm` : '—'} · Stress: {resolvedVitals?.stressAvg7d ?? '—'}
-                          </div>
-                          <div
-                            className={`text-[10px] font-bold ${
-                              adaptivePlan.vitalsModulation.status === 'recovery'
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : adaptivePlan.vitalsModulation.status === 'caution'
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                            }`}
-                          >
-                            W1 Faktor: {Math.round(adaptivePlan.vitalsModulation.appliedMultiplier * 100)}% ({adaptivePlan.vitalsModulation.intensityCap})
-                          </div>
-                        </div>
-                      </div>
-
-                      {adaptivePlan.coachingSignals.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                          {adaptivePlan.coachingSignals.map((sig, idx) => (
-                            <div
-                              key={idx}
-                              title={sig.detail}
-                              className={`px-3 py-1.5 rounded-xl border text-[10px] font-semibold flex items-center gap-1.5 ${
-                                sig.tone === 'rose'
-                                  ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300'
-                                  : sig.tone === 'amber'
-                                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-700 dark:text-amber-300'
-                                    : sig.tone === 'emerald'
-                                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                                      : 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-900/50 text-indigo-700 dark:text-indigo-300'
-                              }`}
-                            >
-                              <span className="font-black">{sig.title}:</span>
-                              <span className="opacity-90">{sig.detail}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* SCIENTIFIC PERIODIZED TRAINING PLAN */}
-                      <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 p-5 rounded-3xl space-y-5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div>
-                            <h4 className="text-xs font-black text-slate-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                              <Calendar className="w-4 h-4 text-indigo-500" />
-                              3. Dein Wissenschaftlicher Trainingsplan
-                            </h4>
-                            <span className="text-[9px] text-slate-400 font-bold block mt-0.5">
-                              Periodisiertes Ausdauermodell (Base &gt; Build &gt; Peak &gt; Taper)
-                            </span>
-                          </div>
-                          
-                          {/* Duration Selectors */}
-                          <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                            {([4, 8, 12] as const).map((d) => (
-                              <button
-                                key={d}
-                                onClick={() => {
-                                  setPlanDuration(d);
-                                  setSelectedWeekIndex(0);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold transition-all ${planDuration === d ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}`}
-                              >
-                                {d} Wochen
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                         {/* Activity Profile Adaptation Badge & Database History Selector */}
-                        <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-750 p-4 rounded-2xl space-y-4">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                            <div>
-                              <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                                SQLite Datenbank-Analysefenster
-                              </span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300 font-bold block mt-0.5">
-                                Zeitraum für die Ermittlung deines Ist-Zustands:
-                              </span>
-                            </div>
-                            <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl self-start sm:self-auto">
-                              <button
-                                onClick={() => setHistoryAnalysisRange('1week')}
-                                className={`px-2 py-1 rounded-lg text-[9px] font-extrabold transition-all cursor-pointer ${historyAnalysisRange === '1week' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}`}
-                              >
-                                Letzte Woche
-                              </button>
-                              <button
-                                onClick={() => setHistoryAnalysisRange('4weeks')}
-                                className={`px-2 py-1 rounded-lg text-[9px] font-extrabold transition-all cursor-pointer ${historyAnalysisRange === '4weeks' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}`}
-                              >
-                                Letzte 4 Wochen
-                              </button>
-                              <button
-                                onClick={() => setHistoryAnalysisRange('all')}
-                                className={`px-2 py-1 rounded-lg text-[9px] font-extrabold transition-all cursor-pointer ${historyAnalysisRange === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}`}
-                              >
-                                Ganze Historie
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="flex gap-3 items-start">
-                            <div className="bg-emerald-500/10 p-1.5 rounded-xl border border-emerald-500/20 text-emerald-500 shrink-0">
-                              <Activity className="w-4 h-4" />
-                            </div>
-                            <div className="text-[11px] leading-relaxed">
-                              <strong className="text-slate-700 dark:text-slate-300 block">
-                                Analyse: {activityProfile.historyRangeLabel} ({activityProfile.filteredCount} von {activities.length} Aktivitäten geladen)
-                              </strong>
-                              <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                                Im ausgewählten Zeitraum zeigt deine Trainingshistorie durchschnittlich <strong className="text-indigo-500">{activityProfile.avgWeeklySessions} Einheiten</strong> mit <strong className="text-indigo-500">{activityProfile.avgWeeklyDistance} km</strong> pro Woche. 
-                                {activityProfile.isTrained ? (
-                                  <span className="text-emerald-500 font-medium"> Aufgrund deiner stabilen sportlichen Basis startet dein Trainingsplan direkt mit anspruchsvollen Schwellenreizen.</span>
-                                ) : (
-                                  <span className="text-amber-500 font-medium"> Aufgrund des geringeren aktuellen Volumens wurde die Intensität gedämpft, um eine Gelenk- und Sehnenüberlastung zu vermeiden.</span>
-                                )}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Horizontal Week Timeline Picker */}
-                        <div className="space-y-2">
-                          <label className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">Woche auswählen</label>
-                          <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-thin">
-                            {generatedPlan.map((week, idx) => (
-                              <button
-                                key={week.weekNumber}
-                                onClick={() => setSelectedWeekIndex(idx)}
-                                className={`shrink-0 py-2 px-3.5 rounded-xl text-center border transition-all cursor-pointer ${selectedWeekIndex === idx ? 'bg-indigo-600 border-indigo-600 text-white shadow-md' : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}`}
-                              >
-                                <span className="block text-[10px] font-black uppercase">W{week.weekNumber}</span>
-                                <span className="block text-[8px] font-mono opacity-80 mt-0.5">
-                                  {week.targetTss} TSS · {week.estimatedHours}h{week.vitalsAdapted ? ' 🩺' : ''}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Active Week Details Card */}
-                        {generatedPlan[selectedWeekIndex] && (
-                          <div className="space-y-4 pt-1">
-                            {/* Phase Theory Box */}
-                            <div className="bg-indigo-500/5 border border-indigo-500/10 p-4 rounded-2xl space-y-1">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="bg-indigo-600 text-white text-[9px] px-2 py-0.5 rounded-md font-extrabold uppercase tracking-wide">
-                                    {generatedPlan[selectedWeekIndex].phase}
-                                  </span>
-                                  {generatedPlan[selectedWeekIndex].vitalsAdapted && (
-                                    <span className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] px-2 py-0.5 rounded-md font-extrabold uppercase">
-                                      Vital- &amp; Last-angepasst
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-xs font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
-                                  Soll: {generatedPlan[selectedWeekIndex].targetTss} TSS · ~{generatedPlan[selectedWeekIndex].estimatedHours} Std
-                                </span>
-                              </div>
-                              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-350 pt-1">
-                                {generatedPlan[selectedWeekIndex].phaseDesc}
-                              </p>
-                            </div>
-
-                            {/* Workouts Container */}
-                            <div className="space-y-3.5">
-                              {generatedPlan[selectedWeekIndex].workouts.map((workout: PlannedWorkout, wIdx: number) => (
-                                <div 
-                                  key={wIdx} 
-                                  className="bg-white dark:bg-slate-800 border border-slate-150 dark:border-slate-750 rounded-2xl p-4 space-y-3 shadow-xs hover:border-indigo-500/30 transition-all"
-                                >
-                                  {/* Workout Header */}
-                                  <div className="flex justify-between items-start gap-2">
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="text-[8px] font-mono font-extrabold px-1.5 py-0.5 rounded-md uppercase bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                                          {workout.dayLabel}
-                                        </span>
-                                        <span className="text-[8px] font-mono font-extrabold px-1.5 py-0.5 rounded-md uppercase bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-950">
-                                          Einheit {wIdx + 1} • {workout.tss} TSS • ~{workout.estimatedDurationMin} Min
-                                        </span>
-                                        {workout.targetDistanceKm && (
-                                          <span className="text-[8px] font-mono font-bold text-slate-400">
-                                            (~{formatDistance(workout.targetDistanceKm, appPrefs.unitSystem, appPrefs.language, 1)})
-                                          </span>
-                                        )}
-                                      </div>
-                                      <h5 className="text-xs font-extrabold text-slate-800 dark:text-white mt-1.5">
-                                        {workout.title}
-                                      </h5>
-                                    </div>
-                                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleExportFit(workout)}
-                                          className="flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-slate-900 font-extrabold px-2.5 py-1 rounded-lg text-[9px] transition-all cursor-pointer shadow-xs"
-                                          title="Als native Garmin .FIT Workout-Datei für Uhr/Edge herunterladen (GARMIN/NewFiles/)"
-                                        >
-                                          <Upload className="w-3 h-3 rotate-180" />
-                                          Garmin .FIT
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleExportTcx(workout)}
-                                          className="flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold px-2 py-1 rounded-lg text-[9px] transition-all cursor-pointer"
-                                          title="Als .TCX Workout herunterladen"
-                                        >
-                                          <FileText className="w-3 h-3" />
-                                          .TCX
-                                        </button>
-                                        {goalSport === 'cycling' && (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleExportZwo(workout)}
-                                            className="flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold px-2 py-1 rounded-lg text-[9px] transition-all cursor-pointer"
-                                            title="Als Zwift .ZWO Workout herunterladen"
-                                          >
-                                            .ZWO
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                  <div className="h-5 flex items-end gap-0.5 pt-0.5">
-                                    {getWorkoutStepVisuals(workout, goalSport, ftp, maxHr, effectiveRhr).map((seg, sBarIdx) => (
-                                      <div
-                                        key={sBarIdx}
-                                        title={`${seg.label}: ${seg.minutes} Min`}
-                                        style={{ flexGrow: Math.max(1, seg.minutes), height: `${seg.heightPct}%` }}
-                                        className={`${seg.colorClass} rounded-t-sm min-w-[4px] opacity-85`}
-                                      />
-                                    ))}
-                                  </div>
-
-                                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                                    {workout.description}
-                                  </p>
-                                  <p className="text-[9.5px] font-semibold text-indigo-600 dark:text-indigo-400">
-                                    Begründung: {workout.rationale}
-                                  </p>
-
-                                  {/* Workout Steps */}
-                                  <div className="border-t border-slate-100 dark:border-slate-755 pt-2.5 space-y-1.5">
-                                    <span className="text-[8px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                                      Geplante Abschnitte (Workouts-Struktur)
-                                    </span>
-                                    <div className="space-y-1">
-                                      {workout.steps.map((step, sIdx) => (
-                                        <div 
-                                          key={sIdx} 
-                                          className="flex flex-wrap items-center justify-between gap-2 text-[10px] bg-slate-50 dark:bg-slate-800/65 p-1.5 rounded-lg border border-slate-100/50 dark:border-slate-800"
-                                        >
-                                          <div className="flex items-center gap-2">
-                                            <span className="font-mono text-slate-400 text-[8px]">{sIdx + 1}.</span>
-                                            <span className="font-bold text-slate-700 dark:text-slate-300">
-                                              {step.name} {step.reps && step.reps > 1 ? `(${step.reps}x)` : ''}
-                                            </span>
-                                          </div>
-                                          <div className="flex flex-wrap items-center gap-2 font-mono">
-                                            <span className="text-slate-500 font-bold">
-                                              {step.durationMinutes} Min
-                                            </span>
-                                            {step.restDurationMinutes ? (
-                                              <span className="text-slate-400 text-[9px]">
-                                                (+{step.restDurationMinutes}m Pause)
-                                              </span>
-                                            ) : null}
-                                            <span className="text-slate-300">|</span>
-                                            {goalSport === 'cycling' && step.targetWattsRange ? (
-                                              <span className="text-amber-500 font-black">
-                                                {step.targetWattsRange[0]}–{step.targetWattsRange[1]} W ({step.targetFtpPercent}% FTP)
-                                              </span>
-                                            ) : step.targetPaceRangeSecKm ? (
-                                              <span className="text-indigo-500 font-black">
-                                                {formatPaceFromSecPerKm(step.targetPaceRangeSecKm[0], appPrefs.unitSystem, false)}–{formatPaceFromSecPerKm(step.targetPaceRangeSecKm[1], appPrefs.unitSystem, true)}
-                                              </span>
-                                            ) : null}
-                                            {step.targetHrBpmRange && (
-                                              <span className="text-emerald-500 font-black">
-                                                {step.targetHrBpmRange[0]}–{step.targetHrBpmRange[1]} bpm ({step.targetHrrPercent ?? step.targetHrPercent}% HRR)
-                                              </span>
-                                            )}
-                                          </div>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-
-                            {/* Garmin Import Guide */}
-                            <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 text-[10px] text-slate-500 dark:text-slate-400 space-y-1.5">
-                              <h6 className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1 text-[9px]">
-                                <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                Wie lade ich das Training auf meine Garmin Uhr?
-                              </h6>
-                              <ol className="list-decimal list-inside space-y-1 pl-1">
-                                <li>Lade das Workout über die <strong className="text-amber-500 font-bold">Garmin Export</strong> Buttons als <strong className="font-bold">.TCX</strong> herunter.</li>
-                                <li>Gehe auf <a href="https://connect.garmin.com" target="_blank" rel="noopener noreferrer" className="text-indigo-500 hover:underline font-bold">connect.garmin.com</a> im Browser.</li>
-                                <li>Öffne im Menü links <strong className="font-semibold">"Training & Planung" &gt; "Trainings"</strong>.</li>
-                                <li>Klicke ganz oben rechts auf <strong className="font-semibold">"Training importieren"</strong> und wähle die heruntergeladene Datei aus.</li>
-                                <li>Das Training erscheint jetzt in deiner Garmin Connect Bibliothek und kann an dein Garmin Gerät (Fenix, Forerunner, Edge etc.) übertragen werden!</li>
-                              </ol>
-                            </div>
-                          </div>
-                        )}
                       </div>
                     </div>
                   </div>

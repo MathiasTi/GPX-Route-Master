@@ -2,6 +2,7 @@ import {
   PlannedWorkout,
   WorkoutStep,
   TrainingVitalsSnapshot,
+  TrainingTidPreference,
   computeKarvonenBpmRange,
   computeRunningPaceTargets,
   formatPaceMinPerKm,
@@ -77,6 +78,13 @@ export interface DailyWorkoutInput {
   };
   recentActivities: DailyActivitySummary[];
   vitals?: TrainingVitalsSnapshot | null;
+  tidPreference?: TrainingTidPreference;
+  polarization8020?: {
+    lowPct: number;
+    moderatePct: number;
+    highPct: number;
+    status: string;
+  };
 }
 
 export interface DailyWorkoutRecommendation {
@@ -207,6 +215,33 @@ function computeTotalWorkoutMinutes(steps: WorkoutStep[]): number {
   );
 }
 
+function formatDailyFuelingSummary(
+  durationMin: number,
+  intensityFactor: number,
+  sport: 'running' | 'cycling'
+): string {
+  const safeMin = Math.max(10, durationMin);
+  const safeIf = Math.max(0.45, Math.min(1.25, intensityFactor));
+  let carbsPerHourG = 0;
+  if (safeMin < 45 || (safeMin < 60 && safeIf < 0.78)) {
+    carbsPerHourG = 0;
+  } else if (safeMin <= 75) {
+    carbsPerHourG = safeIf >= 0.84 ? 40 : 30;
+  } else if (safeMin <= 120) {
+    const raw = safeIf >= 0.84 ? 70 : safeIf >= 0.74 ? 55 : 45;
+    carbsPerHourG = sport === 'running' ? Math.min(60, raw) : raw;
+  } else {
+    const raw = safeIf >= 0.8 ? 90 : 75;
+    carbsPerHourG = sport === 'running' ? Math.min(70, raw) : raw;
+  }
+  const baseFluid = sport === 'cycling' ? 600 : 520;
+  const bonusFluid = safeIf >= 0.85 ? 160 : safeIf >= 0.74 ? 90 : 0;
+  const fluidMl = Math.round((baseFluid + bonusFluid) / 50) * 50;
+  if (carbsPerHourG === 0) return `0 g KH/h · ${fluidMl} ml/h Wasser/Elektrolyte`;
+  const totalG = Math.round(carbsPerHourG * (safeMin / 60));
+  return `${carbsPerHourG} g KH/h (${totalG} g ges.) · ${fluidMl} ml/h`;
+}
+
 function buildDailyWorkout(params: {
   sport: 'running' | 'cycling';
   level: DailyIntensityLevel;
@@ -218,6 +253,7 @@ function buildDailyWorkout(params: {
   estSpeedKmh: number;
   isHillyGoal: boolean;
   headlineReason: string;
+  vo2Protocol?: 'ronnestad' | 'seiler';
 }): PlannedWorkout {
   const {
     sport,
@@ -230,6 +266,7 @@ function buildDailyWorkout(params: {
     estSpeedKmh,
     isHillyGoal,
     headlineReason,
+    vo2Protocol = 'ronnestad',
   } = params;
 
   const meta = LEVEL_META[level];
@@ -258,7 +295,7 @@ function buildDailyWorkout(params: {
 
     return {
       name: cfg.name,
-      durationMinutes: Math.max(1, Math.round(cfg.durationMinutes * 10) / 10),
+      durationMinutes: Math.max(0.25, Math.round(cfg.durationMinutes * 100) / 100),
       reps: cfg.reps,
       restDurationMinutes: cfg.restDurationMinutes,
       targetFtpPercent: cfg.ftpPct,
@@ -274,6 +311,7 @@ function buildDailyWorkout(params: {
   let title = '';
   let category: PlannedWorkout['category'] = 'endurance';
   let description = '';
+  let scientificBasis = '';
 
   const warmupMin = targetTotalMin <= 35 ? 6 : targetTotalMin <= 50 ? 10 : 12;
   const cooldownMin = targetTotalMin <= 35 ? 5 : 8;
@@ -288,6 +326,7 @@ function buildDailyWorkout(params: {
         : `Regenerations-Spaziergang / Lockerer Z1-Jog (${flushMin} Min)`;
     description =
       'Vollständiger Ruhetag empfohlen — falls du dich bewegen möchtest, maximal sehr lockere Durchblutung im tiefen Z1 ohne Laktat- oder Sehnenstress.';
+    scientificBasis = 'Autonome Regeneration (Plews / Walsh) · Parasympathische Erholung & Glykogen-Resynthese';
     steps = [
       makeStep({
         name: 'Aktive Z1 Erholung (oder Pause)',
@@ -306,6 +345,7 @@ function buildDailyWorkout(params: {
         : `Lockerer Erholungslauf (${targetTotalMin} Min)`;
     description =
       'Durchblutungsfördernde Bewegung unterhalb der aeroben Schwelle zur Beschleunigung der Erholung nach vorangegangener Belastung.';
+    scientificBasis = 'Seiler Low-Intensity Recovery · Laktat-Clearance & aktive Kapillar-Durchblutung';
     steps = [
       makeStep({
         name: 'Einrollen / Einlaufen (Z1)',
@@ -334,12 +374,20 @@ function buildDailyWorkout(params: {
     ];
   } else if (level === 'endurance') {
     category = 'endurance';
+    const includeStrides = mainBudget >= 28;
+    const stridesReserveMin = includeStrides ? 4 : 0;
+    const ga1Min = Math.max(15, mainBudget - stridesReserveMin);
     title =
       sport === 'cycling'
-        ? `Stabile GA1 Grundlagenfahrt (${targetTotalMin} Min)`
-        : `Ruhiger GA1 Ausdauerlauf (${targetTotalMin} Min)`;
+        ? includeStrides
+          ? `Durability GA1 + 4×20s Antritte (${targetTotalMin} Min)`
+          : `Stabile GA1 Grundlagenfahrt (${targetTotalMin} Min)`
+        : includeStrides
+          ? `GA1 Grundlage + 4×20s Steigerungen (${targetTotalMin} Min)`
+          : `Ruhiger GA1 Ausdauerlauf (${targetTotalMin} Min)`;
     description =
-      'Strikter Fettstoffwechsel- und Kapillarisierungsreiz im sauberen Zone-2-Korridor — keine Grey-Zone-Beschleunigungen an Anstiegen.';
+      'Strikter Fettstoffwechsel- und Kapillarisierungsreiz im sauberen Zone-2-Korridor (keine Grey-Zone-Beschleunigungen), abgeschlossen mit kurzen neuromuskulären Reizen.';
+    scientificBasis = 'Seiler 80/20 & Maunder Durability (2021) · Mitochondriale Dichte + Lauf-/Trittökonomie';
     steps = [
       makeStep({
         name: 'Warm-up (Z1–Z2)',
@@ -351,12 +399,26 @@ function buildDailyWorkout(params: {
       }),
       makeStep({
         name: 'Aerobe Grundlage GA1 (Z2)',
-        durationMinutes: mainBudget,
+        durationMinutes: ga1Min,
         ftpPct: 67,
         hrrLow: 0.62,
         hrrHigh: 0.71,
         paceSecKm: runningPaces.easySecKm,
       }),
+      ...(includeStrides
+        ? [
+            makeStep({
+              name: sport === 'cycling' ? 'Neuromuskuläre Antritte (20s)' : 'Steigerungsläufe (20s)',
+              durationMinutes: 0.33,
+              reps: 4,
+              restDurationMinutes: 0.75,
+              ftpPct: 120,
+              hrrLow: 0.80,
+              hrrHigh: 0.90,
+              paceSecKm: runningPaces.intervalSecKm,
+            }),
+          ]
+        : []),
       makeStep({
         name: 'Cool-down (Z1)',
         durationMinutes: cooldownMin,
@@ -369,11 +431,12 @@ function buildDailyWorkout(params: {
   } else if (level === 'threshold') {
     if (sport === 'cycling' && isHillyGoal) {
       category = 'climbing';
-      const cycleUnit = 11; // 7m work + 4m rest
-      const reps = Math.max(2, Math.min(5, Math.floor((mainBudget + 4) / cycleUnit)));
-      const workMin = Math.max(5, Math.min(12, Math.floor((mainBudget - (reps - 1) * 3) / reps)));
-      title = `Berg-Sweet-Spot & Drehmoment ${reps}×${workMin}m`;
-      description = `Zielspezifische Sweet-Spot-Blöcke (86–92% FTP, 65–75 rpm am Berg) passend zu deinem heutigen Belastungsbudget.`;
+      const restMin = 1.5;
+      const workMin = targetTotalMin <= 40 ? 6 : 8;
+      const reps = Math.max(2, Math.min(5, Math.floor((mainBudget + restMin) / (workMin + restMin))));
+      title = `Norwegische Berg-Schwelle ${reps}×${workMin}m`;
+      description = `Kontrollierte Berg-LT2-Blöcke (89–92% FTP, 70–75 rpm am Berg) mit kurzen 90s-Pausen für hohe Schwellenzeit ohne Überzocken.`;
+      scientificBasis = 'Norwegisches LT2-Modell (Tjelta / Casado) · Hohes Schwellenvolumen bei kontrolliertem Laktat';
       steps = [
         makeStep({
           name: 'Warm-up (GA1)',
@@ -383,13 +446,13 @@ function buildDailyWorkout(params: {
           hrrHigh: 0.65,
         }),
         makeStep({
-          name: 'Berg-Sweet-Spot (70 rpm)',
+          name: 'Berg-LT2 Schwelle (70 rpm)',
           durationMinutes: workMin,
           reps,
-          restDurationMinutes: 3,
-          ftpPct: 89,
-          hrrLow: 0.76,
-          hrrHigh: 0.85,
+          restDurationMinutes: restMin,
+          ftpPct: 90,
+          hrrLow: 0.78,
+          hrrHigh: 0.86,
         }),
         makeStep({
           name: 'Ausfahren (Z1)',
@@ -401,11 +464,12 @@ function buildDailyWorkout(params: {
       ];
     } else if (sport === 'cycling') {
       category = 'threshold';
-      const reps = targetTotalMin >= 75 ? 3 : 2;
-      const restMin = 4;
-      const workMin = Math.max(6, Math.min(18, Math.floor((mainBudget - (reps - 1) * restMin) / reps)));
-      title = `Sweet-Spot / Schwellenblock ${reps}×${workMin}m`;
-      description = `Gezielter Laktatschwellen-Ausbau bei 88–94% FTP (${effectiveFtp} W Basis) mit kontrollierten Trab-/Rollpausen.`;
+      const restMin = 1.5;
+      const workMin = targetTotalMin <= 40 ? 6 : 8;
+      const reps = Math.max(2, Math.min(5, Math.floor((mainBudget + restMin) / (workMin + restMin))));
+      title = `Norwegische LT2-Schwelle ${reps}×${workMin}m`;
+      description = `Kontrolliertes Schwellenvolumen bei 89–93% FTP (${effectiveFtp} W Basis) mit kurzen 90s-Rollpausen im 2.5–3.5 mmol/L Laktat-Korridor.`;
+      scientificBasis = 'Norwegisches LT2-Modell (Tjelta / Casado 2022) · Maximale mitochondriale Anpassung ohne Ausbrennen';
       steps = [
         makeStep({
           name: 'Warm-up (GA1 Progressiv)',
@@ -415,13 +479,13 @@ function buildDailyWorkout(params: {
           hrrHigh: 0.66,
         }),
         makeStep({
-          name: 'Sweet-Spot / Schwelle',
+          name: 'LT2 Kontroll-Schwelle (Z4)',
           durationMinutes: workMin,
           reps,
           restDurationMinutes: restMin,
           ftpPct: 91,
-          hrrLow: 0.78,
-          hrrHigh: 0.86,
+          hrrLow: 0.79,
+          hrrHigh: 0.87,
         }),
         makeStep({
           name: 'Cool-down (Z1)',
@@ -433,11 +497,12 @@ function buildDailyWorkout(params: {
       ];
     } else {
       category = 'threshold';
-      const reps = targetTotalMin >= 60 ? 4 : targetTotalMin >= 42 ? 3 : 2;
-      const restMin = 2.5;
-      const workMin = Math.max(4, Math.min(10, Math.floor((mainBudget - (reps - 1) * restMin) / reps)));
-      title = `Schwellen-Tempodauerlauf ${reps}×${workMin}m`;
-      description = `Sauberes Schwellentempo (${formatPaceMinPerKm(runningPaces.thresholdSecKm)}, ${runningPaces.sourceLabel}) zur Steigerung der Laktat-Clearance.`;
+      const restMin = 1.5;
+      const workMin = targetTotalMin <= 40 ? 5 : 6;
+      const reps = Math.max(2, Math.min(5, Math.floor((mainBudget + restMin) / (workMin + restMin))));
+      title = `Norwegische LT2-Schwelle ${reps}×${workMin}m`;
+      description = `Kontrolliertes Schwellentempo (${formatPaceMinPerKm(runningPaces.thresholdSecKm)}, ${runningPaces.sourceLabel}) mit kurzen 90s-Trabpausen zur Steigerung der Laktat-Clearance.`;
+      scientificBasis = 'Norwegisches LT2-Modell (Casado / Tjelta) · Hohes Schwellenvolumen bei geringer Sehnenlast';
       steps = [
         makeStep({
           name: 'Einlaufen (GA1)',
@@ -447,7 +512,7 @@ function buildDailyWorkout(params: {
           paceSecKm: runningPaces.easySecKm,
         }),
         makeStep({
-          name: 'Schwellenblock (Z4)',
+          name: 'LT2 Schwellenblock (Z4)',
           durationMinutes: workMin,
           reps,
           restDurationMinutes: restMin,
@@ -465,14 +530,121 @@ function buildDailyWorkout(params: {
       ];
     }
   } else {
-    // vo2max
+    // vo2max — Rønnestad 30/15s (primary) or Seiler 4×4m (alternative)
     category = 'intensity';
-    if (sport === 'cycling') {
+    if (vo2Protocol === 'ronnestad') {
+      const twoSeries = mainBudget >= 22;
+      const repsPerSeries = twoSeries
+        ? Math.max(8, Math.min(13, Math.floor((mainBudget - 4) / 2 / 0.75)))
+        : Math.max(8, Math.min(13, Math.floor(mainBudget / 0.75)));
+      const seriesLabel = twoSeries ? `2×(${repsPerSeries}×30/15s)` : `${repsPerSeries}×30/15s`;
+
+      if (sport === 'cycling') {
+        title = `Rønnestad VO2max ${seriesLabel}`;
+        description = `Hochwirksame 30s-Intervalle bei 116–120% FTP mit 15s lockerer Pause halten Herzfrequenz & Sauerstoffaufnahme dauerhaft >90% VO2max.`;
+        scientificBasis = 'Rønnestad et al. (2020, Scand J Med Sci Sports) · Höhere VO2max-Zuwächse als klassische Langintervalle';
+        steps = [
+          makeStep({
+            name: 'Warm-up + 2×20s Antritte',
+            durationMinutes: warmupMin,
+            ftpPct: 60,
+            hrrLow: 0.56,
+            hrrHigh: 0.67,
+          }),
+          makeStep({
+            name: 'Rønnestad Serie 1 (30/15s)',
+            durationMinutes: 0.5,
+            reps: repsPerSeries,
+            restDurationMinutes: 0.25,
+            ftpPct: 118,
+            hrrLow: 0.87,
+            hrrHigh: 0.95,
+          }),
+          ...(twoSeries
+            ? [
+                makeStep({
+                  name: 'Serienpause Locker (Z1)',
+                  durationMinutes: 4,
+                  ftpPct: 50,
+                  hrrLow: 0.48,
+                  hrrHigh: 0.58,
+                }),
+                makeStep({
+                  name: 'Rønnestad Serie 2 (30/15s)',
+                  durationMinutes: 0.5,
+                  reps: repsPerSeries,
+                  restDurationMinutes: 0.25,
+                  ftpPct: 118,
+                  hrrLow: 0.87,
+                  hrrHigh: 0.95,
+                }),
+              ]
+            : []),
+          makeStep({
+            name: 'Cool-down (Z1)',
+            durationMinutes: cooldownMin,
+            ftpPct: 50,
+            hrrLow: 0.50,
+            hrrHigh: 0.58,
+          }),
+        ];
+      } else {
+        title = `Rønnestad 30/15s VO2max ${seriesLabel}`;
+        description = `Elastische 30-Sekunden-Reize im VDOT-Intervalltempo (${formatPaceMinPerKm(runningPaces.intervalSecKm)}) mit 15s Trabpause für maximale vVO2max-Zeit.`;
+        scientificBasis = 'Rønnestad / Billat 30/15s · Effiziente Zeit >90% VO2max bei kompakter Stoßbelastung';
+        steps = [
+          makeStep({
+            name: 'Einlaufen + Lauf-ABC',
+            durationMinutes: warmupMin,
+            hrrLow: 0.56,
+            hrrHigh: 0.66,
+            paceSecKm: runningPaces.easySecKm,
+          }),
+          makeStep({
+            name: '30/15s Serie 1 (Z5)',
+            durationMinutes: 0.5,
+            reps: repsPerSeries,
+            restDurationMinutes: 0.25,
+            hrrLow: 0.88,
+            hrrHigh: 0.96,
+            paceSecKm: runningPaces.intervalSecKm,
+          }),
+          ...(twoSeries
+            ? [
+                makeStep({
+                  name: 'Serienpause Locker Trab',
+                  durationMinutes: 4,
+                  hrrLow: 0.50,
+                  hrrHigh: 0.60,
+                  paceSecKm: runningPaces.easySecKm + 25,
+                }),
+                makeStep({
+                  name: '30/15s Serie 2 (Z5)',
+                  durationMinutes: 0.5,
+                  reps: repsPerSeries,
+                  restDurationMinutes: 0.25,
+                  hrrLow: 0.88,
+                  hrrHigh: 0.96,
+                  paceSecKm: runningPaces.intervalSecKm,
+                }),
+              ]
+            : []),
+          makeStep({
+            name: 'Auslaufen',
+            durationMinutes: cooldownMin,
+            hrrLow: 0.52,
+            hrrHigh: 0.60,
+            paceSecKm: runningPaces.easySecKm + 20,
+          }),
+        ];
+      }
+    } else if (sport === 'cycling') {
       const restMin = 3;
       const workMin = targetTotalMin <= 38 ? 3 : 4;
       const reps = Math.max(3, Math.min(6, Math.floor((mainBudget + restMin) / (workMin + restMin))));
-      title = `VO2max Power-Intervalle ${reps}×${workMin}m`;
-      description = `Maximale Sauerstoffaufnahme-Steigerung bei 110–118% FTP — grüne Vitalwerte und ausreichend Erholung seit der letzten harten Einheit liegen vor.`;
+      title = `Seiler VO2max-Intervalle ${reps}×${workMin}m`;
+      description = `Maximale Sauerstoffaufnahme-Steigerung bei 110–116% FTP — gleichmäßiges Pacing über alle Wiederholungen.`;
+      scientificBasis = 'Seiler et al. · Klassisches 4×4- bis 4×8-Protokoll für maximale aerobe Kapazität';
       steps = [
         makeStep({
           name: 'Warm-up + 2×20s Antritte',
@@ -482,11 +654,11 @@ function buildDailyWorkout(params: {
           hrrHigh: 0.67,
         }),
         makeStep({
-          name: 'VO2max Intervall (114% FTP)',
+          name: 'VO2max Intervall (113% FTP)',
           durationMinutes: workMin,
           reps,
           restDurationMinutes: restMin,
-          ftpPct: 114,
+          ftpPct: 113,
           hrrLow: 0.86,
           hrrHigh: 0.94,
         }),
@@ -502,8 +674,9 @@ function buildDailyWorkout(params: {
       const restMin = 2.5;
       const workMin = targetTotalMin <= 38 ? 2 : 3;
       const reps = Math.max(3, Math.min(6, Math.floor((mainBudget + restMin) / (workMin + restMin))));
-      title = `VO2max Intervalltraining ${reps}×${workMin}m`;
+      title = `Seiler VO2max-Intervalle ${reps}×${workMin}m`;
       description = `Schnelle aerobe Spitzenreize im VDOT-Intervalltempo (${formatPaceMinPerKm(runningPaces.intervalSecKm)}) mit Trabpausen.`;
+      scientificBasis = 'Seiler et al. · Kontrollierte Langintervalle für maximale VO2max-Auslastung';
       steps = [
         makeStep({
           name: 'Einlaufen + Lauf-ABC',
@@ -554,6 +727,7 @@ function buildDailyWorkout(params: {
       ? Math.max(16, estSpeedKmh * (level === 'threshold' || level === 'vo2max' ? 1.03 : 0.9))
       : 3600 / (level === 'threshold' ? runningPaces.thresholdSecKm : runningPaces.easySecKm);
   const targetDistanceKm = Number(((totalMin / 60) * estWorkoutSpeed).toFixed(1));
+  const fuelingSummary = formatDailyFuelingSummary(totalMin, meta.targetIf, sport);
 
   return {
     dayLabel: 'Heute',
@@ -561,6 +735,8 @@ function buildDailyWorkout(params: {
     category,
     description,
     rationale: headlineReason,
+    scientificBasis,
+    fuelingSummary,
     tss,
     estimatedDurationMin: totalMin,
     targetDistanceKm: level === 'rest' ? undefined : targetDistanceKm,
@@ -804,32 +980,69 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
     }
 
     if (rhrDelta !== null && rhrDelta !== undefined) {
-      if (rhrDelta >= 4.5) {
+      const rhrZ = vitals.rhrZScore;
+      const isSwcLimit = (rhrZ !== null && rhrZ !== undefined && rhrZ >= 1.5) || rhrDelta >= 4.5;
+      const isSwcCaution = (rhrZ !== null && rhrZ !== undefined && rhrZ >= 0.85) || rhrDelta >= 2.2;
+      const swcSuffix = rhrZ !== null && rhrZ !== undefined ? ` (Z ${rhrZ >= 0 ? '+' : ''}${rhrZ.toFixed(1)})` : '';
+
+      if (isSwcLimit) {
         score -= 24;
         hardCap = clampIntensityCap(hardCap, 'rest');
-        limitReasons.push(`Ruhepuls +${rhrDelta.toFixed(1)} bpm`);
+        limitReasons.push(`Ruhepuls +${rhrDelta.toFixed(1)} bpm${swcSuffix}`);
         factors.push({
-          label: 'Ruhepuls vs. Baseline',
-          value: `+${rhrDelta.toFixed(1)} bpm`,
+          label: 'Ruhepuls vs. 30d-SWC',
+          value: `+${rhrDelta.toFixed(1)} bpm${swcSuffix}`,
           impact: 'limit',
-          detail: 'Deutlicher vegetativer Anstieg — Ruhetag oder nur Z1 sinnvoll.',
+          detail: 'Signifikant über individueller 30d-Baseline (Plews SWC) — Ruhetag oder nur Z1 sinnvoll.',
         });
-      } else if (rhrDelta >= 2.2) {
+      } else if (isSwcCaution) {
         score -= 10;
         hardCap = clampIntensityCap(hardCap, 'endurance');
         factors.push({
-          label: 'Ruhepuls vs. Baseline',
-          value: `+${rhrDelta.toFixed(1)} bpm`,
+          label: 'Ruhepuls vs. 30d-SWC',
+          value: `+${rhrDelta.toFixed(1)} bpm${swcSuffix}`,
           impact: 'caution',
-          detail: 'Leicht erhöhter Ruhepuls: heute maximal aerobe Z2/Z1-Last.',
+          detail: 'Leicht über individueller Baseline: heute maximal aerobe Z2/Z1-Last.',
         });
       } else {
         score += rhrDelta <= -0.5 ? 4 : 0;
         factors.push({
-          label: 'Ruhepuls vs. Baseline',
-          value: `${rhrDelta >= 0 ? '+' : ''}${rhrDelta.toFixed(1)} bpm`,
+          label: 'Ruhepuls vs. 30d-SWC',
+          value: `${rhrDelta >= 0 ? '+' : ''}${rhrDelta.toFixed(1)} bpm${swcSuffix}`,
           impact: rhrDelta <= 0.5 ? 'positive' : 'neutral',
-          detail: 'Vegetatives System stabil im Normbereich.',
+          detail: 'Vegetatives System stabil innerhalb der individuellen Schwankungsbreite.',
+        });
+      }
+    }
+
+    if (vitals.bodyBattery !== null && vitals.bodyBattery !== undefined) {
+      const bbLabel = vitals.bodyBatterySource === 'manual' ? 'Body Battery (Uhr)' : 'Energie-Reserve';
+      if (vitals.bodyBattery < 30) {
+        score -= 22;
+        hardCap = clampIntensityCap(hardCap, 'rest');
+        limitReasons.push(`${bbLabel} ${Math.round(vitals.bodyBattery)}/100`);
+        factors.push({
+          label: bbLabel,
+          value: `${Math.round(vitals.bodyBattery)}/100`,
+          impact: 'limit',
+          detail: 'Kritisch niedrige Energiereserve — heute konsequent regenerieren.',
+        });
+      } else if (vitals.bodyBattery < 50) {
+        score -= 10;
+        hardCap = clampIntensityCap(hardCap, 'endurance');
+        factors.push({
+          label: bbLabel,
+          value: `${Math.round(vitals.bodyBattery)}/100`,
+          impact: 'caution',
+          detail: 'Reduzierte Energiereserve dämpft hochintensive Intervalle auf max. GA1 (Z2).',
+        });
+      } else if (vitals.bodyBattery >= 78) {
+        score += 4;
+        factors.push({
+          label: bbLabel,
+          value: `${Math.round(vitals.bodyBattery)}/100`,
+          impact: 'positive',
+          detail: 'Hohe Energiereserve unterstützt qualitativ hochwertige Trainingsreize.',
         });
       }
     }
@@ -935,12 +1148,13 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
       impact: 'caution',
       detail: '80/20-Regel schützt dich heute vor einer 3. intensiven Einheit in 7 Tagen.',
     });
-  } else if ((load.z3GreyZonePct ?? 0) >= 35) {
+  } else if ((load.z3GreyZonePct ?? 0) > 22 || input.polarization8020?.status === 'grey_zone_trap') {
+    const z3Val = Math.round(input.polarization8020?.moderatePct ?? load.z3GreyZonePct ?? 0);
     factors.push({
-      label: 'Polarisierungs-Balance',
-      value: `${load.z3GreyZonePct}% Grey-Zone (Z3)`,
+      label: '80/20 Intensitätsbalance (TID)',
+      value: `${z3Val}% Grey-Zone (Z3)`,
       impact: 'caution',
-      detail: 'Achte bei lockeren Tagen streng auf Zone 1/2 (<75% FTP / <70% HRR).',
+      detail: 'Seiler/Treff-Guard: Über 22% Z3-Anteil — lockere Tage strikt in Z1/Z2 halten, harte Tage klar in Z4/Z5.',
     });
   }
 
@@ -1008,6 +1222,33 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
 
   // Build helpful 1-click alternatives
   const alternatives: DailyWorkoutOption[] = [];
+
+  // Alt 0 (when VO2max): Offer Seiler 4x4m alongside primary Rønnestad 30/15s
+  if (level === 'vo2max') {
+    alternatives.push({
+      label: 'Klassische VO2max-Alternative: Seiler 4×4m',
+      sport: resolvedSport,
+      intensityLevel: 'vo2max',
+      zoneBadge: meta.zoneBadge,
+      tone: meta.tone,
+      estimatedRecoveryHours: meta.recoveryHours,
+      targetIf: meta.targetIf,
+      rpeRange: meta.rpeRange,
+      workout: buildDailyWorkout({
+        sport: resolvedSport,
+        level: 'vo2max',
+        timeBudgetMin: input.timeBudgetMin,
+        effectiveFtp,
+        maxHr: safeMaxHr,
+        effectiveRhr: safeRhr,
+        runningPaces,
+        estSpeedKmh,
+        isHillyGoal,
+        headlineReason: 'Bewährte Langintervall-Alternative (Seiler) zur 30/15s-Mikrointervall-Struktur.',
+        vo2Protocol: 'seiler',
+      }),
+    });
+  }
 
   // Alt 1: Gentler or compact alternative
   const gentlerLevel: DailyIntensityLevel =

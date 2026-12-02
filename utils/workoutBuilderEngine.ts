@@ -22,7 +22,7 @@ import {
   SeasonActivityInput,
 } from './seasonAndPolarizationEngine';
 import { estimateFtpFromActivities, FtpEstimationReport } from './ftpEstimator';
-import { isCyclingType, isRunningType, isStopWatchType } from './gpxUtils';
+import { isCyclingType, isEBikeType, isRunningType, isStopWatchType, isStrictRunningType } from './gpxUtils';
 
 export type WorkoutBuilderZone = 1 | 2 | 3 | 4 | 5;
 export type WorkoutBuilderPhase = 'warmup' | 'work' | 'recovery' | 'cooldown';
@@ -85,6 +85,23 @@ export interface RawHealthMetricActivity {
   avg_power?: number;
   tss?: number;
   points_json?: string | null;
+  powerTelemetry?: {
+    hasPower?: boolean;
+    avgPower?: number | null;
+    maxPower?: number | null;
+    np?: number | null;
+    variabilityIndex?: number | null;
+    peaks?: Record<number, number> | Record<string, number> | null;
+  } | null;
+}
+
+export interface SportHistorySlice {
+  avgWeeklySessions: number;
+  avgWeeklyDistanceKm: number;
+  avgWeeklyDurationHrs: number;
+  avgWeeklyAscentM: number;
+  longestSessionDistanceKm: number;
+  longestSessionDurationMin: number;
 }
 
 export interface RawRhrRow {
@@ -174,6 +191,10 @@ export interface TrainingStudioContext {
     recentAvgCyclingSpeedKmh: number | null;
     recentAvgRunningPaceSecKm: number | null;
     estimatedVdot: number | null;
+    bySport: {
+      cycling: SportHistorySlice;
+      running: SportHistorySlice;
+    };
   };
   recentActivities: DailyActivitySummary[];
   dominantSport: 'cycling' | 'running';
@@ -452,9 +473,9 @@ export function compileDraftToPlannedWorkout(
   const runningPaces = computeRunningPaceTargets(athlete.estimatedVdot, athlete.recentAvgRunningPaceSecKm);
 
   const paceForZone = (zone: WorkoutBuilderZone, phase: WorkoutBuilderPhase): number => {
-    if (phase === 'warmup' || phase === 'cooldown' || phase === 'recovery' || zone === 1) {
-      return runningPaces.easySecKm + 18;
-    }
+    if (zone === 1) return runningPaces.easySecKm + 20;
+    if (phase === 'recovery') return runningPaces.easySecKm + 15;
+    if ((phase === 'warmup' || phase === 'cooldown') && zone <= 2) return runningPaces.easySecKm + 15;
     if (zone === 2) return runningPaces.easySecKm;
     if (zone === 3) return runningPaces.marathonSecKm;
     if (zone === 4) return runningPaces.thresholdSecKm;
@@ -462,6 +483,7 @@ export function compileDraftToPlannedWorkout(
   };
 
   let totalRawMinutes = 0;
+  let weightedPower4Min = 0;
   let weightedIfSqMin = 0;
   let lowMin = 0;
   let modMin = 0;
@@ -495,15 +517,26 @@ export function compileDraftToPlannedWorkout(
     const stepIf = ftpPct ? ftpPct / 100 : preset.ifFactor;
 
     totalRawMinutes += workTotalMin + restTotalMin;
+    weightedPower4Min += workTotalMin * Math.pow(stepIf, 4) + restTotalMin * Math.pow(0.5, 4);
     weightedIfSqMin += workTotalMin * stepIf * stepIf + restTotalMin * 0.5 * 0.5;
 
-    if (preset.seilerBucket === 'low') lowMin += workTotalMin;
-    else if (preset.seilerBucket === 'moderate') modMin += workTotalMin;
+    const effectiveBucket: 'low' | 'moderate' | 'high' =
+      ftpPct !== undefined
+        ? ftpPct < 76
+          ? 'low'
+          : ftpPct < 90
+            ? 'moderate'
+            : 'high'
+        : preset.seilerBucket;
+
+    if (effectiveBucket === 'low') lowMin += workTotalMin;
+    else if (effectiveBucket === 'moderate') modMin += workTotalMin;
     else highMin += workTotalMin;
     lowMin += restTotalMin;
 
     return {
       name: st.name.trim() || preset.label,
+      phase: st.phase,
       durationMinutes: Number(dur.toFixed(2)),
       reps: reps > 1 ? reps : undefined,
       restDurationMinutes: reps > 1 ? Number(rest.toFixed(2)) : undefined,
@@ -518,7 +551,11 @@ export function compileDraftToPlannedWorkout(
 
   const totalMinutes = Math.max(5, Math.round(totalRawMinutes));
   const safeDenom = Math.max(1, totalRawMinutes);
-  const estimatedIf = Number(Math.sqrt(weightedIfSqMin / safeDenom).toFixed(2));
+  const rawIf =
+    draft.sport === 'cycling'
+      ? Math.pow(weightedPower4Min / safeDenom, 0.25)
+      : Math.sqrt(weightedIfSqMin / safeDenom);
+  const estimatedIf = Number(rawIf.toFixed(2));
   const estimatedTss = Math.max(6, Math.round((safeDenom / 60) * estimatedIf * estimatedIf * 100));
 
   const lowPct = Math.round((lowMin / safeDenom) * 100);
@@ -605,7 +642,7 @@ export function plannedWorkoutToDraft(
     return {
       id: `step-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       name: st.name || `Block ${idx + 1}`,
-      phase: inferPhase(st.name, idx, arr.length),
+      phase: st.phase || inferPhase(st.name, idx, arr.length),
       durationMinutes: Math.max(0.25, Number(st.durationMinutes) || 5),
       reps: st.reps && st.reps > 1 ? st.reps : 1,
       restDurationMinutes: st.reps && st.reps > 1 ? Math.max(0.25, Number(st.restDurationMinutes) || 1) : 0,
@@ -696,31 +733,118 @@ function toIsoDay(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+function parseLocalActivityMs(rawDate: string): number {
+  const trimmed = String(rawDate || '').trim();
+  if (!trimmed) return NaN;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T12:00:00` : trimmed;
+  return new Date(iso).getTime();
+}
+
+function calendarDaysFromNow(dateStr: string, now: Date): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
+  if (!m) return Infinity;
+  const rowNoon = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+  const nowNoon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+  return Math.round((nowNoon.getTime() - rowNoon.getTime()) / 86400000);
+}
+
+/**
+ * Shared Banister exponential EWMA daily series calculator (42d CTL, 7d ATL)
+ * safe across DST transitions via local calendar day stepping.
+ */
+export function computeBanisterEwmaSeries(
+  dailyTssMap: Map<string, number>,
+  nowMs: number,
+  daysWindow: number = 90
+): LongitudinalDailyPoint[] {
+  const ref = new Date(nowMs);
+  const series: LongitudinalDailyPoint[] = [];
+  let ctl = 0;
+  let atl = 0;
+  const ctlAlpha = 1 - Math.exp(-1 / 42);
+  const atlAlpha = 1 - Math.exp(-1 / 7);
+
+  for (let i = daysWindow - 1; i >= 0; i--) {
+    const d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - i, 12, 0, 0);
+    const key = toIsoDay(d);
+    const tssDay = dailyTssMap.get(key) || 0;
+    ctl = ctl + (tssDay - ctl) * ctlAlpha;
+    atl = atl + (tssDay - atl) * atlAlpha;
+    const tsb = ctl - atl;
+    series.push({
+      date: key,
+      formattedDate: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
+      tss: Math.round(tssDay),
+      ctl: Number(ctl.toFixed(1)),
+      atl: Number(atl.toFixed(1)),
+      tsb: Number(tsb.toFixed(1)),
+    });
+  }
+  return series;
+}
+
 function estimateActivityTss(
   act: RawHealthMetricActivity,
   ftp: number,
   maxHr: number,
   rhr: number
 ): { tss: number; ifScore: number } {
-  if (Number(act.tss) > 0) {
-    const durHrs = Math.max(0.05, Number(act.duration || 0) / 3600);
-    const estIf = Math.sqrt(Math.max(0.1, Number(act.tss) / (durHrs * 100)));
-    return { tss: Math.round(Number(act.tss)), ifScore: Number(Math.min(1.3, estIf).toFixed(2)) };
-  }
+  const isRunOrWalk = isRunningType(act.type, act.name);
+  const isEbike = isEBikeType(act.type, act.name);
   const durSec = Math.max(60, Number(act.duration || 0));
   const durHrs = durSec / 3600;
 
-  if (Number(act.avg_power) > 40 && ftp > 60) {
-    const ifVal = Math.max(0.42, Math.min(1.25, Number(act.avg_power) / ftp));
+  if (Number(act.tss) > 0 && !isEbike) {
+    const estIf = Math.sqrt(Math.max(0.1, Number(act.tss) / Math.max(0.05, durHrs * 100)));
+    return { tss: Math.round(Number(act.tss)), ifScore: Number(Math.min(1.3, estIf).toFixed(2)) };
+  }
+
+  // Only divide cycling power by cycling FTP (prevents Garmin wrist running power exploding TSS)
+  const rawCyclingPower =
+    !isRunOrWalk && !isEbike
+      ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0)
+      : 0;
+  if (rawCyclingPower > 40 && ftp > 60) {
+    const ifVal = Math.max(0.42, Math.min(1.25, rawCyclingPower / ftp));
     return { tss: Math.max(5, Math.round(durHrs * ifVal * ifVal * 100)), ifScore: Number(ifVal.toFixed(2)) };
   }
+
   if (Number(act.avg_hr) > rhr + 10) {
-    const hrr = Math.max(0.35, Math.min(1.02, (Number(act.avg_hr) - rhr) / Math.max(30, maxHr - rhr)));
-    const ifVal = Math.max(0.48, Math.min(1.12, 0.42 + hrr * 0.65));
+    const hrr = Math.max(0.30, Math.min(1.05, (Number(act.avg_hr) - rhr) / Math.max(30, maxHr - rhr)));
+    const rawIf = hrr / 0.88;
+    const ebikeFactor = isEbike ? 0.85 : 1.0;
+    const ifVal = Math.max(0.45, Math.min(1.10, rawIf * ebikeFactor));
     return { tss: Math.max(5, Math.round(durHrs * ifVal * ifVal * 100)), ifScore: Number(ifVal.toFixed(2)) };
   }
-  const fallbackIf = 0.7;
+  const fallbackIf = isEbike ? 0.52 : 0.7;
   return { tss: Math.max(5, Math.round(durHrs * fallbackIf * fallbackIf * 100)), ifScore: fallbackIf };
+}
+
+function extractActivityTelemetrySamples(
+  act: RawHealthMetricActivity,
+  allowCyclingPower: boolean
+): { hrSamples: number[]; powerSamples: number[] } {
+  const hrSamples: number[] = [];
+  const powerSamples: number[] = [];
+  if (typeof act.points_json !== 'string' || !act.points_json.trim().startsWith('[')) {
+    return { hrSamples, powerSamples };
+  }
+  try {
+    const parsed = JSON.parse(act.points_json);
+    if (!Array.isArray(parsed)) return { hrSamples, powerSamples };
+    for (const pt of parsed) {
+      if (!pt || typeof pt !== 'object') continue;
+      const hr = Number(pt.hr ?? pt.heartRate ?? pt.heart_rate);
+      if (Number.isFinite(hr) && hr > 35 && hr < 245) hrSamples.push(hr);
+      if (allowCyclingPower) {
+        const pw = Number(pt.power ?? pt.watts);
+        if (Number.isFinite(pw) && pw >= 0 && pw <= 2500) powerSamples.push(pw);
+      }
+    }
+  } catch {
+    // ignore malformed points_json
+  }
+  return { hrSamples, powerSamples };
 }
 
 export function buildTrainingStudioContext(input: TrainingStudioContextInput): TrainingStudioContext {
@@ -731,18 +855,23 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
   const safeWeight = Math.max(35, Number(input.athlete.weightKg) || 75);
   const safeBikeWeight = Math.max(5, Number(input.athlete.bikeWeightKg) || 9);
 
-  // 1. Parse & sort RHR rows for SWC / Z-Score (Plews et al. 2013)
+  // 1. Parse & sort RHR rows for SWC / Z-Score (Plews et al. 2013) gated by freshness
   const cleanRhr = (input.rhrRows || [])
-    .map((r) => ({
-      date: String(r.date || '').slice(0, 10),
-      val: Number(r.rhr ?? r.resting_hr ?? r.value),
-    }))
-    .filter((r) => r.date && Number.isFinite(r.val) && r.val >= 30 && r.val <= 110)
+    .map((r) => {
+      const date = String(r.date || '').slice(0, 10);
+      return {
+        date,
+        daysOld: calendarDaysFromNow(date, now),
+        val: Number(r.rhr ?? r.resting_hr ?? r.value),
+      };
+    })
+    .filter((r) => r.date && r.daysOld >= -1 && Number.isFinite(r.val) && r.val >= 30 && r.val <= 110)
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const rhr30d = cleanRhr.slice(0, 30);
-  const rhr7d = cleanRhr.slice(0, 7);
-  const rhrLatest = cleanRhr.length > 0 ? cleanRhr[0].val : null;
+  const rhr30d = cleanRhr.filter((r) => r.daysOld <= 30);
+  const rhr7d = cleanRhr.filter((r) => r.daysOld <= 7);
+  const rhrLatestRow = cleanRhr.find((r) => r.daysOld <= 2) || null;
+  const rhrLatest = rhrLatestRow ? rhrLatestRow.val : null;
   const rhrBaseline30d =
     rhr30d.length >= 3
       ? Number((rhr30d.reduce((s, r) => s + r.val, 0) / rhr30d.length).toFixed(1))
@@ -769,7 +898,7 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
   const rhr7dDelta = rhr7dAvg !== null ? Number((rhr7dAvg - rhrBaseline30d).toFixed(1)) : null;
   const rhrTodayDelta = rhrLatest !== null ? Number((rhrLatest - rhrBaseline30d).toFixed(1)) : null;
 
-  // 2. Parse Sleep rows (Walsh IOC Consensus)
+  // 2. Parse Sleep rows (Walsh IOC Consensus) gated by freshness
   const cleanSleep = (input.sleepRows || [])
     .map((s) => {
       const sec = Number(s.duration_seconds ?? s.duration_sec ?? s.sleep_seconds ?? 0);
@@ -784,18 +913,20 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
               : rawDur / 60
             : null;
       const score = Number(s.sleep_score ?? s.sleepScore ?? s.score);
+      const date = String(s.date || '').slice(0, 10);
       return {
-        date: String(s.date || '').slice(0, 10),
+        date,
+        daysOld: calendarDaysFromNow(date, now),
         hours: hoursFromMinOrSec !== null ? Number(hoursFromMinOrSec.toFixed(2)) : null,
         score: Number.isFinite(score) && score > 0 ? Math.round(score) : null,
       };
     })
-    .filter((s) => s.date && (s.hours !== null || s.score !== null))
+    .filter((s) => s.date && s.daysOld >= -1 && (s.hours !== null || s.score !== null))
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const sleep7d = cleanSleep.slice(0, 7);
-  const sleepHoursLatest = cleanSleep.find((s) => s.hours !== null)?.hours ?? null;
-  const sleepScoreLatest = cleanSleep.find((s) => s.score !== null)?.score ?? null;
+  const sleep7d = cleanSleep.filter((s) => s.daysOld <= 7);
+  const sleepHoursLatest = cleanSleep.find((s) => s.daysOld <= 2 && s.hours !== null)?.hours ?? null;
+  const sleepScoreLatest = cleanSleep.find((s) => s.daysOld <= 2 && s.score !== null)?.score ?? null;
   const validSleepHours7d = sleep7d.filter((s) => s.hours !== null) as Array<{ hours: number }>;
   const validSleepScores7d = sleep7d.filter((s) => s.score !== null) as Array<{ score: number }>;
   const sleepHoursAvg7d =
@@ -807,38 +938,49 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       ? Math.round(validSleepScores7d.reduce((acc, s) => acc + s.score, 0) / validSleepScores7d.length)
       : null;
 
-  // 3. Parse Stress & Steps
+  // 3. Parse Stress & Steps gated by freshness
   const cleanStress = (input.stressRows || [])
-    .map((s) => ({
-      date: String(s.date || '').slice(0, 10),
-      val: Number(s.avg_stress ?? s.stress_level ?? s.value),
-    }))
-    .filter((s) => s.date && Number.isFinite(s.val) && s.val > 0 && s.val <= 100)
+    .map((s) => {
+      const date = String(s.date || '').slice(0, 10);
+      return {
+        date,
+        daysOld: calendarDaysFromNow(date, now),
+        val: Number(s.avg_stress ?? s.stress_level ?? s.value),
+      };
+    })
+    .filter((s) => s.date && s.daysOld >= -1 && Number.isFinite(s.val) && s.val > 0 && s.val <= 100)
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const stress7d = cleanStress.slice(0, 7);
-  const stressLatest = cleanStress.length > 0 ? Math.round(cleanStress[0].val) : null;
+  const stress7d = cleanStress.filter((s) => s.daysOld <= 7);
+  const stressLatestRow = cleanStress.find((s) => s.daysOld <= 2) || null;
+  const stressLatest = stressLatestRow ? Math.round(stressLatestRow.val) : null;
   const stressAvg7d =
     stress7d.length > 0 ? Math.round(stress7d.reduce((acc, s) => acc + s.val, 0) / stress7d.length) : null;
 
   const cleanSteps = (input.stepsRows || [])
-    .map((s) => ({
-      date: String(s.date || '').slice(0, 10),
-      val: Number(s.steps ?? s.total_steps),
-    }))
-    .filter((s) => s.date && Number.isFinite(s.val) && s.val >= 0)
+    .map((s) => {
+      const date = String(s.date || '').slice(0, 10);
+      return {
+        date,
+        daysOld: calendarDaysFromNow(date, now),
+        val: Number(s.steps ?? s.total_steps),
+      };
+    })
+    .filter((s) => s.date && s.daysOld >= -1 && Number.isFinite(s.val) && s.val >= 0)
     .sort((a, b) => b.date.localeCompare(a.date));
-  const steps7d = cleanSteps.slice(0, 7);
+  const steps7d = cleanSteps.filter((s) => s.daysOld <= 7);
   const stepsAvg7d =
     steps7d.length > 0 ? Math.round(steps7d.reduce((acc, s) => acc + s.val, 0) / steps7d.length) : null;
 
-  // 4. Filter valid activities & estimate FTP
+  // 4. Filter valid activities & estimate FTP (forwarding powerTelemetry peaks/hasPower)
   const validActs = (input.activities || []).filter((a) => a && a.date && !isStopWatchType(a.type));
 
   const ftpReport = estimateFtpFromActivities(
     validActs.map((a) => ({
       ...a,
       id: a.id !== undefined ? String(a.id) : undefined,
+      hasPower: a.powerTelemetry?.hasPower ?? undefined,
+      peaks: (a.powerTelemetry?.peaks as Record<number, number> | undefined) ?? undefined,
     })),
     {
       userWeightKg: safeWeight,
@@ -865,7 +1007,7 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
   let bikeMin72h = 0;
   let last48hTss = 0;
 
-  // 8-week history aggregates
+  // 8-week history aggregates (combined + strict per-sport slices)
   const cutoff56d = nowMs - 56 * 86400 * 1000;
   let count56d = 0;
   let dist56d = 0;
@@ -873,19 +1015,34 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
   let ascent56d = 0;
   let longestKm = 0;
   let longestMin = 0;
+
   let runSessions56d = 0;
+  let runDist56d = 0;
+  let runDurSec56d = 0;
+  let runAscent56d = 0;
+  let runLongestKm = 0;
+  let runLongestMin = 0;
+
   let bikeSessions56d = 0;
+  let bikeDist56d = 0;
+  let bikeDurSec56d = 0;
+  let bikeAscent56d = 0;
+  let bikeLongestKm = 0;
+  let bikeLongestMin = 0;
+
   const cyclingSpeeds: number[] = [];
   const runningPacesSecKm: number[] = [];
   let bestVdot: number | null = null;
 
   for (const act of validActs) {
-    const ts = new Date(act.date!).getTime();
+    const ts = parseLocalActivityMs(act.date!);
     if (!Number.isFinite(ts) || ts > nowMs + 12 * 3600 * 1000) continue;
 
-    const isRun = isRunningType(act.type, act.name);
-    const isBike = isCyclingType(act.type, act.name);
-    const sport: 'cycling' | 'running' = isRun && !isBike ? 'running' : 'cycling';
+    const isEbike = isEBikeType(act.type, act.name);
+    const isStrictRun = isStrictRunningType(act.type, act.name);
+    const isAnyRun = isRunningType(act.type, act.name);
+    const isBike = !isAnyRun && isCyclingType(act.type, act.name);
+    const sport: 'cycling' | 'running' = isAnyRun ? 'running' : 'cycling';
     const { tss, ifScore } = estimateActivityTss(act, effectiveFtp, safeMaxHr, effectiveRhr);
 
     const dayKey = toIsoDay(new Date(ts));
@@ -900,10 +1057,10 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       last48hTss += tss;
     }
     if (diffHours <= 72 && diffHours >= -6) {
-      if (isRun) {
+      if (isStrictRun) {
         runTss72h += tss;
         runMin72h += durSec / 60;
-      } else if (isBike) {
+      } else if (isBike && !isEbike) {
         bikeTss72h += tss;
         bikeMin72h += durSec / 60;
       }
@@ -923,31 +1080,51 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       });
     }
 
-    longitudinalActivities.push({
-      id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
-      name: String(act.name || (sport === 'running' ? 'Lauf' : 'Radfahrt')),
-      date: dayKey,
-      sport,
-      distanceKm: distKm,
-      durationSec: durSec,
-      ascentM: ascM,
-      tss,
-      avgHr: Number(act.avg_hr || 0) || null,
-      normalizedPower: Number(act.avg_power || 0) || null,
-    });
+    const cyclingAvgPower =
+      !isAnyRun && !isEbike
+        ? Number(act.powerTelemetry?.avgPower || act.avg_power || 0) || null
+        : null;
+    const cyclingNp =
+      !isAnyRun && !isEbike
+        ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0) || null
+        : null;
+    const cyclingPeaks =
+      !isAnyRun && !isEbike && act.powerTelemetry?.peaks
+        ? (act.powerTelemetry.peaks as Record<number, number>)
+        : null;
+    const samples = extractActivityTelemetrySamples(act, !isAnyRun && !isEbike);
 
-    seasonActivities.push({
-      id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
-      name: String(act.name || 'Aktivität'),
-      date: dayKey,
-      sport,
-      distanceKm: distKm,
-      durationSec: durSec,
-      ascentM: ascM,
-      tss,
-      avgHr: Number(act.avg_hr || 0) || null,
-      intensityFactor: ifScore,
-    });
+    if (!isEbike) {
+      longitudinalActivities.push({
+        id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
+        name: String(act.name || (sport === 'running' ? 'Lauf' : 'Radfahrt')),
+        date: dayKey,
+        sport,
+        distanceKm: distKm,
+        durationSec: durSec,
+        ascentM: ascM,
+        tss,
+        avgHr: Number(act.avg_hr || 0) || null,
+        avgPower: cyclingAvgPower,
+        normalizedPower: cyclingNp,
+        peaks: cyclingPeaks,
+      });
+
+      seasonActivities.push({
+        id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
+        name: String(act.name || 'Aktivität'),
+        date: dayKey,
+        sport,
+        distanceKm: distKm,
+        durationSec: durSec,
+        ascentM: ascM,
+        tss,
+        avgHr: Number(act.avg_hr || 0) || null,
+        intensityFactor: ifScore,
+        hrSamples: samples.hrSamples.length >= 10 ? samples.hrSamples : undefined,
+        powerSamples: samples.powerSamples.length >= 10 ? samples.powerSamples : undefined,
+      });
+    }
 
     if (ts >= cutoff56d) {
       count56d++;
@@ -956,16 +1133,27 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       ascent56d += ascM;
       if (distKm > longestKm) longestKm = distKm;
       if (durSec / 60 > longestMin) longestMin = Math.round(durSec / 60);
-      if (isRun) {
+
+      if (isStrictRun) {
         runSessions56d++;
+        runDist56d += distKm;
+        runDurSec56d += durSec;
+        runAscent56d += ascM;
+        if (distKm > runLongestKm) runLongestKm = distKm;
+        if (durSec / 60 > runLongestMin) runLongestMin = Math.round(durSec / 60);
         if (distKm >= 3 && durSec >= 600) {
           const paceSecKm = durSec / distKm;
           if (paceSecKm >= 170 && paceSecKm <= 600) runningPacesSecKm.push(paceSecKm);
           const vdot = calculateVdotFromEffort(distKm * 1000, durSec);
           if (vdot && (!bestVdot || vdot > bestVdot)) bestVdot = vdot;
         }
-      } else if (isBike) {
+      } else if (isBike && !isEbike) {
         bikeSessions56d++;
+        bikeDist56d += distKm;
+        bikeDurSec56d += durSec;
+        bikeAscent56d += ascM;
+        if (distKm > bikeLongestKm) bikeLongestKm = distKm;
+        if (durSec / 60 > bikeLongestMin) bikeLongestMin = Math.round(durSec / 60);
         if (distKm >= 10 && durSec >= 1200) {
           const kmh = distKm / (durSec / 3600);
           if (kmh >= 12 && kmh <= 48) cyclingSpeeds.push(kmh);
@@ -974,30 +1162,8 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
     }
   }
 
-  // Build 90-day continuous daily CTL/ATL/TSB series
-  const daysWindow = 90;
-  const dailySeries: LongitudinalDailyPoint[] = [];
-  let ctl = 0;
-  let atl = 0;
-  const ctlAlpha = 1 / 42;
-  const atlAlpha = 1 / 7;
-
-  for (let i = daysWindow - 1; i >= 0; i--) {
-    const d = new Date(nowMs - i * 86400 * 1000);
-    const key = toIsoDay(d);
-    const tssDay = dailyTssMap.get(key) || 0;
-    ctl = ctl + (tssDay - ctl) * ctlAlpha;
-    atl = atl + (tssDay - atl) * atlAlpha;
-    const tsb = ctl - atl;
-    dailySeries.push({
-      date: key,
-      formattedDate: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
-      tss: Math.round(tssDay),
-      ctl: Number(ctl.toFixed(1)),
-      atl: Number(atl.toFixed(1)),
-      tsb: Number(tsb.toFixed(1)),
-    });
-  }
+  // Build 90-day continuous daily CTL/ATL/TSB series using shared Banister EWMA
+  const dailySeries = computeBanisterEwmaSeries(dailyTssMap, nowMs, 90);
 
   const latestPoint = dailySeries[dailySeries.length - 1] || { ctl: 0, atl: 0, tsb: 0 };
   const longitudinal = computeLongitudinalFitnessMetrics(longitudinalActivities, dailySeries, {
@@ -1199,6 +1365,24 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       recentAvgCyclingSpeedKmh,
       recentAvgRunningPaceSecKm,
       estimatedVdot: bestVdot,
+      bySport: {
+        cycling: {
+          avgWeeklySessions: Number((bikeSessions56d / 8).toFixed(1)),
+          avgWeeklyDistanceKm: Number((bikeDist56d / 8).toFixed(1)),
+          avgWeeklyDurationHrs: Number((bikeDurSec56d / 3600 / 8).toFixed(1)),
+          avgWeeklyAscentM: Math.round(bikeAscent56d / 8),
+          longestSessionDistanceKm: Number(bikeLongestKm.toFixed(1)),
+          longestSessionDurationMin: bikeLongestMin,
+        },
+        running: {
+          avgWeeklySessions: Number((runSessions56d / 8).toFixed(1)),
+          avgWeeklyDistanceKm: Number((runDist56d / 8).toFixed(1)),
+          avgWeeklyDurationHrs: Number((runDurSec56d / 3600 / 8).toFixed(1)),
+          avgWeeklyAscentM: Math.round(runAscent56d / 8),
+          longestSessionDistanceKm: Number(runLongestKm.toFixed(1)),
+          longestSessionDurationMin: runLongestMin,
+        },
+      },
     },
     recentActivities: recentSorted,
     dominantSport,

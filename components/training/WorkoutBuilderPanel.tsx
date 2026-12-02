@@ -32,6 +32,7 @@ import {
   downloadWorkoutAsZwo,
 } from '../../utils/garminWorkoutExporter';
 import type { WorkoutCategory } from '../../utils/trainingPlanEngine';
+import { NumericProfileInput } from '../NumericProfileInput';
 
 export interface WorkoutBuilderPanelProps {
   draft: WorkoutBuilderDraft;
@@ -175,7 +176,13 @@ export const WorkoutBuilderPanel: React.FC<WorkoutBuilderPanelProps> = ({
   };
 
   const handleSaveTemplate = () => {
-    const updated = saveWorkoutTemplate(draft);
+    const targetDraft = draft.id.startsWith('custom-')
+      ? draft
+      : { ...draft, id: `custom-${Date.now()}` };
+    const updated = saveWorkoutTemplate(targetDraft);
+    if (targetDraft.id !== draft.id) {
+      onChangeDraft(targetDraft);
+    }
     setSavedTemplates(updated);
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 2200);
@@ -288,17 +295,14 @@ export const WorkoutBuilderPanel: React.FC<WorkoutBuilderPanelProps> = ({
             </span>
           </div>
           <div className="h-24 w-full flex items-end gap-px rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-2 overflow-hidden">
-            {compiled.visualSegments.map((seg, idx) => {
-              const widthPct = Math.max(0.8, (seg.minutes / totalVisualMinutes) * 100);
-              return (
-                <div
-                  key={`${seg.label}-${idx}`}
-                  title={`${seg.label} (${formatStepDurationLabel(seg.minutes)})`}
-                  style={{ width: `${widthPct}%`, height: `${seg.heightPct}%` }}
-                  className={`${seg.colorClass} rounded-t-xs transition-all duration-150 min-w-[2px]`}
-                />
-              );
-            })}
+            {compiled.visualSegments.map((seg, idx) => (
+              <div
+                key={`${seg.label}-${idx}`}
+                title={`${seg.label} (${formatStepDurationLabel(seg.minutes)})`}
+                style={{ flexGrow: Math.max(0.1, seg.minutes), flexBasis: 0, height: `${seg.heightPct}%` }}
+                className={`${seg.colorClass} rounded-t-xs transition-all duration-150`}
+              />
+            ))}
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             <span>Z1–Z2: {compiled.zone8020.lowPct}%</span>
@@ -583,18 +587,20 @@ export const WorkoutBuilderPanel: React.FC<WorkoutBuilderPanelProps> = ({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pl-7 text-xs">
                   <div className="flex items-center gap-1.5">
                     <span className="text-slate-500 dark:text-slate-400">Dauer</span>
-                    <input
-                      type="number"
+                    <NumericProfileInput
                       min={0.25}
                       max={240}
                       step={0.25}
+                      allowDecimal
+                      decimalPlaces={2}
                       value={step.durationMinutes}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         updateStep(step.id, {
-                          durationMinutes: Math.max(0.25, Number(e.target.value) || 0.25),
+                          durationMinutes: Math.max(0.25, val),
                         })
                       }
                       className="w-16 px-2 py-1 font-mono tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      ariaLabel="Block-Dauer in Minuten"
                     />
                     <span className="text-slate-400">Min</span>
                     <div className="hidden sm:flex items-center gap-1">
@@ -613,34 +619,36 @@ export const WorkoutBuilderPanel: React.FC<WorkoutBuilderPanelProps> = ({
 
                   <div className="flex items-center gap-1.5">
                     <span className="text-slate-500 dark:text-slate-400">Wdh.</span>
-                    <input
-                      type="number"
+                    <NumericProfileInput
                       min={1}
                       max={40}
                       step={1}
                       value={step.reps}
-                      onChange={(e) =>
-                        updateStep(step.id, { reps: Math.max(1, Math.round(Number(e.target.value) || 1)) })
+                      onChange={(val) =>
+                        updateStep(step.id, { reps: Math.max(1, Math.round(val)) })
                       }
                       className="w-14 px-2 py-1 font-mono tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      ariaLabel="Wiederholungen"
                     />
                   </div>
 
                   {step.reps > 1 && (
                     <div className="flex items-center gap-1.5">
                       <span className="text-slate-500 dark:text-slate-400">Pause</span>
-                      <input
-                        type="number"
+                      <NumericProfileInput
                         min={0.25}
                         max={30}
                         step={0.25}
+                        allowDecimal
+                        decimalPlaces={2}
                         value={step.restDurationMinutes}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateStep(step.id, {
-                            restDurationMinutes: Math.max(0.25, Number(e.target.value) || 0.25),
+                            restDurationMinutes: Math.max(0.25, val),
                           })
                         }
                         className="w-16 px-2 py-1 font-mono tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        ariaLabel="Pausen-Dauer in Minuten"
                       />
                       <span className="text-slate-400">Min</span>
                       <div className="hidden md:flex items-center gap-1">
@@ -677,18 +685,18 @@ export const WorkoutBuilderPanel: React.FC<WorkoutBuilderPanelProps> = ({
 
                   {draft.sport === 'cycling' && (
                     <div className="flex items-center gap-1">
-                      <input
-                        type="number"
+                      <NumericProfileInput
                         min={40}
                         max={160}
                         step={1}
                         value={step.customFtpPercent ?? zoneMeta.ftpPct}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateStep(step.id, {
-                            customFtpPercent: Math.max(40, Math.min(160, Number(e.target.value) || zoneMeta.ftpPct)),
+                            customFtpPercent: Math.max(40, Math.min(160, Math.round(val))),
                           })
                         }
                         className="w-14 px-1.5 py-1 font-mono tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        ariaLabel="Prozent der FTP"
                       />
                       <span className="text-slate-400">% FTP</span>
                     </div>

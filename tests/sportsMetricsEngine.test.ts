@@ -407,6 +407,48 @@ export function runSportsMetricsEngineTests(): boolean {
     'FitnessPerformanceAnalysis.tsx wires Load Safety & Profil tab'
   );
 
+  // 11. Pause-aware peak 5m power discontinuity + submaximal VDOT flag + ACWR ramp-in regression checks
+  const gapPowerPts: GPXPoint[] = [];
+  const baseT = Date.parse('2026-10-01T08:00:00Z');
+  for (let i = 0; i <= 150; i++) {
+    // 150s before a 120s pause, 150s after: must NOT bridge across pause to count a fake 5-min continuous effort
+    const tSec = i < 75 ? i * 2 : i * 2 + 120;
+    gapPowerPts.push({
+      lat: 47.5 + i * 0.00015,
+      lng: 11.2,
+      ele: 600 + i * 0.5,
+      time: new Date(baseT + tSec * 1000),
+      power: 330,
+      hr: 165
+    });
+  }
+  const gapMetrics = computeTrackSportsMetrics(
+    { id: 'gap-pwr', name: 'Pause Power', points: gapPowerPts, distance: 2.5, duration: 420, ascent: 75, descent: 0, maxSlope: 4, color: '#4f46e5', visible: true, activityType: 'cycling' },
+    { ftp: 260, weightKg: 72, maxHr: 185 }
+  );
+  assert(
+    gapMetrics.performance.cyclingBenchmarks.find((b) => b.durationSec === 300)?.watts === null,
+    'computeBestDurationPower does not bridge across >15s recording pause for 5m peak power'
+  );
+
+  const easyRunTrack = buildRunningTrack({
+    durationMin: 25,
+    speedMsFirstHalf: 2.9,
+    speedMsSecondHalf: 2.9,
+    hrFirstHalf: 132,
+    hrSecondHalf: 134
+  });
+  const easyMetrics = computeTrackSportsMetrics(easyRunTrack, {
+    ftp: 260,
+    weightKg: 72,
+    maxHr: 190,
+    activityTypeOverride: 'running'
+  });
+  assert(
+    easyMetrics.performance.vdotIsSubmaximal === true,
+    'Low-HR submaximal easy run flags vdotIsSubmaximal as true'
+  );
+
   console.log(`\n📊 Sports & Fitness Metrics Results: ${passed} passed, ${failed} failed\n`);
   return failed === 0;
 }

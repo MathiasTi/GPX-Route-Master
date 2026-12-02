@@ -74,6 +74,8 @@ import type {
   CatalogSource
 } from './ActivitiesManagerView';
 import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
+import { buildTrainingStudioContext } from '../utils/workoutBuilderEngine';
+import type { TrainingVitalsSnapshot } from '../utils/trainingPlanEngine';
 
 export type DashboardGranularity = 'week' | 'month' | 'year' | 'all';
 export type DashboardSportFilter = 'all' | 'cycling' | 'running' | 'hiking_other';
@@ -89,6 +91,8 @@ export interface ActivitiesDashboardViewProps {
   workspaceTracks: GPXTrack[];
   ftp: number;
   userWeight: number;
+  userAge?: number;
+  userMaxHr?: number;
   estimatedSpeed: number;
   onLoadTracksToMap: (
     tracks: GPXTrack[],
@@ -459,6 +463,8 @@ function computePeriodStats(items: CatalogActivityItem[], startYmd?: string, end
 export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = ({
   ftp,
   userWeight,
+  userAge = 35,
+  userMaxHr = 185,
   estimatedSpeed,
   onLoadTracksToMap,
   onOpenFitnessCoach
@@ -481,6 +487,7 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
   const [chartFilter, setChartFilter] = useState<DashboardChartFilter | null>(null);
   const [efficiencyScope, setEfficiencyScope] = useState<'period' | 'all'>('all');
   const [isCoachBannerExpanded, setIsCoachBannerExpanded] = useState<boolean>(true);
+  const [dashboardVitals, setDashboardVitals] = useState<TrainingVitalsSnapshot | null>(null);
 
   const fetchCatalog = useCallback(async () => {
     setIsLoading(true);
@@ -503,6 +510,40 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
     fetchCatalog();
   }, [fetchCatalog]);
 
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch(getApiUrl('/api/health-metrics'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        const payload = json?.data || json || {};
+        const rhrRows = Array.isArray(payload.rhr) ? payload.rhr : [];
+        const sleepRows = Array.isArray(payload.sleep) ? payload.sleep : [];
+        const stressRows = Array.isArray(payload.stress) ? payload.stress : [];
+        const stepsRows = Array.isArray(payload.steps) ? payload.steps : [];
+        if (rhrRows.length === 0 && sleepRows.length === 0 && stressRows.length === 0 && stepsRows.length === 0) return;
+        const ctx = buildTrainingStudioContext({
+          activities: [],
+          rhrRows,
+          sleepRows,
+          stressRows,
+          stepsRows,
+          athlete: {
+            ftp: ftp || 250,
+            weightKg: userWeight || 75,
+            age: userAge || 35,
+            maxHr: userMaxHr || 185,
+            rhrBaseline: appPrefs.rhrBaseline ?? 55,
+          },
+        });
+        setDashboardVitals(ctx.vitals);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ftp, userWeight, userAge, userMaxHr, appPrefs.rhrBaseline]);
+
   // Dashboard counts ONLY Garmin activities (GPX tracks belong strictly to Karte & Geplante Touren)
   const allActivities = useMemo(() => {
     return catalogItems.filter((item) => item.source === 'garmin' && !isStopWatchType(item.rawType));
@@ -524,12 +565,13 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
       athlete: {
         ftp: ftp || 250,
         weightKg: userWeight || 75,
-        age: 35,
-        maxHr: 185,
-        rhrBaseline: appPrefs.rhrBaseline ?? 55
-      }
+        age: userAge || 35,
+        maxHr: userMaxHr || 185,
+        rhrBaseline: dashboardVitals?.rhrBaseline ?? appPrefs.rhrBaseline ?? 55
+      },
+      vitals: dashboardVitals ?? undefined
     });
-  }, [allActivities, ftp, userWeight, appPrefs.rhrBaseline]);
+  }, [allActivities, ftp, userWeight, userAge, userMaxHr, appPrefs.rhrBaseline, dashboardVitals]);
 
   // Enrich each activity with parsed date keys (YMD, ISO week, month, year)
   const indexedActivities = useMemo(() => {

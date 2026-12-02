@@ -1,4 +1,4 @@
-import { isCyclingType, isRunningType, isStopWatchType } from './gpxUtils';
+import { isCyclingType, isEBikeType, isRunningType, isStopWatchType, isStrictRunningType } from './gpxUtils';
 import {
   suggestDailyWorkout,
   type DailyActivitySummary,
@@ -225,11 +225,11 @@ function estimateActivityIf(act: ActivityAdviceRecord, sport: 'running' | 'cycli
 
 function classifyActivitySport(act: ActivityAdviceRecord): 'running' | 'cycling' | null {
   const rawType = String(act.type || '').trim();
-  if (isStopWatchType(rawType)) return null;
-  if (isRunningType(rawType)) return 'running';
-  if (isCyclingType(rawType)) return 'cycling';
+  if (isStopWatchType(rawType) || isEBikeType(rawType, act.name)) return null;
+  if (isStrictRunningType(rawType, act.name)) return 'running';
+  if (isCyclingType(rawType, act.name)) return 'cycling';
   const nameLower = String(act.name || '').toLowerCase();
-  if (/(lauf|run|trail|jog|marathon|halbmarathon|5k|10k)/i.test(nameLower)) return 'running';
+  if (/(lauf|run|jog|marathon|halbmarathon|5k|10k)/i.test(nameLower)) return 'running';
   if (/(rad|bike|cycl|gravel|mtb|rennrad|ride|zwift|peloton|velo)/i.test(nameLower)) return 'cycling';
   return null;
 }
@@ -275,8 +275,11 @@ function deriveSyntheticLoadFromActivities(
   allNorm: NormalizedSportActivity[],
   nowMs: number
 ): { ctl: number; atl: number; tsb: number; acwr: number; z3GreyZonePct: number } {
-  let ctl = 20;
-  let atl = 20;
+  if (allNorm.length === 0) {
+    return { ctl: 0, atl: 0, tsb: 0, acwr: 1.0, z3GreyZonePct: 0 };
+  }
+  let ctl = 0;
+  let atl = 0;
   const dailyTss = new Map<number, number>();
   for (const a of allNorm) {
     const dayIdx = Math.floor((nowMs - a.timeMs) / 86400000);
@@ -505,7 +508,7 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
   const nowMs = now.getTime();
   const maxHr = clamp(Math.round(input.athlete.maxHr || 185), 130, 225);
   const rhrBaseline = clamp(Math.round(input.athlete.rhrBaseline || 55), 35, 95);
-  const ftp = clamp(Math.round(input.athlete.estimatedFtp || input.athlete.ftp || 220), 90, 550);
+  const ftp = clamp(Math.round(input.athlete.ftp || input.athlete.estimatedFtp || 220), 90, 550);
   const useVitals = input.useVitalsAdaptation !== false;
 
   // Normalize all valid running & cycling activities sorted newest-first
@@ -553,15 +556,15 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
   const runActs = normalized.filter((a) => a.sport === 'running');
   const bikeActs = normalized.filter((a) => a.sport === 'cycling');
 
-  const run7d = runActs.filter((a) => a.daysAgo <= 7);
-  const run72h = runActs.filter((a) => a.daysAgo <= 2);
-  const run14d = runActs.filter((a) => a.daysAgo <= 14);
-  const run28d = runActs.filter((a) => a.daysAgo <= 28);
+  const run7d = runActs.filter((a) => a.daysAgo < 7);
+  const run72h = runActs.filter((a) => a.daysAgo < 3);
+  const run14d = runActs.filter((a) => a.daysAgo < 14);
+  const run28d = runActs.filter((a) => a.daysAgo < 28);
 
-  const bike7d = bikeActs.filter((a) => a.daysAgo <= 7);
-  const bike72h = bikeActs.filter((a) => a.daysAgo <= 2);
-  const bike14d = bikeActs.filter((a) => a.daysAgo <= 14);
-  const bike28d = bikeActs.filter((a) => a.daysAgo <= 28);
+  const bike7d = bikeActs.filter((a) => a.daysAgo < 7);
+  const bike72h = bikeActs.filter((a) => a.daysAgo < 3);
+  const bike14d = bikeActs.filter((a) => a.daysAgo < 14);
+  const bike28d = bikeActs.filter((a) => a.daysAgo < 28);
 
   // Running Musculoskeletal Impact Score (0-100):
   // Heavy weighting on recent 72h distance, elevation/descent stress, and intensity
@@ -750,8 +753,8 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
     const maxHrs = Number(Math.max(minHrs + 0.8, baseHrsRef * volScale * 1.12).toFixed(1));
 
     // Exact physiological target summary
-    const z2Hr = computeKarvonenBpmRange(maxHr, rhrBaseline, 60, 72);
-    const z4Hr = computeKarvonenBpmRange(maxHr, rhrBaseline, 82, 90);
+    const z2Hr = computeKarvonenBpmRange(0.60, 0.72, maxHr, rhrBaseline);
+    const z4Hr = computeKarvonenBpmRange(0.82, 0.90, maxHr, rhrBaseline);
     const paceTargets = computeRunningPaceTargets(
       input.athlete.estimatedVdot,
       input.athlete.recentAvgRunningPaceSecKm
@@ -761,12 +764,12 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
       ? {
           easyTarget: `${formatPaceMinPerKm(paceTargets.easySecKm)} – ${formatPaceMinPerKm(paceTargets.easySecKm + 22)} /km`,
           thresholdTarget: `${formatPaceMinPerKm(paceTargets.thresholdSecKm)} /km`,
-          hrTarget: `Z2 ${z2Hr[0]}–${z2Hr[1]} · Z4 ${z4Hr[0]}–${z4Hr[1]} bpm`
+          hrTarget: `Z2 ${z2Hr.lowBpm}–${z2Hr.highBpm} · Z4 ${z4Hr.lowBpm}–${z4Hr.highBpm} bpm`
         }
       : {
           easyTarget: `${Math.round(ftp * 0.56)}–${Math.round(ftp * 0.74)} W (56–74% FTP)`,
           thresholdTarget: `${Math.round(ftp * 0.90)}–${Math.round(ftp * 1.02)} W (90–102% FTP)`,
-          hrTarget: `Z2 ${z2Hr[0]}–${z2Hr[1]} · Z4 ${z4Hr[0]}–${z4Hr[1]} bpm`
+          hrTarget: `Z2 ${z2Hr.lowBpm}–${z2Hr.highBpm} · Z4 ${z4Hr.lowBpm}–${z4Hr.highBpm} bpm`
         };
 
     // Named latest activity citation
@@ -893,10 +896,14 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
       : crossTitle;
 
   const topWarning = allWarnings[0] || null;
+  const pickSummaryTarget = (advice: typeof cycling) =>
+    advice.nextWorkout.category === 'intensity' || advice.nextWorkout.category === 'threshold' || advice.nextWorkout.category === 'climbing'
+      ? advice.primaryTargetsSummary.thresholdTarget
+      : advice.primaryTargetsSummary.easyTarget;
   const focusAction =
     crossRecommended === 'cycling'
-      ? `Nächster Reiz Rad: ${cycling.nextWorkout.title} (${cycling.nextWorkout.estimatedDurationMin} min · ${cycling.primaryTargetsSummary.easyTarget})`
-      : `Nächster Reiz Laufen: ${running.nextWorkout.title} (${running.nextWorkout.estimatedDurationMin} min · ${running.primaryTargetsSummary.easyTarget})`;
+      ? `Nächster Reiz Rad: ${cycling.nextWorkout.title} (${cycling.nextWorkout.estimatedDurationMin} min · ${pickSummaryTarget(cycling)})`
+      : `Nächster Reiz Laufen: ${running.nextWorkout.title} (${running.nextWorkout.estimatedDurationMin} min · ${pickSummaryTarget(running)})`;
 
   return {
     generatedAtIso: now.toISOString(),
@@ -959,9 +966,9 @@ export function buildPostActivityNextStepAdvice(params: {
   const isVeryHard = sessionLoad >= 130 || recoveryHours >= 36;
   const isModerateHard = sessionLoad >= 75 || recoveryHours >= 24;
 
-  const z1Hr = computeKarvonenBpmRange(maxHr, rhr, 50, 62);
-  const z2Hr = computeKarvonenBpmRange(maxHr, rhr, 62, 74);
-  const z4Hr = computeKarvonenBpmRange(maxHr, rhr, 82, 90);
+  const z1Hr = computeKarvonenBpmRange(0.50, 0.62, maxHr, rhr);
+  const z2Hr = computeKarvonenBpmRange(0.62, 0.74, maxHr, rhr);
+  const z4Hr = computeKarvonenBpmRange(0.82, 0.90, maxHr, rhr);
   const paceTargets = computeRunningPaceTargets(
     sportsMetrics.performance.vdot,
     isRun && distKm > 0.5 && analysis.estimatedMovingTimeSeconds > 60
@@ -997,8 +1004,8 @@ export function buildPostActivityNextStepAdvice(params: {
     tomorrowSessionTitle = 'Regeneratives Z1/Z2-Ausrollen auf dem Rad';
     tomorrowDurationMin = isVeryHard ? 45 : 60;
     tomorrowIntensityLabel = 'Kompensation / Locker Z1–Z2';
-    tomorrowTargets = `${Math.round(ftp * 0.52)}–${Math.round(ftp * 0.68)} W · ${z1Hr[0]}–${z2Hr[1]} bpm · >85 rpm`;
-    tomorrowDetail = `Dieser Lauf (${distKm} km, +${ascentM} Hm, ${sessionLoad} rTSS) erzeugt spürbare exzentrische Muskel- & Sehnenlast. Eine lockere Radeinheit fördert die Durchblutung ohne Aufprallstress.`;
+    tomorrowTargets = `${Math.round(ftp * 0.52)}–${Math.round(ftp * 0.68)} W · ${z1Hr.lowBpm}–${z2Hr.highBpm} bpm · >85 rpm`;
+    tomorrowDetail = `Dieser Lauf (${distKm.toFixed(1)} km, +${ascentM} Hm, ${sessionLoad} ${isRun && runningMetrics?.rTss !== null && runningMetrics?.rTss !== undefined ? 'rTSS' : 'TSS'}) erzeugt spürbare exzentrische Muskel- & Sehnenlast. Eine lockere Radeinheit fördert die Durchblutung ohne Aufprallstress.`;
   } else if (isVeryHard || isHighDrift || isFatiguedFinish) {
     recommendedTomorrowSport = activityType;
     headline = isHighDrift
@@ -1008,11 +1015,11 @@ export function buildPostActivityNextStepAdvice(params: {
     tomorrowDurationMin = isRun ? 35 : 50;
     tomorrowIntensityLabel = 'Regeneration (Z1)';
     tomorrowTargets = isRun
-      ? `${formatPaceMinPerKm(paceTargets.easySecKm + 20)} /km · ${z1Hr[0]}–${z1Hr[1]} bpm`
-      : `${Math.round(ftp * 0.5)}–${Math.round(ftp * 0.62)} W · ${z1Hr[0]}–${z1Hr[1]} bpm`;
+      ? `${formatPaceMinPerKm(paceTargets.easySecKm + 20)} /km · ${z1Hr.lowBpm}–${z1Hr.highBpm} bpm`
+      : `${Math.round(ftp * 0.5)}–${Math.round(ftp * 0.62)} W · ${z1Hr.lowBpm}–${z1Hr.highBpm} bpm`;
     tomorrowDetail = isHighDrift
       ? 'Der kardiale Drift deutet auf Ermüdung oder Flüssigkeits-/Carb-Defizit hin. Morgen strikt unterhalb der aeroben Schwelle bleiben.'
-      : `Nach ${sessionLoad} TSS und ~${recoveryHours} h Erholungszeit bringt lockere Bewegung mehr Anpassung als der nächste intensive Reiz.`;
+      : `Nach ${sessionLoad} ${isRun && runningMetrics?.rTss !== null && runningMetrics?.rTss !== undefined ? 'rTSS' : 'TSS'} und ~${recoveryHours} h Erholungszeit bringt lockere Bewegung mehr Anpassung als der nächste intensive Reiz.`;
   } else if (isModerateHard) {
     recommendedTomorrowSport = activityType;
     headline = 'Solider Reiz – morgen lockere aerobe Grundlage anschließen';
@@ -1020,8 +1027,8 @@ export function buildPostActivityNextStepAdvice(params: {
     tomorrowDurationMin = isRun ? 45 : 75;
     tomorrowIntensityLabel = 'Grundlage (Z2)';
     tomorrowTargets = isRun
-      ? `${formatPaceMinPerKm(paceTargets.easySecKm)} /km · ${z2Hr[0]}–${z2Hr[1]} bpm`
-      : `${Math.round(ftp * 0.6)}–${Math.round(ftp * 0.74)} W · ${z2Hr[0]}–${z2Hr[1]} bpm`;
+      ? `${formatPaceMinPerKm(paceTargets.easySecKm)} /km · ${z2Hr.lowBpm}–${z2Hr.highBpm} bpm`
+      : `${Math.round(ftp * 0.6)}–${Math.round(ftp * 0.74)} W · ${z2Hr.lowBpm}–${z2Hr.highBpm} bpm`;
     tomorrowDetail = 'Baut aerobe Effizienz aus und konsolidiert den heutigen Trainingsreiz ohne zusätzliche Schwellenermüdung.';
   } else {
     recommendedTomorrowSport = activityType;
@@ -1030,8 +1037,8 @@ export function buildPostActivityNextStepAdvice(params: {
     tomorrowDurationMin = isRun ? 50 : 70;
     tomorrowIntensityLabel = 'Schwelle / Tempo (Z3–Z4)';
     tomorrowTargets = isRun
-      ? `${formatPaceMinPerKm(paceTargets.thresholdSecKm)} /km · ${z4Hr[0]}–${z4Hr[1]} bpm`
-      : `${Math.round(ftp * 0.88)}–${Math.round(ftp * 0.98)} W · ${z4Hr[0]}–${z4Hr[1]} bpm`;
+      ? `${formatPaceMinPerKm(paceTargets.thresholdSecKm)} /km · ${z4Hr.lowBpm}–${z4Hr.highBpm} bpm`
+      : `${Math.round(ftp * 0.88)}–${Math.round(ftp * 0.98)} W · ${z4Hr.lowBpm}–${z4Hr.highBpm} bpm`;
     tomorrowDetail = 'Die geringe Ermüdung dieser Einheit lässt Spielraum für einen gezielten Leistungs- oder Kletterreiz am Folgetag.';
   }
 

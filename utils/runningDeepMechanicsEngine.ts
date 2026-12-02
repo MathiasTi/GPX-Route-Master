@@ -170,6 +170,17 @@ export function computeRunningDeepMechanics(track: GPXTrack): RunningDeepMechani
       ? (track.distance * 1000) / track.duration
       : 3.1;
 
+  const pointCumDistsM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const pA = points[i - 1];
+    const pB = points[i];
+    const d =
+      Number.isFinite(pA.lat) && Number.isFinite(pA.lng) && Number.isFinite(pB.lat) && Number.isFinite(pB.lng)
+        ? calculateDistance(pA, pB) * 1000
+        : 0;
+    pointCumDistsM[i] = pointCumDistsM[i - 1] + (Number.isFinite(d) && d >= 0 ? d : 0);
+  }
+
   for (let i = 1; i < points.length; i++) {
     const prev = points[i - 1];
     const curr = points[i];
@@ -182,7 +193,7 @@ export function computeRunningDeepMechanics(track: GPXTrack): RunningDeepMechani
       continue;
     }
 
-    const stepDistM = calculateDistance(prev, curr) * 1000;
+    const stepDistM = pointCumDistsM[i] - pointCumDistsM[i - 1];
     let dtSec = 0;
     if (hasTimestamps && times[i] !== null && times[i - 1] !== null) {
       dtSec = Math.max(0, (times[i]! - times[i - 1]!) / 1000);
@@ -193,20 +204,32 @@ export function computeRunningDeepMechanics(track: GPXTrack): RunningDeepMechani
       dtSec = stepDistM > 0 && spMs > 0.5 ? stepDistM / spMs : medianDt;
     }
 
-    if (dtSec <= 0 || stepDistM > 250 && dtSec < 3) continue;
+    if (dtSec <= 0 || (stepDistM < 0.25 && dtSec > 1) || (stepDistM > 250 && dtSec < 3)) continue;
 
     cumDistM += stepDistM;
+    const rawStepSpeedMs = stepDistM / dtSec;
+    const haversineSpeedMs = Math.max(0.5, Math.min(8.0, rawStepSpeedMs));
     const speedMs = Math.max(
       0.5,
       Math.min(
         8.0,
-        resolvedSpeedsKmh[i] ? resolvedSpeedsKmh[i]! / 3.6 : stepDistM / dtSec
+        resolvedSpeedsKmh[i] ? resolvedSpeedsKmh[i]! / 3.6 : rawStepSpeedMs
       )
     );
     const eleDiff = caps.hasRealElevation ? eles[i] - eles[i - 1] : 0;
-    const gradeDecimal = caps.hasRealElevation && stepDistM >= 2 ? eleDiff / Math.max(stepDistM, 5) : 0;
+    let gradeDecimal = 0;
+    if (caps.hasRealElevation && stepDistM >= 1.5) {
+      let lo = i - 1;
+      let hi = i;
+      while (lo > 0 && pointCumDistsM[hi] - pointCumDistsM[lo] < 15) lo--;
+      while (hi < points.length - 1 && pointCumDistsM[hi] - pointCumDistsM[lo] < 15) hi++;
+      const spanM = pointCumDistsM[hi] - pointCumDistsM[lo];
+      if (spanM >= 8) {
+        gradeDecimal = Math.max(-0.35, Math.min(0.35, (eles[hi] - eles[lo]) / spanM));
+      }
+    }
     const gradePct = Math.max(-30, Math.min(30, gradeDecimal * 100));
-    const gapSpeedMs = Math.min(8.5, speedMs * minettiGapFactor(gradeDecimal));
+    const gapSpeedMs = Math.min(8.5, haversineSpeedMs * (caps.hasRealElevation ? minettiGapFactor(gradeDecimal) : 1.0));
 
     const hrRaw = Number(curr.hr);
     const hr = Number.isFinite(hrRaw) && hrRaw >= 45 && hrRaw <= 230 ? hrRaw : null;

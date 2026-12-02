@@ -13,6 +13,7 @@ import {
   type TrainingPlanInput,
   type TrainingVitalsSnapshot,
 } from '../utils/trainingPlanEngine';
+import { detectActivityType, isEBikeType } from '../utils/gpxUtils';
 
 function buildPowerTrackPoints(startIso: string, durationSec: number, stepSec: number, watts: number, stepLatDeg = 0.0005): FtpActivityPoint[] {
   const startMs = new Date(startIso).getTime();
@@ -522,6 +523,76 @@ export function runTrainingPlanAndFtpTests(): boolean {
             assert.ok(step.targetHrBpmRange[0] <= step.targetHrBpmRange[1]);
           }
         }
+      }
+    }
+  });
+
+  check('E-Bike exclusion, German cycling detection (Hausrunde/Chrono/Radmarathon), and no back-to-back hard days', () => {
+    assert.equal(isEBikeType('ebike_ride', 'Feierabendtour'), true);
+    assert.equal(isEBikeType('cycling', 'Pedelec E-Bike Runde'), true);
+    assert.equal(isEBikeType('road_biking', 'Radmarathon Tirol'), false);
+
+    assert.equal(detectActivityType([], 'Radmarathon Engadin', 'radmarathon.gpx'), 'cycling');
+    assert.equal(detectActivityType([], 'Mittags-Chrono', 'chrono.gpx'), 'cycling');
+
+    const nowIso = new Date().toISOString();
+    const ftpReport = estimateFtpFromActivities(
+      [
+        {
+          id: 'ebike-1',
+          date: nowIso,
+          type: 'e_bike_mountain',
+          name: 'E-MTB Uphill',
+          distance: 40,
+          duration: 3600,
+          points: buildPowerTrackPoints(nowIso, 1800, 10, 420),
+        },
+        {
+          id: 'bike-hausrunde-run-guard',
+          date: nowIso,
+          type: 'running',
+          name: 'Hausrunde Lauf',
+          distance: 10,
+          duration: 3600,
+          points: buildPowerTrackPoints(nowIso, 1800, 10, 410),
+        },
+        {
+          id: 'bike-hausrunde',
+          date: nowIso,
+          type: 'cycling',
+          name: 'Hausrunde Abend',
+          distance: 32,
+          duration: 3600,
+          points: buildPowerTrackPoints(nowIso, 1800, 10, 260),
+        },
+      ],
+      { userWeightKg: 74 }
+    );
+    assert.ok(ftpReport.recommendedFtp && ftpReport.recommendedFtp < 300, 'E-Bike watts must not inflate cycling FTP estimate');
+
+    const polarPlan = generateAdaptiveTrainingPlan(
+      makePlanInput({
+        goal: { type: 'granfondo', sport: 'cycling', distanceKm: 130, elevationM: 600, planWeeks: 4, sessionsPerWeek: 4, tidPreference: 'polarized' },
+      })
+    );
+    const pyrPlan = generateAdaptiveTrainingPlan(
+      makePlanInput({
+        goal: { type: 'granfondo', sport: 'cycling', distanceKm: 130, elevationM: 600, planWeeks: 4, sessionsPerWeek: 4, tidPreference: 'pyramidal' },
+      })
+    );
+    assert.notDeepEqual(
+      polarPlan.weeks[0].workouts.map((w) => w.title),
+      pyrPlan.weeks[0].workouts.map((w) => w.title),
+      'Polarized and pyramidal TID preferences should yield distinct session mixes'
+    );
+
+    const dayOrder: Record<string, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
+    for (const week of polarPlan.weeks) {
+      const hardDays = week.workouts
+        .filter((w) => w.category === 'intensity' || w.category === 'threshold')
+        .map((w) => dayOrder[w.dayLabel] ?? 0);
+      for (let i = 1; i < hardDays.length; i++) {
+        assert.ok(hardDays[i] - hardDays[i - 1] > 1, 'Hard threshold/VO2max sessions must not be scheduled on consecutive days');
       }
     }
   });

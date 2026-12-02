@@ -448,6 +448,14 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
                   : '–'}
               </div>
               <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">ml/kg/min</div>
+              {metrics.performance.vdotIsSubmaximal && (
+                <span
+                  className="inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                  title="Lauf unterhalb Maximalbelastung — VDOT-Wert ist als konservativer Mindestwert zu verstehen"
+                >
+                  Submaximal
+                </span>
+              )}
             </div>
           </div>
 

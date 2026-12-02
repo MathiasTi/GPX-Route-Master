@@ -1,10 +1,11 @@
 import { GPXPoint, GPXTrack } from '../types';
-import { computeActiveTrackStats } from './gpxUtils';
+import { computeActiveTrackStats, detectActivityType, isEBikeType } from './gpxUtils';
 
 export interface TrackTelemetryCapabilities {
   activityType: 'cycling' | 'running';
   isRunning: boolean;
   isCycling: boolean;
+  isEbike: boolean;
   hasPoints: boolean;
   hasRealElevation: boolean;
   hasTimestamps: boolean;
@@ -97,9 +98,19 @@ export function resolveTrackCapabilities(
   track: GPXTrack | null | undefined
 ): TrackTelemetryCapabilities {
   const activityType: 'cycling' | 'running' =
-    track?.activityType === 'running' ? 'running' : 'cycling';
+    track?.activityType === 'running' || track?.activityType === 'cycling'
+      ? track.activityType
+      : track
+      ? detectActivityType(
+          track.points || [],
+          track.name || '',
+          track.originalFilename || '',
+          track.rawFileDetails?.metadata?.sportName
+        )
+      : 'cycling';
   const isRunning = activityType === 'running';
   const isCycling = !isRunning;
+  const isEbike = isEBikeType(track?.rawFileDetails?.metadata?.sportName || track?.activityType, track?.name);
   const points = track?.points || [];
   const hasPoints = points.length >= 2;
 
@@ -156,6 +167,7 @@ export function resolveTrackCapabilities(
     activityType,
     isRunning,
     isCycling,
+    isEbike,
     hasPoints,
     hasRealElevation,
     hasTimestamps,

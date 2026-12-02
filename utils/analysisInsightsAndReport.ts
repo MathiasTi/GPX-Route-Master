@@ -92,6 +92,7 @@ export interface ReportExportPayload {
   splits: RealTrackSplit[];
   splitIntervalKm: number;
   climbHistoryByIndex?: Record<number, RankedClimbAttempt[]>;
+  climbRealTelemetry?: Record<number, { actualVam?: number | null }>;
   sections: ReportSectionToggles;
   customTitle: string;
   sessionConditions: string;
@@ -119,6 +120,9 @@ export function escapeHtml(raw: string | number | null | undefined): string {
 
 export function sanitizeCsvCell(raw: string | number | null | undefined): string {
   const s = raw === null || raw === undefined ? '' : String(raw);
+  if (/^-?\d+(\.\d+)?$/.test(s.trim())) {
+    return s.trim();
+  }
   // Neutralize Excel/Sheets formula injection prefixes
   const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
   if (/[",\n\r;]/.test(neutralized)) {
@@ -367,7 +371,7 @@ export function computeReportZoneSummary(
         const t0 = pts[i - 1].time instanceof Date ? pts[i - 1].time.getTime() : new Date(pts[i - 1].time as any).getTime();
         const rawDt = (t1 - t0) / 1000;
         const dKm = calculateDistance(pts[i - 1], pts[i]);
-        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm * 1000, medianSampleSec)) continue;
+        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm, medianSampleSec)) continue;
         dt = rawDt;
       }
       const pct = hr / safeMaxHr;
@@ -396,16 +400,17 @@ export function computeReportZoneSummary(
     };
   });
 
-  // --- Power Zones (Coggan 6-zone, native power only for clean factual reporting) ---
+  // --- Power Zones (Coggan 7-zone, matching ZonesTab.tsx) ---
   const pwrDefs = [
     { id: 'pz1', shortLabel: 'Z1', name: 'Z1 · Aktiv Erholung', minPct: 0, maxPct: 0.55, color: '#94a3b8' },
     { id: 'pz2', shortLabel: 'Z2', name: 'Z2 · Ausdauer', minPct: 0.55, maxPct: 0.75, color: '#3b82f6' },
     { id: 'pz3', shortLabel: 'Z3', name: 'Z3 · Tempo', minPct: 0.75, maxPct: 0.9, color: '#10b981' },
     { id: 'pz4', shortLabel: 'Z4', name: 'Z4 · Schwelle (FTP)', minPct: 0.9, maxPct: 1.05, color: '#f59e0b' },
     { id: 'pz5', shortLabel: 'Z5', name: 'Z5 · VO2max', minPct: 1.05, maxPct: 1.2, color: '#f97316' },
-    { id: 'pz6', shortLabel: 'Z6', name: 'Z6 · Anaerob / Sprint', minPct: 1.2, maxPct: 10, color: '#ef4444' }
+    { id: 'pz6', shortLabel: 'Z6', name: 'Z6 · Anaerob', minPct: 1.2, maxPct: 1.5, color: '#ef4444' },
+    { id: 'pz7', shortLabel: 'Z7', name: 'Z7 · Neuromuskulär', minPct: 1.5, maxPct: 10, color: '#a855f7' }
   ];
-  const pwrSecs = [0, 0, 0, 0, 0, 0];
+  const pwrSecs = [0, 0, 0, 0, 0, 0, 0];
   let pwrWeightedSum = 0;
   let pwrTotalTime = 0;
 
@@ -419,11 +424,11 @@ export function computeReportZoneSummary(
         const t0 = pts[i - 1].time instanceof Date ? pts[i - 1].time.getTime() : new Date(pts[i - 1].time as any).getTime();
         const rawDt = (t1 - t0) / 1000;
         const dKm = calculateDistance(pts[i - 1], pts[i]);
-        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm * 1000, medianSampleSec)) continue;
+        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm, medianSampleSec)) continue;
         dt = rawDt;
       }
       const pct = pwr / safeFtp;
-      const idx = pct < 0.55 ? 0 : pct < 0.75 ? 1 : pct < 0.9 ? 2 : pct < 1.05 ? 3 : pct < 1.2 ? 4 : 5;
+      const idx = pct < 0.55 ? 0 : pct < 0.75 ? 1 : pct < 0.9 ? 2 : pct < 1.05 ? 3 : pct < 1.2 ? 4 : pct < 1.5 ? 5 : 6;
       pwrSecs[idx] += dt;
       pwrWeightedSum += pwr * dt;
       pwrTotalTime += dt;
@@ -433,7 +438,7 @@ export function computeReportZoneSummary(
   const powerZones: ReportZoneItem[] = pwrDefs.map((d, idx) => {
     const lowW = Math.round(safeFtp * d.minPct);
     const highW = Math.round(safeFtp * d.maxPct);
-    const rangeLabel = idx === 0 ? `< ${highW} W` : idx === 5 ? `> ${lowW} W` : `${lowW}–${highW} W`;
+    const rangeLabel = idx === 0 ? `< ${highW} W` : idx === 6 ? `> ${lowW} W` : `${lowW}–${highW} W`;
     const percent = pwrTotalTime > 0 ? Math.round((pwrSecs[idx] / pwrTotalTime) * 100) : 0;
     return {
       id: d.id,
@@ -477,7 +482,7 @@ export function computeReportZoneSummary(
         const t0 = pts[i - 1].time instanceof Date ? pts[i - 1].time.getTime() : new Date(pts[i - 1].time as any).getTime();
         const rawDt = (t1 - t0) / 1000;
         const dKm = calculateDistance(pts[i - 1], pts[i]);
-        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm * 1000, medianSampleSec)) continue;
+        if (rawDt <= 0 || isRecordingPauseGap(rawDt, dKm, medianSampleSec)) continue;
         dt = rawDt;
       }
       const paceSec = 3600 / spd;
@@ -497,8 +502,9 @@ export function computeReportZoneSummary(
   }
 
   const fmtPace = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = Math.round(sec % 60);
+    const total = Math.max(0, Math.round(sec));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
@@ -578,6 +584,10 @@ export function buildRouteMapSvgMarkup(
     if (p.lng > maxLng) maxLng = p.lng;
   }
 
+  if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) || !Number.isFinite(minLng) || !Number.isFinite(maxLng)) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%" role="img" aria-label="Streckenkarte"><rect width="${width}" height="${height}" rx="10" fill="${bg}"/><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="${textColor}" font-family="sans-serif" font-size="12">Keine gültigen GPS-Koordinaten</text></svg>`;
+  }
+
   const midLatRad = (((minLat + maxLat) * 0.5) * Math.PI) / 180;
   const cosLat = Math.max(0.2, Math.cos(midLatRad));
   const spanLng = Math.max(0.0005, (maxLng - minLng) * cosLat);
@@ -597,17 +607,18 @@ export function buildRouteMapSvgMarkup(
   };
 
   // Downsample polyline for crisp lightweight SVG
-  const step = Math.max(1, Math.floor(pts.length / 320));
+  const finitePts = pts.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+  const step = Math.max(1, Math.floor(finitePts.length / 320));
   const routeCoords: string[] = [];
-  for (let i = 0; i < pts.length; i += step) {
-    const [x, y] = project(pts[i].lat, pts[i].lng);
+  for (let i = 0; i < finitePts.length; i += step) {
+    const [x, y] = project(finitePts[i].lat, finitePts[i].lng);
     routeCoords.push(`${x},${y}`);
   }
-  const lastPt = pts[pts.length - 1];
+  const lastPt = finitePts[finitePts.length - 1];
   const [endX, endY] = project(lastPt.lat, lastPt.lng);
   routeCoords.push(`${endX},${endY}`);
 
-  const [startX, startY] = project(pts[0].lat, pts[0].lng);
+  const [startX, startY] = project(finitePts[0].lat, finitePts[0].lng);
 
   // Climb overlays
   const climbPaths = climbs
@@ -912,7 +923,7 @@ export function buildStandaloneHtmlReport(payload: ReportExportPayload): string 
         <td class="num">+${Math.round(c.ascentMeters)} m</td>
         <td class="num">${c.avgGradePercent}%</td>
         <td class="num">${c.maxGradePercent}%</td>
-        <td class="num">${c.vam} m/h</td>
+        <td class="num">${payload.climbRealTelemetry?.[c.index]?.actualVam ?? c.vam} m/h</td>
       </tr>`
         )
         .join('')}
@@ -1192,7 +1203,8 @@ export function buildMarkdownReport(payload: ReportExportPayload): string {
     lines.push('| # | Kategorie | Abschnitt | Länge | Höhenmeter | Ø % | Max % | VAM |');
     lines.push('| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |');
     for (const c of analysis.climbs) {
-      lines.push(`| #${c.index + 1} | ${c.categoryLabel} | km ${c.startKm}–${c.endKm} | ${c.distanceKm} km | +${Math.round(c.ascentMeters)} m | ${c.avgGradePercent}% | ${c.maxGradePercent}% | ${c.vam} m/h |`);
+      const displayVam = payload.climbRealTelemetry?.[c.index]?.actualVam ?? c.vam;
+      lines.push(`| #${c.index + 1} | ${c.categoryLabel} | km ${c.startKm}–${c.endKm} | ${c.distanceKm} km | +${Math.round(c.ascentMeters)} m | ${c.avgGradePercent}% | ${c.maxGradePercent}% | ${displayVam} m/h |`);
     }
     lines.push('');
   }
@@ -1260,7 +1272,7 @@ export function buildCsvReport(payload: ReportExportPayload): string {
     ['Summary', 'Distance', String(analysis.totalDistanceKm), 'km'],
     ['Summary', 'Ascent', String(Math.round(analysis.totalAscentMeters)), 'm'],
     ['Summary', 'Descent', String(Math.round(analysis.totalDescentMeters)), 'm'],
-    ['Summary', 'MovingTime', formatSecondsToTime(analysis.estimatedMovingTimeSeconds), 'hh:mm:ss'],
+    ['Summary', 'MovingTime', formatSecondsToDigital(analysis.estimatedMovingTimeSeconds), 'hh:mm:ss'],
     ['Summary', 'AvgSpeed', String(analysis.estimatedAverageSpeedKmh), 'km/h'],
     ['Summary', 'SessionTSS', String(sportsMetrics.recovery.sessionTss), 'TSS'],
     ['Summary', 'EfficiencyFactor', sportsMetrics.efficiency.ef !== null ? sportsMetrics.efficiency.ef.toFixed(2) : '', sportsMetrics.efficiency.unit],
@@ -1381,7 +1393,7 @@ export function renderShareCardToCanvas(
 
   // --- Draw Route Map Box ---
   drawRoundedRect(mapBox.x, mapBox.y, mapBox.w, mapBox.h, 16);
-  const pts = track.points || [];
+  const pts = (track.points || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
   if (pts.length >= 2) {
     let minLat = Infinity;
     let maxLat = -Infinity;
@@ -1393,6 +1405,7 @@ export function renderShareCardToCanvas(
       if (pts[i].lng < minLng) minLng = pts[i].lng;
       if (pts[i].lng > maxLng) maxLng = pts[i].lng;
     }
+    if (Number.isFinite(minLat) && Number.isFinite(maxLat) && Number.isFinite(minLng) && Number.isFinite(maxLng)) {
     const cosLat = Math.max(0.2, Math.cos((((minLat + maxLat) * 0.5) * Math.PI) / 180));
     const spanLng = Math.max(0.0005, (maxLng - minLng) * cosLat);
     const spanLat = Math.max(0.0005, maxLat - minLat);
@@ -1455,6 +1468,7 @@ export function renderShareCardToCanvas(
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2.5;
     ctx.stroke();
+    }
   }
 
   // --- Draw Elevation Sparkline Box ---

@@ -69,10 +69,12 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   const [compareIdA, setCompareIdA] = useState<string>('');
   const [compareIdB, setCompareIdB] = useState<string>('');
-  const [compareChartMode, setCompareChartMode] = useState<'timeDelta' | 'speed' | 'hrPower'>('timeDelta');
+  const [compareChartMode, setCompareChartMode] = useState<'timeDelta' | 'speed' | 'hrPower' | 'power'>('timeDelta');
   const [fetchedPointsById, setFetchedPointsById] = useState<Record<string, any[]>>({});
   const [loadingPointsIds, setLoadingPointsIds] = useState<Record<string, boolean>>({});
   const comparisonSectionRef = useRef<HTMLDivElement | null>(null);
+  const fetchedPointsRef = useRef<Record<string, any[]>>({});
+  const inFlightPointsRef = useRef<Set<string>>(new Set());
 
   // Merge inline points with lazily-fetched track points
   const enrichedActivities = useMemo(() => {
@@ -169,18 +171,18 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
       (a): a is PrAndHausrundenActivity =>
         Boolean(a) &&
         (!Array.isArray(a.points) || a.points.length < 6) &&
-        !fetchedPointsById[a.id] &&
-        !loadingPointsIds[a.id]
+        !fetchedPointsRef.current[a.id] &&
+        !inFlightPointsRef.current.has(a.id)
     );
     if (targets.length === 0) return;
 
-    let cancelled = false;
     for (const target of targets) {
+      inFlightPointsRef.current.add(target.id);
       setLoadingPointsIds((prev) => ({ ...prev, [target.id]: true }));
       apiFetch(getApiUrl(`/api/activity-track-full?id=${encodeURIComponent(target.id)}`))
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (cancelled || !data) return;
+          if (!data) return;
           let pts: any[] = [];
           if (Array.isArray(data.points)) pts = data.points;
           else if (typeof data.points_json === 'string') {
@@ -190,26 +192,27 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
             } catch {}
           }
           if (pts.length >= 6) {
+            fetchedPointsRef.current[target.id] = pts;
             setFetchedPointsById((prev) => ({ ...prev, [target.id]: pts }));
           }
         })
         .catch(() => {})
         .finally(() => {
-          if (!cancelled) {
-            setLoadingPointsIds((prev) => ({ ...prev, [target.id]: false }));
-          }
+          inFlightPointsRef.current.delete(target.id);
+          setLoadingPointsIds((prev) => ({ ...prev, [target.id]: false }));
         });
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [actA, actB, fetchedPointsById, loadingPointsIds]);
+  }, [actA, actB]);
 
   const comparison = useMemo(() => {
     if (!actA || !actB || actA.id === actB.id) return null;
     return compareTwoActivities(actA, actB);
   }, [actA, actB]);
+
+  const hasComparisonPower = useMemo(() => {
+    if (!comparison?.series) return false;
+    return comparison.series.some((pt) => (pt.powerA !== null && pt.powerA > 0) || (pt.powerB !== null && pt.powerB > 0));
+  }, [comparison]);
 
   const isLoadingComparePoints = Boolean(
     (actA && loadingPointsIds[actA.id]) || (actB && loadingPointsIds[actB.id])
@@ -925,8 +928,9 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
                           [
                             { id: 'timeDelta', label: 'Zeit-Delta (s)' },
                             { id: 'speed', label: 'Tempo (km/h)' },
-                            { id: 'hrPower', label: 'Herzfrequenz' }
-                          ] as const
+                            { id: 'hrPower', label: 'Herzfrequenz' },
+                            ...(hasComparisonPower ? [{ id: 'power' as const, label: 'Leistung (W)' }] : [])
+                          ] as Array<{ id: 'timeDelta' | 'speed' | 'hrPower' | 'power'; label: string }>
                         ).map((m) => (
                           <button
                             key={m.id}
@@ -1006,6 +1010,28 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
                                 dataKey="speedKmhB"
                                 name="Tempo B (km/h)"
                                 stroke="#0ea5e9"
+                                strokeWidth={2}
+                                strokeDasharray="5 3"
+                                dot={false}
+                                connectNulls
+                              />
+                            </>
+                          ) : compareChartMode === 'power' ? (
+                            <>
+                              <Line
+                                type="monotone"
+                                dataKey="powerA"
+                                name="Leistung A (W)"
+                                stroke="#d97706"
+                                strokeWidth={2}
+                                dot={false}
+                                connectNulls
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey="powerB"
+                                name="Leistung B (W)"
+                                stroke="#fbbf24"
                                 strokeWidth={2}
                                 strokeDasharray="5 3"
                                 dot={false}

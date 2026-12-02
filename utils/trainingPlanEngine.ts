@@ -72,6 +72,7 @@ export interface TrainingPlanInput {
 
 export interface WorkoutStep {
   name: string;
+  phase?: 'warmup' | 'work' | 'recovery' | 'cooldown';
   durationMinutes: number;
   reps?: number;
   restDurationMinutes?: number;
@@ -229,10 +230,10 @@ export function computeRunningPaceTargets(
     };
   }
 
-  const basePace =
+  const hasValidFallbackPace = Boolean(
     fallbackPaceSecKm && Number.isFinite(fallbackPaceSecKm) && fallbackPaceSecKm >= 180 && fallbackPaceSecKm <= 600
-      ? fallbackPaceSecKm
-      : 345; // 5:45 min/km general default
+  );
+  const basePace = hasValidFallbackPace ? fallbackPaceSecKm! : 345; // 5:45 min/km general default
 
   return {
     vdot: null,
@@ -240,7 +241,7 @@ export function computeRunningPaceTargets(
     marathonSecKm: Math.round(basePace * 0.98),
     thresholdSecKm: Math.round(basePace * 0.89),
     intervalSecKm: Math.round(basePace * 0.82),
-    sourceLabel: fallbackPaceSecKm ? 'Historische Laufpace' : 'Standard-Modell'
+    sourceLabel: hasValidFallbackPace ? 'Historische Laufpace' : 'Standard-Modell'
   };
 }
 
@@ -398,9 +399,54 @@ export function evaluateVitalsAndLoadGuard(
 const DAY_SCHEDULES: Record<number, string[]> = {
   3: ['Di', 'Do', 'So'],
   4: ['Di', 'Do', 'Sa', 'So'],
-  5: ['Di', 'Mi', 'Fr', 'Sa', 'So'],
-  6: ['Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+  // Hard days (Slot 0 + Slot 1) separated by Mi recovery/easy slot
+  5: ['Di', 'Fr', 'Mi', 'Sa', 'So'],
+  6: ['Di', 'Do', 'Mi', 'Fr', 'Sa', 'So']
 };
+
+const WEEKDAY_SORT_ORDER: Record<string, number> = {
+  Mo: 0,
+  Di: 1,
+  Mi: 2,
+  Do: 3,
+  Fr: 4,
+  Sa: 5,
+  So: 6
+};
+
+function computeStepsDurationAndTss(
+  steps: WorkoutStep[],
+  sport: 'running' | 'cycling'
+): { durationMin: number; tss: number } {
+  let totalMin = 0;
+  let weightedPower4 = 0;
+  let weightedHr2 = 0;
+
+  for (const st of steps) {
+    const reps = st.reps && st.reps > 1 ? st.reps : 1;
+    const workMin = st.durationMinutes * reps;
+    const restMin = st.restDurationMinutes && reps > 1 ? st.restDurationMinutes * (reps - 1) : 0;
+    const stepIf =
+      sport === 'cycling' && st.targetFtpPercent
+        ? Math.max(0.42, st.targetFtpPercent / 100)
+        : st.targetHrrPercent
+          ? Math.max(0.45, Math.min(1.12, st.targetHrrPercent / 88))
+          : 0.68;
+
+    totalMin += workMin + restMin;
+    weightedPower4 += workMin * Math.pow(stepIf, 4) + restMin * Math.pow(0.5, 4);
+    weightedHr2 += workMin * stepIf * stepIf + restMin * 0.5 * 0.5;
+  }
+
+  const safeMin = Math.max(10, Math.round(totalMin));
+  const denom = Math.max(1, totalMin);
+  const effIf =
+    sport === 'cycling'
+      ? Math.pow(weightedPower4 / denom, 0.25)
+      : Math.sqrt(weightedHr2 / denom);
+  const tss = Math.max(8, Math.round((denom / 60) * effIf * effIf * 100));
+  return { durationMin: safeMin, tss };
+}
 
 export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): AdaptivePlanResult {
   const { goal, athlete, load, history, vitals } = input;
@@ -584,13 +630,17 @@ export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): Adaptive
   const weeksCount = goal.planWeeks;
   const isMasters = userAge >= 45;
   const isTrained = userCtl > 35 || history.avgWeeklySessions >= 3;
-  const baseTss = Math.max(120, Math.min(isTrained ? 780 : 250, ctlBaseline * 7 * 0.95));
+  const gapBoost = Math.min(85, Math.round(ctlGap * 2.0));
+  const rawBaseTss = Math.max(ctlBaseline * 7 * 0.95, Math.min(weeklyTssTarget, ctlBaseline * 7 * 0.95 + gapBoost));
+  const baseTss = Math.max(120, Math.min(isTrained ? 780 : 280, rawBaseTss));
+  const tidPref: TrainingTidPreference = goal.tidPreference || 'adaptive';
 
   const daySlots = DAY_SCHEDULES[resolvedSessionsPerWeek] || DAY_SCHEDULES[4];
 
   // Helper to construct HR/Power/Pace step
   const makeStep = (params: {
     name: string;
+    phase?: 'warmup' | 'work' | 'recovery' | 'cooldown';
     durationMinutes: number;
     reps?: number;
     restDurationMinutes?: number;
@@ -602,7 +652,8 @@ export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): Adaptive
     const hr = computeKarvonenBpmRange(params.hrrLow, params.hrrHigh, safeMaxHr, effectiveRhr);
     const step: WorkoutStep = {
       name: params.name,
-      durationMinutes: params.durationMinutes,
+      phase: params.phase,
+      durationMinutes: Math.max(0.25, Math.round(params.durationMinutes * 100) / 100),
       reps: params.reps,
       restDurationMinutes: params.restDurationMinutes,
       targetHrrPercent: Math.round(((params.hrrLow + params.hrrHigh) / 2) * 100),
@@ -626,13 +677,18 @@ export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): Adaptive
     return step;
   };
 
-  // Anchor Week-1 longest ride/run to recent longest session (+10% max)
+  // Proportional floor for short goals (5–10km runs or short rides) so taper/deload scales cleanly
+  const minLongKm =
+    goal.sport === 'running'
+      ? Math.min(8, Math.max(3.5, safeDistance * 0.45))
+      : Math.min(30, Math.max(15, safeDistance * 0.4));
+  // Anchor Week-1 longest ride/run to recent longest session
   const baselineLongKm =
     history.longestSessionDistanceKm > 0
-      ? Math.max(goal.sport === 'running' ? 8 : 30, history.longestSessionDistanceKm)
+      ? Math.max(minLongKm, history.longestSessionDistanceKm)
       : goal.sport === 'running'
-        ? 11
-        : 45;
+        ? Math.min(11, Math.max(minLongKm, safeDistance * 0.55))
+        : Math.min(45, Math.max(minLongKm, safeDistance * 0.55));
 
   const weeks: PlannedWeek[] = [];
 
@@ -741,75 +797,123 @@ export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): Adaptive
     const isTaperPhase = phase.toLowerCase().includes('taper') || phase.toLowerCase().includes('wettkampf');
     const isBuildPhase = phase.toLowerCase().includes('build');
 
-    // Long Session Progression capped cleanly vs history
-    const longProgressionMult = isDeload || isTaperPhase ? 0.72 : Math.min(1.85, 1.0 + buildRatio * 0.55);
+    // Long Session Progression capped cleanly vs history, tapered on Race/Deload weeks, and modulated in week 0 when vitals reduce load
+    const isFinalEventWeek = w === weeksCount - 1;
+    const vitalsLongFactor = w === 0 && vitalsModulation.vitalsUsed && vitalsModulation.appliedMultiplier < 1
+      ? vitalsModulation.appliedMultiplier
+      : 1.0;
+    const longProgressionMult = (isFinalEventWeek
+      ? 0.55
+      : isDeload || isTaperPhase
+        ? 0.72
+        : Math.min(1.85, 1.0 + buildRatio * 0.55)) * vitalsLongFactor;
+    const taperFloorKm = (isFinalEventWeek || isTaperPhase ? minLongKm * 0.75 : minLongKm) * vitalsLongFactor;
     const plannedLongKm = Number(
       Math.max(
-        goal.sport === 'running' ? 8 : 30,
-        Math.min(targetPeakLongKm, baselineLongKm * longProgressionMult)
+        taperFloorKm,
+        Math.min(targetPeakLongKm * vitalsLongFactor, baselineLongKm * longProgressionMult)
       ).toFixed(1)
     );
 
+    // Normalized slot weights that ALWAYS sum strictly to 1.00 across 3/4/5/6 sessions
+    const slotWeightsByCount: Record<number, { key: number; support: number; recMid: number; gaPlus: number; long: number; recEnd: number }> = {
+      3: { key: isDeload ? 0.28 : 0.30, support: 0, recMid: 0, gaPlus: 0, long: isDeload ? 0.50 : 0.52, recEnd: isDeload ? 0.22 : 0.18 },
+      4: { key: isDeload ? 0.26 : 0.28, support: 0.20, recMid: 0, gaPlus: 0, long: isDeload ? 0.38 : 0.40, recEnd: isDeload ? 0.16 : 0.12 },
+      5: { key: isDeload ? 0.24 : 0.25, support: 0.18, recMid: 0.10, gaPlus: 0, long: isDeload ? 0.36 : 0.37, recEnd: isDeload ? 0.12 : 0.10 },
+      6: { key: isDeload ? 0.21 : 0.22, support: 0.16, recMid: 0.09, gaPlus: 0.14, long: isDeload ? 0.31 : 0.31, recEnd: isDeload ? 0.09 : 0.08 }
+    };
+    const weights = slotWeightsByCount[resolvedSessionsPerWeek] || slotWeightsByCount[4];
+
     const workouts: PlannedWorkout[] = [];
+    const buildWorkoutFromSteps = (wo: Omit<PlannedWorkout, 'tss' | 'estimatedDurationMin'>): PlannedWorkout => {
+      const stats = computeStepsDurationAndTss(wo.steps, goal.sport);
+      return {
+        ...wo,
+        tss: stats.tss,
+        estimatedDurationMin: stats.durationMin
+      };
+    };
+
+    // Scale steady Z1/Z2 duration helper to match normalized slot TSS budget cleanly
+    const floorScale = applyVitalsThisWeek && vitalsModulation.appliedMultiplier < 1
+      ? vitalsModulation.appliedMultiplier
+      : 1.0;
+    const scaleSteadyMin = (targetTss: number, ifFactor: number, minM: number, maxM: number): number => {
+      const scaledMinM = Math.max(15, Math.round(minM * floorScale));
+      const rawMin = (targetTss / (100 * ifFactor * ifFactor)) * 60;
+      return Math.max(scaledMinM, Math.min(maxM, Math.round(rawMin)));
+    };
 
     // Slot 1: Key Intensity / Threshold (or downgraded aerobic session if vitals red)
-    const tssShareKey = isDeload ? 0.28 : 0.30;
-    const keyTss = Math.round(weekTss * tssShareKey);
+    const keyBudgetTss = Math.round(weekTss * weights.key);
     if (effectiveCap === 'aerobic') {
-      workouts.push({
-        dayLabel: daySlots[0],
-        title: `Vital-Schutz: Ruhige GA1-Grundlage W${w + 1}`,
-        category: 'recovery',
-        description:
-          'Aufgrund aktueller Erholungs-/Belastungssignale werden Intervalle in Woche 1 durch striktes Z1/Z2-Grundlagentempo ersetzt.',
-        rationale: vitalsModulation.headline,
-        tss: keyTss,
-        estimatedDurationMin: goal.sport === 'cycling' ? 60 : 45,
-        steps: [
-          makeStep({ name: 'Einlaufen / Warm-up', durationMinutes: 10, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 }),
-          makeStep({ name: 'Stabiles GA1 (Z2)', durationMinutes: goal.sport === 'cycling' ? 40 : 28, ftpPct: 65, hrrLow: 0.62, hrrHigh: 0.70, paceSecKm: runningPaces.easySecKm }),
-          makeStep({ name: 'Cool-down', durationMinutes: 10, ftpPct: 48, hrrLow: 0.50, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
-        ]
-      });
+      const mainMin = scaleSteadyMin(keyBudgetTss * 0.72, 0.65, goal.sport === 'cycling' ? 25 : 20, 75);
+      workouts.push(
+        buildWorkoutFromSteps({
+          dayLabel: daySlots[0],
+          title: `Vital-Schutz: Ruhige GA1-Grundlage W${w + 1}`,
+          category: 'recovery',
+          description:
+            'Aufgrund aktueller Erholungs-/Belastungssignale werden Intervalle in Woche 1 durch striktes Z1/Z2-Grundlagentempo ersetzt.',
+          rationale: vitalsModulation.headline,
+          steps: [
+            makeStep({ name: 'Einlaufen / Warm-up', phase: 'warmup', durationMinutes: 10, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 }),
+            makeStep({ name: 'Stabiles GA1 (Z2)', phase: 'work', durationMinutes: mainMin, ftpPct: 65, hrrLow: 0.62, hrrHigh: 0.70, paceSecKm: runningPaces.easySecKm }),
+            makeStep({ name: 'Cool-down', phase: 'cooldown', durationMinutes: 10, ftpPct: 48, hrrLow: 0.50, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
+          ]
+        })
+      );
     } else if (goal.sport === 'cycling') {
+      const isPolarized = tidPref === 'polarized';
       const wantVo2 = isPeakPhase && effectiveCap === 'full';
-      const wantSst = isBuildPhase || (isPeakPhase && effectiveCap === 'tempo');
+      const wantSst = isBuildPhase || (isPeakPhase && effectiveCap === 'tempo') || (isPolarized && !isDeload && !isTaperPhase);
       const mainTitle = isDeload || isTaperPhase
         ? `Schwellen-Spritzigkeit W${w + 1}`
         : wantVo2
           ? `VO2max Power-Intervalle W${w + 1}`
           : wantSst
-            ? `Sweet-Spot Schwellenblock W${w + 1}`
+            ? isPolarized
+              ? `Polarisierte LT2-Schwelle W${w + 1}`
+              : `Sweet-Spot Schwellenblock W${w + 1}`
             : `Aerobe Tempo-Aktivierung W${w + 1}`;
       const mainStep = wantVo2
-        ? makeStep({ name: 'VO2max Intervall', durationMinutes: 4, reps: 5, restDurationMinutes: 4, ftpPct: 114, hrrLow: 0.86, hrrHigh: 0.94 })
+        ? makeStep({ name: 'VO2max Intervall', phase: 'work', durationMinutes: 4, reps: keyBudgetTss >= 85 ? 6 : 5, restDurationMinutes: 4, ftpPct: 114, hrrLow: 0.86, hrrHigh: 0.94 })
         : wantSst
-          ? makeStep({ name: 'Sweet Spot (88–92% FTP)', durationMinutes: 15, reps: 2, restDurationMinutes: 5, ftpPct: 90, hrrLow: 0.76, hrrHigh: 0.85 })
+          ? makeStep({
+              name: isPolarized ? 'LT2 Schwelle (94% FTP)' : 'Sweet Spot (88–92% FTP)',
+              phase: 'work',
+              durationMinutes: keyBudgetTss >= 85 ? 16 : 12,
+              reps: 2,
+              restDurationMinutes: 5,
+              ftpPct: isPolarized ? 94 : 90,
+              hrrLow: isPolarized ? 0.80 : 0.76,
+              hrrHigh: isPolarized ? 0.88 : 0.85
+            })
           : isDeload || isTaperPhase
-            ? makeStep({ name: 'Kurze Schwellenreize', durationMinutes: 4, reps: 3, restDurationMinutes: 3, ftpPct: 95, hrrLow: 0.78, hrrHigh: 0.86 })
-            : makeStep({ name: 'GA2-Tempoblock', durationMinutes: 10, reps: 2, restDurationMinutes: 5, ftpPct: 80, hrrLow: 0.70, hrrHigh: 0.78 });
+            ? makeStep({ name: 'Kurze Schwellenreize', phase: 'work', durationMinutes: 4, reps: 3, restDurationMinutes: 3, ftpPct: 95, hrrLow: 0.78, hrrHigh: 0.86 })
+            : makeStep({ name: 'GA2-Tempoblock', phase: 'work', durationMinutes: 10, reps: 2, restDurationMinutes: 5, ftpPct: 80, hrrLow: 0.70, hrrHigh: 0.78 });
 
-      const repsDur = mainStep.durationMinutes * (mainStep.reps || 1) + (mainStep.restDurationMinutes || 0) * Math.max(0, (mainStep.reps || 1) - 1);
-      workouts.push({
-        dayLabel: daySlots[0],
-        title: mainTitle,
-        category: wantVo2 ? 'intensity' : 'threshold',
-        description:
-          effectiveCap === 'tempo'
-            ? 'Leicht gedrosselte Schwellen-/Tempo-Steuerung passend zu deinem heutigen Vital- & Lastprofil.'
-            : 'Gezielte Verschiebung deiner funktionellen Leistungsschwelle (FTP) und Sauerstoffaufnahme.',
-        rationale: `Watt-Ziel auf ${effectiveFtp} W FTP & Karvonen HRR (${effectiveRhr}–${safeMaxHr} bpm) kalibriert.`,
-        tss: keyTss,
-        estimatedDurationMin: 25 + repsDur,
-        steps: [
-          makeStep({ name: 'Warm-up (GA1)', durationMinutes: 15, ftpPct: 58, hrrLow: 0.56, hrrHigh: 0.65 }),
-          mainStep,
-          makeStep({ name: 'Cool-down', durationMinutes: 10, ftpPct: 50, hrrLow: 0.50, hrrHigh: 0.58 })
-        ]
-      });
+      workouts.push(
+        buildWorkoutFromSteps({
+          dayLabel: daySlots[0],
+          title: mainTitle,
+          category: wantVo2 ? 'intensity' : 'threshold',
+          description:
+            effectiveCap === 'tempo'
+              ? 'Leicht gedrosselte Schwellen-/Tempo-Steuerung passend zu deinem heutigen Vital- & Lastprofil.'
+              : 'Gezielte Verschiebung deiner funktionellen Leistungsschwelle (FTP) und Sauerstoffaufnahme.',
+          rationale: `Watt-Ziel auf ${effectiveFtp} W FTP & Karvonen HRR (${effectiveRhr}–${safeMaxHr} bpm) kalibriert.`,
+          steps: [
+            makeStep({ name: 'Warm-up (GA1)', phase: 'warmup', durationMinutes: 15, ftpPct: 58, hrrLow: 0.56, hrrHigh: 0.65 }),
+            mainStep,
+            makeStep({ name: 'Cool-down', phase: 'cooldown', durationMinutes: 10, ftpPct: 50, hrrLow: 0.50, hrrHigh: 0.58 })
+          ]
+        })
+      );
     } else {
+      const isPolarized = tidPref === 'polarized';
       const wantVo2 = isPeakPhase && effectiveCap === 'full';
-      const wantThresh = isBuildPhase || (isPeakPhase && effectiveCap === 'tempo');
+      const wantThresh = isBuildPhase || (isPeakPhase && effectiveCap === 'tempo') || (isPolarized && !isDeload && !isTaperPhase);
       const mainTitle = isDeload || isTaperPhase
         ? `Neuromuskuläre Aktivierung W${w + 1}`
         : wantVo2
@@ -818,183 +922,192 @@ export function generateAdaptiveTrainingPlan(input: TrainingPlanInput): Adaptive
             ? `Schwellen-Tempodauerlauf W${w + 1}`
             : `Steigerungs- & Ökonomielauf W${w + 1}`;
       const mainStep = wantVo2
-        ? makeStep({ name: 'VO2max Intervall', durationMinutes: 3, reps: 5, restDurationMinutes: 3, hrrLow: 0.86, hrrHigh: 0.94, paceSecKm: runningPaces.intervalSecKm })
+        ? makeStep({ name: 'VO2max Intervall', phase: 'work', durationMinutes: 3, reps: keyBudgetTss >= 65 ? 6 : 5, restDurationMinutes: 3, hrrLow: 0.86, hrrHigh: 0.94, paceSecKm: runningPaces.intervalSecKm })
         : wantThresh
-          ? makeStep({ name: 'Schwellentempo (Z4)', durationMinutes: 8, reps: 3, restDurationMinutes: 3, hrrLow: 0.78, hrrHigh: 0.87, paceSecKm: runningPaces.thresholdSecKm })
+          ? makeStep({ name: 'Schwellentempo (Z4)', phase: 'work', durationMinutes: keyBudgetTss >= 65 ? 9 : 7, reps: 3, restDurationMinutes: 3, hrrLow: 0.78, hrrHigh: 0.87, paceSecKm: runningPaces.thresholdSecKm })
           : isDeload || isTaperPhase
-            ? makeStep({ name: 'Zielpace-Steigerung', durationMinutes: 3, reps: 3, restDurationMinutes: 3, hrrLow: 0.76, hrrHigh: 0.84, paceSecKm: runningPaces.marathonSecKm })
-            : makeStep({ name: 'Kontrollierte Steigerung', durationMinutes: 4, reps: 4, restDurationMinutes: 2, hrrLow: 0.72, hrrHigh: 0.81, paceSecKm: runningPaces.marathonSecKm });
-      const repsDur = mainStep.durationMinutes * (mainStep.reps || 1) + (mainStep.restDurationMinutes || 0) * Math.max(0, (mainStep.reps || 1) - 1);
-      workouts.push({
-        dayLabel: daySlots[0],
-        title: mainTitle,
-        category: wantVo2 ? 'intensity' : 'threshold',
-        description: `Pace-Orientierung (${runningPaces.sourceLabel}): ${formatPaceMinPerKm(runningPaces.thresholdSecKm)} Schwelle · ${formatPaceMinPerKm(runningPaces.intervalSecKm)} Intervall.`,
-        rationale: `Basierend auf ${runningPaces.sourceLabel} und Karvonen-HF (${effectiveRhr}–${safeMaxHr} bpm).`,
-        tss: keyTss,
-        estimatedDurationMin: 22 + repsDur,
-        steps: [
-          makeStep({ name: 'Einlaufen (Locker Z1/Z2)', durationMinutes: 12, hrrLow: 0.56, hrrHigh: 0.66, paceSecKm: runningPaces.easySecKm }),
-          mainStep,
-          makeStep({ name: 'Auslaufen', durationMinutes: 10, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 })
-        ]
-      });
+            ? makeStep({ name: 'Zielpace-Steigerung', phase: 'work', durationMinutes: 3, reps: 3, restDurationMinutes: 3, hrrLow: 0.76, hrrHigh: 0.84, paceSecKm: runningPaces.marathonSecKm })
+            : makeStep({ name: 'Kontrollierte Steigerung', phase: 'work', durationMinutes: 4, reps: 4, restDurationMinutes: 2, hrrLow: 0.72, hrrHigh: 0.81, paceSecKm: runningPaces.marathonSecKm });
+      workouts.push(
+        buildWorkoutFromSteps({
+          dayLabel: daySlots[0],
+          title: mainTitle,
+          category: wantVo2 ? 'intensity' : 'threshold',
+          description: `Pace-Orientierung (${runningPaces.sourceLabel}): ${formatPaceMinPerKm(runningPaces.thresholdSecKm)} Schwelle · ${formatPaceMinPerKm(runningPaces.intervalSecKm)} Intervall.`,
+          rationale: `Basierend auf ${runningPaces.sourceLabel} und Karvonen-HF (${effectiveRhr}–${safeMaxHr} bpm).`,
+          steps: [
+            makeStep({ name: 'Einlaufen (Locker Z1/Z2)', phase: 'warmup', durationMinutes: 12, hrrLow: 0.56, hrrHigh: 0.66, paceSecKm: runningPaces.easySecKm }),
+            mainStep,
+            makeStep({ name: 'Auslaufen', phase: 'cooldown', durationMinutes: 10, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 })
+          ]
+        })
+      );
     }
 
-    // Slot 2 (placed safely between hard days when >=4 sessions): Climbing / Aerobic Support
+    // Slot 2 (placed with recovery gap from Slot 0 when >=4 sessions): Climbing / Aerobic Support
     if (resolvedSessionsPerWeek >= 4) {
       const slotDay = daySlots[1];
-      const supportTss = Math.round(weekTss * 0.19);
+      const supportTss = Math.round(weekTss * weights.support);
       if (isHillyGoal && effectiveCap !== 'aerobic' && !isTaperPhase) {
         if (goal.sport === 'cycling') {
-          workouts.push({
-            dayLabel: slotDay,
-            title: `Berg-Kraftausdauer (70 rpm) W${w + 1}`,
-            category: 'climbing',
-            description: `Spezifische Vorbereitung auf ${safeElevation} hm Gesamtanstieg bei gedrosselter Trittfrequenz.`,
-            rationale: `Höhendichte von ${Math.round(elevDensity)} hm/km im Ziel erfordert Drehmoment-Stabilität am Berg.`,
-            tss: supportTss,
-            estimatedDurationMin: 65,
-            steps: [
-              makeStep({ name: 'Einfahren (GA1)', durationMinutes: 15, ftpPct: 58, hrrLow: 0.55, hrrHigh: 0.65 }),
-              makeStep({ name: 'Bergintervall (65–75 rpm)', durationMinutes: 8, reps: 3, restDurationMinutes: 4, ftpPct: 86, hrrLow: 0.74, hrrHigh: 0.83 }),
-              makeStep({ name: 'Ausfahren', durationMinutes: 15, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60 })
-            ]
-          });
+          workouts.push(
+            buildWorkoutFromSteps({
+              dayLabel: slotDay,
+              title: `Berg-Kraftausdauer (70 rpm) W${w + 1}`,
+              category: 'climbing',
+              description: `Spezifische Vorbereitung auf ${safeElevation} hm Gesamtanstieg bei gedrosselter Trittfrequenz.`,
+              rationale: `Höhendichte von ${Math.round(elevDensity)} hm/km im Ziel erfordert Drehmoment-Stabilität am Berg.`,
+              steps: [
+                makeStep({ name: 'Einfahren (GA1)', phase: 'warmup', durationMinutes: 15, ftpPct: 58, hrrLow: 0.55, hrrHigh: 0.65 }),
+                makeStep({ name: 'Bergintervall (65–75 rpm)', phase: 'work', durationMinutes: 8, reps: supportTss >= 75 ? 4 : 3, restDurationMinutes: 4, ftpPct: 86, hrrLow: 0.74, hrrHigh: 0.83 }),
+                makeStep({ name: 'Ausfahren', phase: 'cooldown', durationMinutes: 15, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60 })
+              ]
+            })
+          );
         } else {
-          workouts.push({
-            dayLabel: slotDay,
-            title: `Hügel-Intervalle & Laufkraft W${w + 1}`,
-            category: 'climbing',
-            description: `Gezielte Steigläufe für Abdruckkraft und Laufökonomie bei ${safeElevation} hm Profil.`,
-            rationale: `Spezifische Anpassung an das Höhenprofil (${Math.round(elevDensity)} hm/km).`,
-            tss: supportTss,
-            estimatedDurationMin: 50,
-            steps: [
-              makeStep({ name: 'Einlaufen (GA1)', durationMinutes: 15, hrrLow: 0.56, hrrHigh: 0.65, paceSecKm: runningPaces.easySecKm }),
-              makeStep({ name: 'Bergansprint / Steiglauf (5–8%)', durationMinutes: 2, reps: 6, restDurationMinutes: 2.5, hrrLow: 0.78, hrrHigh: 0.88 }),
-              makeStep({ name: 'Auslaufen (Flach)', durationMinutes: 10, hrrLow: 0.52, hrrHigh: 0.62, paceSecKm: runningPaces.easySecKm })
-            ]
-          });
+          workouts.push(
+            buildWorkoutFromSteps({
+              dayLabel: slotDay,
+              title: `Hügel-Intervalle & Laufkraft W${w + 1}`,
+              category: 'climbing',
+              description: `Gezielte Steigläufe für Abdruckkraft und Laufökonomie bei ${safeElevation} hm Profil.`,
+              rationale: `Spezifische Anpassung an das Höhenprofil (${Math.round(elevDensity)} hm/km).`,
+              steps: [
+                makeStep({ name: 'Einlaufen (GA1)', phase: 'warmup', durationMinutes: 15, hrrLow: 0.56, hrrHigh: 0.65, paceSecKm: runningPaces.easySecKm }),
+                makeStep({ name: 'Bergansprint / Steiglauf (5–8%)', phase: 'work', durationMinutes: 2, reps: supportTss >= 60 ? 7 : 6, restDurationMinutes: 2.5, hrrLow: 0.78, hrrHigh: 0.88 }),
+                makeStep({ name: 'Auslaufen (Flach)', phase: 'cooldown', durationMinutes: 10, hrrLow: 0.52, hrrHigh: 0.62, paceSecKm: runningPaces.easySecKm })
+              ]
+            })
+          );
         }
       } else {
-        workouts.push({
-          dayLabel: slotDay,
-          title: `Polarisierte GA1-Ausfahrt / -Lauf W${w + 1}`,
-          category: 'endurance',
-          description:
-            'Ruhige aerobe Ausdauereinheit strikt unterhalb der aeroben Schwelle (Z2) ohne Grey-Zone-Abdrift.',
-          rationale: (load.z3GreyZonePct || 0) >= 35
-            ? 'Gegensteuerung zu hohem Z3-Anteil in deiner Historie.'
-            : 'Stärkt Kapillarisierung und Erholung zwischen intensiven Reizen.',
-          tss: supportTss,
-          estimatedDurationMin: goal.sport === 'cycling' ? 60 : 45,
-          steps: [
-            makeStep({ name: 'Stabiles GA1 (Z2)', durationMinutes: goal.sport === 'cycling' ? 60 : 45, ftpPct: 65, hrrLow: 0.60, hrrHigh: 0.70, paceSecKm: runningPaces.easySecKm })
-          ]
-        });
+        const steadyMin = scaleSteadyMin(supportTss, 0.66, goal.sport === 'cycling' ? 40 : 30, goal.sport === 'cycling' ? 95 : 70);
+        workouts.push(
+          buildWorkoutFromSteps({
+            dayLabel: slotDay,
+            title: `Polarisierte GA1-Ausfahrt / -Lauf W${w + 1}`,
+            category: 'endurance',
+            description:
+              'Ruhige aerobe Ausdauereinheit strikt unterhalb der aeroben Schwelle (Z2) ohne Grey-Zone-Abdrift.',
+            rationale: (load.z3GreyZonePct || 0) >= 35
+              ? 'Gegensteuerung zu hohem Z3-Anteil in deiner Historie.'
+              : 'Stärkt Kapillarisierung und Erholung zwischen intensiven Reizen.',
+            steps: [
+              makeStep({ name: 'Stabiles GA1 (Z2)', phase: 'work', durationMinutes: steadyMin, ftpPct: 65, hrrLow: 0.60, hrrHigh: 0.70, paceSecKm: runningPaces.easySecKm })
+            ]
+          })
+        );
       }
     }
 
-    // Slot 3 (when >=5 sessions): Active Recovery / Technique
+    // Slot 3 (when >=5 sessions): Wednesday Active Recovery / Technique separating Di & Do/Fr
     if (resolvedSessionsPerWeek >= 5) {
-      workouts.push({
-        dayLabel: daySlots[2],
-        title: goal.sport === 'cycling' ? `Regenerative Technikfahrt W${w + 1}` : `Lockerer Technik- & Mobilitätslauf W${w + 1}`,
-        category: 'recovery',
-        description: 'Aktive Durchblutung, Kadenz- und Schrittfrequenzpflege bei minimaler Belastung (Z1).',
-        rationale: `Verhindert Back-to-Back-Ermüdung bei ${resolvedSessionsPerWeek} Wochen-Einheiten.`,
-        tss: Math.round(weekTss * 0.10),
-        estimatedDurationMin: goal.sport === 'cycling' ? 40 : 30,
-        steps: [
-          makeStep({ name: 'Lockere Z1-Bewegung', durationMinutes: goal.sport === 'cycling' ? 40 : 30, ftpPct: 50, hrrLow: 0.48, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
-        ]
-      });
+      const recMidMin = scaleSteadyMin(Math.round(weekTss * weights.recMid), 0.52, goal.sport === 'cycling' ? 30 : 25, goal.sport === 'cycling' ? 60 : 45);
+      workouts.push(
+        buildWorkoutFromSteps({
+          dayLabel: daySlots[2],
+          title: goal.sport === 'cycling' ? `Regenerative Technikfahrt W${w + 1}` : `Lockerer Technik- & Mobilitätslauf W${w + 1}`,
+          category: 'recovery',
+          description: 'Aktive Durchblutung, Kadenz- und Schrittfrequenzpflege bei minimaler Belastung (Z1).',
+          rationale: `Verhindert Back-to-Back-Ermüdung bei ${resolvedSessionsPerWeek} Wochen-Einheiten.`,
+          steps: [
+            makeStep({ name: 'Lockere Z1-Bewegung', phase: 'recovery', durationMinutes: recMidMin, ftpPct: 50, hrrLow: 0.48, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
+          ]
+        })
+      );
     }
 
-    // Slot 4 (when === 6 sessions): Aerobic Tempo / Second Endurance Block
+    // Slot 4 (when === 6 sessions): Aerobic GA1+ Endurance Block
     if (resolvedSessionsPerWeek >= 6) {
-      workouts.push({
-        dayLabel: daySlots[3],
-        title: goal.sport === 'cycling' ? `Aerobe GA1+ Trittökonomie W${w + 1}` : `Ruhiger GA1 Grundlagenlauf W${w + 1}`,
-        category: 'endurance',
-        description: 'Solider Grundlagenreiz im oberen Z2-Bereich zur Steigerung des aeroben Wochenvolumens.',
-        rationale: 'Nutzt deine hohe Trainingsfrequenz für nachhaltigen Mitochondrienaufbau.',
-        tss: Math.round(weekTss * 0.14),
-        estimatedDurationMin: goal.sport === 'cycling' ? 70 : 50,
-        steps: [
-          makeStep({ name: 'GA1 Ausdauer (oberes Z2)', durationMinutes: goal.sport === 'cycling' ? 70 : 50, ftpPct: 68, hrrLow: 0.63, hrrHigh: 0.72, paceSecKm: runningPaces.easySecKm })
-        ]
-      });
+      const gaPlusFtp = tidPref === 'pyramidal' ? 74 : 68;
+      const gaPlusMin = scaleSteadyMin(Math.round(weekTss * weights.gaPlus), gaPlusFtp / 100, goal.sport === 'cycling' ? 45 : 35, goal.sport === 'cycling' ? 95 : 65);
+      workouts.push(
+        buildWorkoutFromSteps({
+          dayLabel: daySlots[3],
+          title: goal.sport === 'cycling' ? `Aerobe GA1+ Trittökonomie W${w + 1}` : `Ruhiger GA1 Grundlagenlauf W${w + 1}`,
+          category: 'endurance',
+          description: 'Solider Grundlagenreiz im aeroben Bereich zur Steigerung des Wochenvolumens.',
+          rationale: 'Nutzt deine hohe Trainingsfrequenz für nachhaltigen Mitochondrienaufbau.',
+          steps: [
+            makeStep({ name: 'GA1 Ausdauer (oberes Z2)', phase: 'work', durationMinutes: gaPlusMin, ftpPct: gaPlusFtp, hrrLow: 0.63, hrrHigh: 0.72, paceSecKm: runningPaces.easySecKm })
+          ]
+        })
+      );
     }
 
-    // Slot N-1: Long Ride / Long Run (anchored on history longest session)
-    const longTss = Math.round(weekTss * (isDeload ? 0.36 : 0.42));
-    const longSlotIdx = Math.max(1, daySlots.length - 2);
-    const longDay = resolvedSessionsPerWeek === 3 ? daySlots[1] : daySlots[longSlotIdx];
+    // Slot N-1: Long Ride / Long Run (anchored on sport-specific history longest session)
+    const longDay = resolvedSessionsPerWeek === 3 ? daySlots[1] : daySlots[Math.max(1, daySlots.length - 2)];
     const longSpeedKmh = goal.sport === 'cycling' ? Math.max(18, estSpeedKmh) : 3600 / runningPaces.easySecKm;
+    const baseMinLongMin = isFinalEventWeek || isTaperPhase ? (goal.sport === 'cycling' ? 50 : 30) : (goal.sport === 'cycling' ? 75 : 40);
+    const minLongMin = Math.max(25, Math.round(baseMinLongMin * vitalsLongFactor));
     const longMinutes = Math.max(
-      goal.sport === 'cycling' ? 75 : 45,
+      minLongMin,
       Math.min(goal.sport === 'cycling' ? 300 : 190, Math.round((plannedLongKm / longSpeedKmh) * 60))
     );
 
-    workouts.push({
-      dayLabel: longDay,
-      title: goal.sport === 'cycling' ? `Lange Grundlagenfahrt (~${plannedLongKm} km) W${w + 1}` : `Langer GA1 Dauerlauf (~${plannedLongKm} km) W${w + 1}`,
-      category: 'endurance',
-      description:
-        goal.sport === 'cycling'
-          ? `Ausdauer-Schwerpunkt über ~${plannedLongKm} km (${(longMinutes / 60).toFixed(1)} Std) im strikten Fettstoffwechselbereich.`
-          : `Fokus Fettstoffwechsel & orthopädische Robustheit über ${plannedLongKm} km (${formatPaceMinPerKm(runningPaces.easySecKm)}).`,
-      rationale: `Fortschritt abgeleitet von deiner bisherigen längsten Einheit (${baselineLongKm.toFixed(1)} km, ≤ +12%/Woche).`,
-      tss: longTss,
-      estimatedDurationMin: longMinutes,
-      targetDistanceKm: plannedLongKm,
-      steps: [
-        makeStep({ name: 'Einlaufen / Locker Start', durationMinutes: 10, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 }),
-        makeStep({
-          name: 'GA1 Dauerbereich (Z2)',
-          durationMinutes: Math.max(30, longMinutes - 20),
-          ftpPct: 65,
-          hrrLow: 0.60,
-          hrrHigh: 0.70,
-          paceSecKm: runningPaces.easySecKm
-        }),
-        makeStep({ name: 'Cool-down', durationMinutes: 10, ftpPct: 50, hrrLow: 0.50, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
-      ]
-    });
+    workouts.push(
+      buildWorkoutFromSteps({
+        dayLabel: longDay,
+        title: goal.sport === 'cycling' ? `Lange Grundlagenfahrt (~${plannedLongKm} km) W${w + 1}` : `Langer GA1 Dauerlauf (~${plannedLongKm} km) W${w + 1}`,
+        category: 'endurance',
+        description:
+          goal.sport === 'cycling'
+            ? `Ausdauer-Schwerpunkt über ~${plannedLongKm} km (${(longMinutes / 60).toFixed(1)} Std) im strikten Fettstoffwechselbereich.`
+            : `Fokus Fettstoffwechsel & orthopädische Robustheit über ${plannedLongKm} km (${formatPaceMinPerKm(runningPaces.easySecKm)}).`,
+        rationale: `Fortschritt abgeleitet von deiner bisherigen längsten Einheit (${baselineLongKm.toFixed(1)} km, ≤ +12%/Woche).`,
+        targetDistanceKm: plannedLongKm,
+        steps: [
+          makeStep({ name: 'Einlaufen / Locker Start', phase: 'warmup', durationMinutes: 10, ftpPct: 52, hrrLow: 0.52, hrrHigh: 0.60, paceSecKm: runningPaces.easySecKm + 15 }),
+          makeStep({
+            name: 'GA1 Dauerbereich (Z2)',
+            phase: 'work',
+            durationMinutes: Math.max(15, longMinutes - 20),
+            ftpPct: 65,
+            hrrLow: 0.60,
+            hrrHigh: 0.70,
+            paceSecKm: runningPaces.easySecKm
+          }),
+          makeStep({ name: 'Cool-down', phase: 'cooldown', durationMinutes: 10, ftpPct: 50, hrrLow: 0.50, hrrHigh: 0.58, paceSecKm: runningPaces.easySecKm + 20 })
+        ]
+      })
+    );
 
-    // Final Slot: Active Recovery / Easy Spin or Run
+    // Final Slot: Active Recovery / Easy Spin or Run (sized proportionally, never absorbing overflow TSS)
     const recDay = daySlots[daySlots.length - 1];
     const usedTss = workouts.reduce((s, item) => s + item.tss, 0);
-    const remainingTss = Math.max(15, weekTss - usedTss);
-    workouts.push({
-      dayLabel: recDay,
-      title: goal.sport === 'cycling' ? `Regeneratives Ausfahren W${w + 1}` : `Regenerativer Ausgleichslauf W${w + 1}`,
-      category: 'recovery',
-      description: 'Aktive Regeneration zur Senkung muskulärer Spannung und Vorbereitung auf die nächste Woche.',
-      rationale: 'Fördert parasympathische Erholung (HRV / Ruhepuls).',
-      tss: remainingTss,
-      estimatedDurationMin: goal.sport === 'cycling' ? 45 : 30,
-      steps: [
-        makeStep({
-          name: 'Aktive Erholung (Z1)',
-          durationMinutes: goal.sport === 'cycling' ? 45 : 30,
-          ftpPct: 48,
-          hrrLow: 0.48,
-          hrrHigh: 0.58,
-          paceSecKm: runningPaces.easySecKm + 25
-        })
-      ]
-    });
+    const recBudgetTss = Math.min(Math.round(weekTss * weights.recEnd), Math.max(15, weekTss - usedTss));
+    const recDurationMin = scaleSteadyMin(recBudgetTss, 0.50, goal.sport === 'cycling' ? 30 : 25, goal.sport === 'cycling' ? 60 : 40);
+    workouts.push(
+      buildWorkoutFromSteps({
+        dayLabel: recDay,
+        title: goal.sport === 'cycling' ? `Regeneratives Ausfahren W${w + 1}` : `Regenerativer Ausgleichslauf W${w + 1}`,
+        category: 'recovery',
+        description: 'Aktive Regeneration zur Senkung muskulärer Spannung und Vorbereitung auf die nächste Woche.',
+        rationale: 'Fördert parasympathische Erholung (HRV / Ruhepuls).',
+        steps: [
+          makeStep({
+            name: 'Aktive Erholung (Z1)',
+            phase: 'recovery',
+            durationMinutes: recDurationMin,
+            ftpPct: 48,
+            hrrLow: 0.48,
+            hrrHigh: 0.58,
+            paceSecKm: runningPaces.easySecKm + 25
+          })
+        ]
+      })
+    );
+
+    workouts.sort((a, b) => (WEEKDAY_SORT_ORDER[a.dayLabel] ?? 99) - (WEEKDAY_SORT_ORDER[b.dayLabel] ?? 99));
 
     const totalWeekMin = workouts.reduce((sum, wo) => sum + wo.estimatedDurationMin, 0);
+    const actualWeekTss = workouts.reduce((sum, wo) => sum + wo.tss, 0);
 
     weeks.push({
       weekNumber: w + 1,
       phase,
       phaseDesc,
-      targetTss: weekTss,
+      targetTss: actualWeekTss,
       estimatedHours: Number((totalWeekMin / 60).toFixed(1)),
       isDeload,
       vitalsAdapted: applyVitalsThisWeek,

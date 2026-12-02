@@ -429,10 +429,25 @@ export function runAnalysisReportAndClimbHistoryTests(): boolean {
     assert(sanitizeCsvCell('=CMD()').startsWith("'="), 'CSV neutralizes = formula prefix');
     assert(sanitizeCsvCell('+1+1').startsWith("'+"), 'CSV neutralizes + formula prefix');
     assert(sanitizeCsvCell('-2+3').startsWith("'-"), 'CSV neutralizes - formula prefix');
+    assert(sanitizeCsvCell('-42.5') === '-42.5', 'CSV preserves plain negative numbers without apostrophe prefix');
     assert(sanitizeCsvCell('@SUM(A1)').startsWith("'@"), 'CSV neutralizes @ formula prefix');
     assert(csvReport.includes("'=HYPERLINK"), 'CSV report neutralizes formula injection in athlete notes');
     assert(escapeHtml('<img onerror=1>') === '&lt;img onerror=1&gt;', 'escapeHtml escapes angle brackets');
     assert(toSafeExportFilename('Kesselberg / Süd (2026)!', 'html') === 'kesselberg-sud-2026.html', 'toSafeExportFilename produces clean ASCII slug');
+
+    if (analysis.climbs.length > 0) {
+      const targetClimbIdx = analysis.climbs[0].index;
+      const telemetryHtml = buildStandaloneHtmlReport({
+        ...reportPayload,
+        climbRealTelemetry: { [targetClimbIdx]: { actualVam: 1188 } }
+      });
+      const telemetryMd = buildMarkdownReport({
+        ...reportPayload,
+        climbRealTelemetry: { [targetClimbIdx]: { actualVam: 1188 } }
+      });
+      assert(telemetryHtml.includes('1188 m/h'), 'Standalone HTML renders actualVam from climbRealTelemetry');
+      assert(telemetryMd.includes('1188 m/h'), 'Markdown report renders actualVam from climbRealTelemetry');
+    }
   } catch (err) {
     console.error('  ❌ Uncaught error in Analysis/Report/ClimbHistory tests:', err);
     failed++;

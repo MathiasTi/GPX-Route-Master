@@ -56,7 +56,9 @@ function formatMetricVal(val: number, metric: SeasonMetricKey): string {
 
 function formatYtdCutoffDate(dayOfYear: number, year: number | null): string {
   const safeYear = year || new Date().getUTCFullYear();
-  const d = new Date(Date.UTC(safeYear, 0, Math.max(1, Math.min(365, dayOfYear))));
+  const isLeap = (safeYear % 4 === 0 && safeYear % 100 !== 0) || safeYear % 400 === 0;
+  const maxDay = isLeap ? 366 : 365;
+  const d = new Date(Date.UTC(safeYear, 0, Math.max(1, Math.min(maxDay, dayOfYear))));
   return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 }
 
@@ -406,7 +408,7 @@ export const SeasonPolarizationTab: React.FC<SeasonPolarizationTabProps> = ({
                     <span>Kumulierter Saisonverlauf ({METRIC_META[metric].label})</span>
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Direkter Jahresvergleich von Tag 1 bis 365
+                    Direkter Jahresvergleich von Tag 1 bis 365/366
                   </p>
                 </div>
                 <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">

@@ -7,6 +7,7 @@ interface NumericProfileInputProps {
   max: number;
   step?: number;
   allowDecimal?: boolean;
+  decimalPlaces?: number;
   className?: string;
   ariaLabel?: string;
   id?: string;
@@ -25,6 +26,7 @@ export const NumericProfileInput: React.FC<NumericProfileInputProps> = ({
   max,
   step = 1,
   allowDecimal = false,
+  decimalPlaces = 1,
   className = '',
   ariaLabel,
   id,
@@ -39,10 +41,12 @@ export const NumericProfileInput: React.FC<NumericProfileInputProps> = ({
     }
   }, [value, isFocused]);
 
+  const decimalFactor = Math.pow(10, Math.max(0, Math.min(3, decimalPlaces)));
+
   const clampValue = (num: number): number => {
     const bounded = Math.max(min, Math.min(max, num));
     if (allowDecimal) {
-      return Math.round(bounded * 10) / 10;
+      return Math.round(bounded * decimalFactor) / decimalFactor;
     }
     return Math.round(bounded);
   };
@@ -77,7 +81,7 @@ export const NumericProfileInput: React.FC<NumericProfileInputProps> = ({
 
     const parsed = allowDecimal ? parseFloat(normalized) : parseInt(normalized, 10);
     if (!Number.isNaN(parsed) && parsed >= min && parsed <= max) {
-      onChange(allowDecimal ? Math.round(parsed * 10) / 10 : parsed);
+      onChange(allowDecimal ? Math.round(parsed * decimalFactor) / decimalFactor : parsed);
     }
   };
 

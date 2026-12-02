@@ -12,8 +12,9 @@ import {
   encodeWorkoutToFit,
   encodeWorkoutToTcx,
   encodeWorkoutToZwo,
+  exportTrainingPlanToIcs,
 } from '../utils/garminWorkoutExporter';
-import type { PlannedWorkout } from '../utils/trainingPlanEngine';
+import { generateAdaptiveTrainingPlan, type PlannedWorkout } from '../utils/trainingPlanEngine';
 
 function makeBaseDailyInput(overrides: {
   requestedSport?: DailyWorkoutInput['requestedSport'];
@@ -434,12 +435,28 @@ export function runDailyWorkoutAndFitExportTests(): boolean {
     const tcx = encodeWorkoutToTcx(workout, { sport: 'cycling', targetMode: 'power', ftp: 250 });
     assert.ok(tcx.includes('<Workout Sport="Biking">'));
     assert.ok(tcx.includes('&amp;'));
-    assert.ok(tcx.includes('<Low>220</Low>'));
+    assert.ok(!tcx.includes('CustomPower_t'), 'TCX v2 must not emit non-standard CustomPower_t');
+    assert.ok(tcx.includes('<Target xsi:type="None_t"/>'));
 
     const zwo = encodeWorkoutToZwo(workout, { sport: 'cycling', ftp: 250 });
     assert.ok(zwo.includes('<workout_file>'));
     assert.ok(zwo.includes('<IntervalsT Repeat="2"'));
     assert.ok(zwo.includes('&lt;Build&gt;'));
+  });
+
+  check('exportTrainingPlanToIcs emits valid VCALENDAR events across planned weeks', () => {
+    const plan = generateAdaptiveTrainingPlan({
+      goal: { name: 'Gran Fondo Test', type: 'granfondo', sport: 'cycling', distanceKm: 120, elevationM: 1800, planWeeks: 4, sessionsPerWeek: 4, useVitalsAdaptation: true },
+      athlete: { ftp: 250, weightKg: 74, bikeWeightKg: 8.5, age: 35, maxHr: 185, rhrBaseline: 52 },
+      load: { ctl: 45, atl: 42, tsb: 3, acwr: 0.93 },
+      history: { avgWeeklySessions: 4, avgWeeklyDistanceKm: 140, avgWeeklyDurationHrs: 5.5, avgWeeklyAscentM: 1500, longestSessionDistanceKm: 90, longestSessionDurationMin: 210 },
+      vitals: null,
+    });
+    const ics = exportTrainingPlanToIcs(plan, { goalName: 'Gran Fondo Test' });
+    assert.ok(ics.includes('BEGIN:VCALENDAR'));
+    assert.ok(ics.includes('END:VCALENDAR'));
+    assert.ok(ics.includes('BEGIN:VEVENT'));
+    assert.ok(ics.includes('Gran Fondo Test'));
   });
 
   console.log(`📊 Daily Workout & FIT Export tests: ${passed} passed, ${failed} failed.`);

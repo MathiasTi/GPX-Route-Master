@@ -267,7 +267,7 @@ function computeProgressProfile(
     let dt = 0;
     if (hasTime && pts[i].timeMs !== null && pts[i - 1].timeMs !== null) {
       const rawDt = (pts[i].timeMs! - pts[i - 1].timeMs!) / 1000;
-      if (rawDt > 0 && !isRecordingPauseGap(rawDt, dKm * 1000, medianSampleSec)) {
+      if (rawDt > 0 && !isRecordingPauseGap(rawDt, dKm, medianSampleSec)) {
         dt = rawDt;
       }
     }
@@ -503,32 +503,52 @@ export function computeRealClimbTelemetry(
   let gapDistKm = 0;
 
   let pwrSum = 0;
-  let pwrCnt = 0;
+  let pwrWeight = 0;
   let maxPower = 0;
   let hrSum = 0;
-  let hrCnt = 0;
+  let hrWeight = 0;
   let maxHr = 0;
   let cadSum = 0;
-  let cadCnt = 0;
+  let cadWeight = 0;
 
   const halfDistKm = totalDistKm * 0.5;
+  const cadNorm = (raw: number) => (activityType === 'running' && raw < 125 ? raw * 2 : raw);
 
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
-    if (p.power !== null && p.power > 0) {
-      pwrSum += p.power;
-      pwrCnt++;
+    const dtPrev =
+      i > 0 && p.timeMs !== null && pts[i - 1].timeMs !== null
+        ? (p.timeMs! - pts[i - 1].timeMs!) / 1000
+        : medianSampleSec;
+    const dKmStep = i > 0 ? Math.max(0, cumDistsKm[i] - cumDistsKm[i - 1]) : 0;
+    const w =
+      dtPrev > 0 && !isRecordingPauseGap(dtPrev, dKmStep, medianSampleSec)
+        ? Math.min(dtPrev, 15)
+        : 1;
+    if (p.power !== null && p.power >= 0) {
+      pwrSum += p.power * w;
+      pwrWeight += w;
       if (p.power > maxPower) maxPower = p.power;
     }
     if (p.hr !== null) {
-      hrSum += p.hr;
-      hrCnt++;
+      hrSum += p.hr * w;
+      hrWeight += w;
       if (p.hr > maxHr) maxHr = p.hr;
     }
     if (p.cadence !== null) {
-      cadSum += p.cadence;
-      cadCnt++;
+      cadSum += cadNorm(p.cadence) * w;
+      cadWeight += w;
     }
+  }
+
+  // Build 3-point smoothed elevation to suppress GPS vertical jitter for climb GAP & VAM
+  const smoothedEle = new Float64Array(pts.length);
+  for (let i = 0; i < pts.length; i++) {
+    const lo = Math.max(0, i - 1);
+    const hi = Math.min(pts.length - 1, i + 1);
+    let eSum = 0;
+    for (let k = lo; k <= hi; k++) eSum += pts[k].ele;
+    smoothedEle[i] = eSum / (hi - lo + 1);
   }
 
   if (hasRealTimestamps && firstTime !== null && lastTime !== null) {
@@ -538,7 +558,7 @@ export function computeRealClimbTelemetry(
       if (pts[i].timeMs === null || pts[i - 1].timeMs === null) continue;
       const dt = (pts[i].timeMs! - pts[i - 1].timeMs!) / 1000;
       const dKm = Math.max(0, cumDistsKm[i] - cumDistsKm[i - 1]);
-      if (dt > 0 && !isRecordingPauseGap(dt, dKm * 1000, medianSampleSec)) {
+      if (dt > 0 && !isRecordingPauseGap(dt, dKm, medianSampleSec)) {
         movingSec += dt;
         const midKm = (cumDistsKm[i] + cumDistsKm[i - 1]) * 0.5;
         if (midKm <= halfDistKm) {
@@ -549,7 +569,12 @@ export function computeRealClimbTelemetry(
           secondHalfTime += dt;
         }
         if (activityType === 'running' && dKm > 0.001) {
-          const gradeDec = (pts[i].ele - pts[i - 1].ele) / (dKm * 1000);
+          let lo = i - 1;
+          let hi = i;
+          while (lo > 0 && cumDistsKm[hi] - cumDistsKm[lo] < 0.015) lo--;
+          while (hi < pts.length - 1 && cumDistsKm[hi] - cumDistsKm[lo] < 0.015) hi++;
+          const spanM = Math.max(5, (cumDistsKm[hi] - cumDistsKm[lo]) * 1000);
+          const gradeDec = (smoothedEle[hi] - smoothedEle[lo]) / spanM;
           const factor = minettiGapFactor(Math.max(-0.3, Math.min(0.35, gradeDec)));
           gapWeightedTime += dt / Math.max(0.5, factor);
           gapDistKm += dKm;
@@ -580,8 +605,8 @@ export function computeRealClimbTelemetry(
       ? Math.round((climb.ascentMeters / effectiveTimeSec) * 3600)
       : null;
 
-  const actualAvgPowerW = pwrCnt >= 2 ? Math.round(pwrSum / pwrCnt) : null;
-  const actualMaxPowerW = pwrCnt >= 2 ? Math.round(maxPower) : null;
+  const actualAvgPowerW = pwrWeight >= 2 && maxPower > 0 ? Math.round(pwrSum / pwrWeight) : null;
+  const actualMaxPowerW = pwrWeight >= 2 && maxPower > 0 ? Math.round(maxPower) : null;
   let actualWkg: number | null = null;
   let wkgSource: 'power' | 'vam_model' | null = null;
 
@@ -596,9 +621,9 @@ export function computeRealClimbTelemetry(
     }
   }
 
-  const actualAvgHr = hrCnt >= 2 ? Math.round(hrSum / hrCnt) : null;
-  const actualMaxHr = hrCnt >= 2 ? Math.round(maxHr) : null;
-  const actualAvgCadence = cadCnt >= 2 ? Math.round(cadSum / cadCnt) : null;
+  const actualAvgHr = hrWeight >= 2 ? Math.round(hrSum / hrWeight) : null;
+  const actualMaxHr = hrWeight >= 2 ? Math.round(maxHr) : null;
+  const actualAvgCadence = cadWeight >= 2 ? Math.round(cadSum / cadWeight) : null;
 
   let climbingEfficiency: number | null = null;
   let efficiencyUnit: 'W/bpm' | 'VAM/bpm' | null = null;
@@ -897,12 +922,21 @@ export function matchClimbAgainstActivity(
       .map((d) => Math.max(0, d - cumDistsKm[range.startIdx]));
     const matchedDistanceKm = Number(Math.max(0.05, segCumDists[segCumDists.length - 1]).toFixed(2));
 
+    const segSmoothedEle = new Float64Array(segPts.length);
+    for (let i = 0; i < segPts.length; i++) {
+      const lo = Math.max(0, i - 1);
+      const hi = Math.min(segPts.length - 1, i + 1);
+      let sEle = 0;
+      for (let k = lo; k <= hi; k++) sEle += segPts[k].ele;
+      segSmoothedEle[i] = sEle / (hi - lo + 1);
+    }
+
     let rawAscent = 0;
     for (let i = 1; i < segPts.length; i++) {
-      const diff = segPts[i].ele - segPts[i - 1].ele;
+      const diff = segSmoothedEle[i] - segSmoothedEle[i - 1];
       if (diff > 0) rawAscent += diff;
     }
-    const netElevationGain = Math.max(0, segPts[segPts.length - 1].ele - segPts[0].ele);
+    const netElevationGain = Math.max(0, segSmoothedEle[segPts.length - 1] - segSmoothedEle[0]);
     const matchedAscentMeters = Math.round(
       rawAscent > 5 ? Math.max(netElevationGain, rawAscent) : fingerprint.ascentMeters
     );
@@ -930,10 +964,15 @@ export function matchClimbAgainstActivity(
         if (segPts[i].timeMs === null || segPts[i - 1].timeMs === null) continue;
         const dt = (segPts[i].timeMs! - segPts[i - 1].timeMs!) / 1000;
         const dKm = Math.max(0, segCumDists[i] - segCumDists[i - 1]);
-        if (dt > 0 && !isRecordingPauseGap(dt, dKm * 1000, medianSampleSec)) {
+        if (dt > 0 && !isRecordingPauseGap(dt, dKm, medianSampleSec)) {
           mov += dt;
           if (activity.activityType === 'running' && dKm > 0.001) {
-            const gradeDec = (segPts[i].ele - segPts[i - 1].ele) / (dKm * 1000);
+            let lo = i - 1;
+            let hi = i;
+            while (lo > 0 && segCumDists[hi] - segCumDists[lo] < 0.015) lo--;
+            while (hi < segPts.length - 1 && segCumDists[hi] - segCumDists[lo] < 0.015) hi++;
+            const spanM = Math.max(5, (segCumDists[hi] - segCumDists[lo]) * 1000);
+            const gradeDec = (segSmoothedEle[hi] - segSmoothedEle[lo]) / spanM;
             const factor = minettiGapFactor(Math.max(-0.3, Math.min(0.35, gradeDec)));
             gapWeightedTime += dt / Math.max(0.5, factor);
             gapDistKm += dKm;
@@ -958,33 +997,43 @@ export function matchClimbAgainstActivity(
     const vam = effTime && effTime >= 15 && ascentForVam > 5 ? Math.round((ascentForVam / effTime) * 3600) : null;
 
     let pwrSum = 0;
-    let pwrCnt = 0;
+    let pwrWeight = 0;
     let maxPower = 0;
     let hrSum = 0;
-    let hrCnt = 0;
+    let hrWeight = 0;
     let maxHr = 0;
     let cadSum = 0;
-    let cadCnt = 0;
+    let cadWeight = 0;
+    const cadNorm = (raw: number) => (activity.activityType === 'running' && raw < 125 ? raw * 2 : raw);
     for (let i = 0; i < segPts.length; i++) {
       const p = segPts[i];
-      if (p.power !== null && p.power > 0) {
-        pwrSum += p.power;
-        pwrCnt++;
+      const dtPrev =
+        i > 0 && p.timeMs !== null && segPts[i - 1].timeMs !== null
+          ? (p.timeMs! - segPts[i - 1].timeMs!) / 1000
+          : medianSampleSec;
+      const dKmStep = i > 0 ? Math.max(0, segCumDists[i] - segCumDists[i - 1]) : 0;
+      const w =
+        dtPrev > 0 && !isRecordingPauseGap(dtPrev, dKmStep, medianSampleSec)
+          ? Math.min(dtPrev, 15)
+          : 1;
+      if (p.power !== null && p.power >= 0) {
+        pwrSum += p.power * w;
+        pwrWeight += w;
         if (p.power > maxPower) maxPower = p.power;
       }
       if (p.hr !== null) {
-        hrSum += p.hr;
-        hrCnt++;
+        hrSum += p.hr * w;
+        hrWeight += w;
         if (p.hr > maxHr) maxHr = p.hr;
       }
       if (p.cadence !== null) {
-        cadSum += p.cadence;
-        cadCnt++;
+        cadSum += cadNorm(p.cadence) * w;
+        cadWeight += w;
       }
     }
 
-    const avgPowerW = pwrCnt >= 2 ? Math.round(pwrSum / pwrCnt) : null;
-    const maxPowerW = pwrCnt >= 2 ? Math.round(maxPower) : null;
+    const avgPowerW = pwrWeight >= 2 && maxPower > 0 ? Math.round(pwrSum / pwrWeight) : null;
+    const maxPowerW = pwrWeight >= 2 && maxPower > 0 ? Math.round(maxPower) : null;
     const wkg =
       avgPowerW !== null
         ? Number((avgPowerW / weightKg).toFixed(2))
@@ -992,9 +1041,9 @@ export function matchClimbAgainstActivity(
         ? estimateFerrariWkgFromVam(vam, fingerprint.avgGradePercent)
         : null;
 
-    const avgHr = hrCnt >= 2 ? Math.round(hrSum / hrCnt) : null;
-    const maxHrVal = hrCnt >= 2 ? Math.round(maxHr) : null;
-    const avgCadence = cadCnt >= 2 ? Math.round(cadSum / cadCnt) : null;
+    const avgHr = hrWeight >= 2 ? Math.round(hrSum / hrWeight) : null;
+    const maxHrVal = hrWeight >= 2 ? Math.round(maxHr) : null;
+    const avgCadence = cadWeight >= 2 ? Math.round(cadSum / cadWeight) : null;
 
     const progressProfile = computeProgressProfile(segPts, segCumDists, matchedDistanceKm, medianSampleSec);
 

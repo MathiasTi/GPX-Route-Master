@@ -128,8 +128,12 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
   // Helper to format pace in mm:ss min/km
   const formatPace = (secsPerKm: number): string => {
     if (!isFinite(secsPerKm) || secsPerKm <= 0) return '--:--';
-    const m = Math.floor(secsPerKm / 60);
-    const s = Math.round(secsPerKm % 60);
+    let m = Math.floor(secsPerKm / 60);
+    let s = Math.round(secsPerKm % 60);
+    if (s === 60) {
+      m += 1;
+      s = 0;
+    }
     return `${m}:${s < 10 ? '0' : ''}${s} min/km`;
   };
 
@@ -751,7 +755,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
             </div>
           )}
 
-          {canShowPace ? (
+          {canShowPace && (
             <div className="space-y-1.5 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
               <div className="flex justify-between font-bold text-slate-700 dark:text-slate-300">
                 <span className="flex items-center gap-1.5">
@@ -777,12 +781,14 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
                 <span>8:00 min/km</span>
               </div>
             </div>
-          ) : canShowPower ? (
+          )}
+
+          {canShowPower && (zoneView === 'power' || !canShowPace) && (
             <div className="space-y-1.5 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
               <div className="flex justify-between font-bold text-slate-700 dark:text-slate-300">
                 <span className="flex items-center gap-1.5">
                   <Zap className="w-3.5 h-3.5 text-amber-500" />
-                  Schwellenleistung (FTP):
+                  {isRunning ? 'Lauf-Schwelle (rFTPw / Stryd CP):' : 'Schwellenleistung (FTP):'}
                 </span>
                 <span className="font-mono text-amber-600 dark:text-amber-400 font-black tabular-nums">{ftp} Watt</span>
               </div>
@@ -797,11 +803,11 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
               />
               <div className="flex justify-between text-[10px] text-slate-400">
                 <span>100 Watt</span>
-                <span>1-Stunden Maximalleistung</span>
+                <span>{isRunning ? 'Stryd / Garmin CP Schwelle' : '1-Stunden Maximalleistung'}</span>
                 <span>500 Watt</span>
               </div>
             </div>
-          ) : null}
+          )}
         </div>
       </div>
 
@@ -855,7 +861,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
                 <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                   <div 
                     className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.max(2, zone.percent)}%`, backgroundColor: zone.color }}
+                    style={{ width: `${zone.percent > 0 ? Math.min(100, Math.max(2, zone.percent)) : 0}%`, backgroundColor: zone.color }}
                   />
                 </div>
 
@@ -983,7 +989,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
                 <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                   <div 
                     className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.max(2, zone.percent)}%`, backgroundColor: zone.color }}
+                    style={{ width: `${zone.percent > 0 ? Math.min(100, Math.max(2, zone.percent)) : 0}%`, backgroundColor: zone.color }}
                   />
                 </div>
 
@@ -1044,7 +1050,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
                 <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                   <div 
                     className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.max(2, zone.percent)}%`, backgroundColor: zone.color }}
+                    style={{ width: `${zone.percent > 0 ? Math.min(100, Math.max(2, zone.percent)) : 0}%`, backgroundColor: zone.color }}
                   />
                 </div>
 

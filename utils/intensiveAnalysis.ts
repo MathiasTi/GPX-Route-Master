@@ -156,9 +156,10 @@ export function calculateCumulativeDistances(points: GPXPoint[]): number[] {
   let accum = 0;
   return points.map((p, i) => {
     if (i > 0) {
-      accum += calculateDistance(points[i - 1], p);
+      const d = calculateDistance(points[i - 1], p);
+      if (Number.isFinite(d) && d > 0) accum += d;
     }
-    return Number(accum.toFixed(3));
+    return accum;
   });
 }
 
@@ -233,6 +234,10 @@ export function performLocalIntensiveAnalysis(
   let gradeSum = 0;
   let segmentCount = 0;
 
+  let steepestSpanStartKm = 0;
+  let steepestSpanEndKm = 0;
+  let steepestSpanAbsGrade = 0;
+
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
     const p2 = points[i];
@@ -249,8 +254,19 @@ export function performLocalIntensiveAnalysis(
     if (eleDiff > 0) totalAscent += eleDiff;
     else totalDescent += Math.abs(eleDiff);
 
-    const grade = (eleDiff / (segDist * 1000)) * 100;
+    // Compute grade across >= 15m window to avoid GPS micro-step spike > 100%
+    let lo = i - 1;
+    let hi = i;
+    while (lo > 0 && cumDists[hi] - cumDists[lo] < 0.015) lo--;
+    const spanM = (cumDists[hi] - cumDists[lo]) * 1000;
+    const rawGrade = spanM >= 4 ? (((points[hi].ele || 0) - (points[lo].ele || 0)) / spanM) * 100 : 0;
+    const grade = Math.max(-35, Math.min(35, rawGrade));
     if (grade > maxGrade) maxGrade = grade;
+    if (Math.abs(grade) > steepestSpanAbsGrade && spanM >= 15) {
+      steepestSpanAbsGrade = Math.abs(grade);
+      steepestSpanStartKm = Math.max(0, cumDists[lo] - 0.15);
+      steepestSpanEndKm = cumDists[hi] + 0.15;
+    }
     gradeSum += Math.abs(grade);
     segmentCount++;
 
@@ -326,7 +342,7 @@ export function performLocalIntensiveAnalysis(
     const segTimeSec = (segDistKm / speedKmh) * 3600;
     totalMovingSeconds += segTimeSec;
 
-    if (isCycling) {
+    if (isCycling && grade >= -6) {
       totalWorkJoules += targetPower * segTimeSec;
     }
   }
@@ -407,11 +423,12 @@ export function performLocalIntensiveAnalysis(
     curSplitDist += segDist;
     if (eleDiff > 0) curSplitAscent += eleDiff;
 
-    const segTime = (segDist / avgSpeedKmh) * 3600;
+    const segTime = avgSpeedKmh > 0 ? (segDist / avgSpeedKmh) * 3600 : 0;
     curSplitTime += segTime;
 
     if (curSplitDist >= splitIntervalKm || i === points.length - 1) {
-      const splitAvgGrade = curSplitDist > 0 ? Number(((curSplitAscent / (curSplitDist * 1000)) * 100).toFixed(1)) : 0;
+      const netEleDiff = (points[i].ele || 0) - (points[splitStartIdx].ele || 0);
+      const splitAvgGrade = curSplitDist > 0 ? Number(((netEleDiff / (curSplitDist * 1000)) * 100).toFixed(1)) : 0;
       let terrain = isCycling ? 'Flach / Rolleur' : 'Flach / Asphalt/Trail';
       if (splitAvgGrade > 6) terrain = 'Steiler Anstieg';
       else if (splitAvgGrade > 2) terrain = 'Wellig / Ansteigend';
@@ -423,7 +440,7 @@ export function performLocalIntensiveAnalysis(
         splitAscentMeters: Math.round(curSplitAscent),
         splitAvgGradePercent: splitAvgGrade,
         estimatedSplitTimeSeconds: Math.round(curSplitTime),
-        cumulativeTimeSeconds: Math.round((cumDists[i] / totalDist) * totalMovingSeconds),
+        cumulativeTimeSeconds: totalDist > 0 ? Math.round((cumDists[i] / totalDist) * totalMovingSeconds) : 0,
         terrainType: terrain
       });
 
@@ -502,14 +519,14 @@ export function performLocalIntensiveAnalysis(
     });
   }
 
-  // Caution zones & heuristic checks
+  // Caution zones based on actual steepest section on track
   const cautionZones: IntensiveAnalysisResult['cautionZones'] = [];
-  if (steepClimbDist > 0) {
+  if (steepClimbDist > 0 || steepestSpanAbsGrade >= 8) {
     cautionZones.push({
-      kmStart: Math.max(0, Number((totalDist * 0.35).toFixed(1))),
-      kmEnd: Number((totalDist * 0.45).toFixed(1)),
-      reason: isCycling ? 'Steilstufe & kurvige Bergpassage' : 'Steilstufe & anspruchsvolle Trail-Passage',
-      severity: 'medium',
+      kmStart: Number(steepestSpanStartKm.toFixed(1)),
+      kmEnd: Number(Math.min(totalDist, Math.max(steepestSpanStartKm + 0.2, steepestSpanEndKm)).toFixed(1)),
+      reason: `${isCycling ? 'Steilstufe & kurvige Bergpassage' : 'Steilstufe & anspruchsvolle Trail-Passage'} (~${Math.round(steepestSpanAbsGrade)}%)`,
+      severity: steepestSpanAbsGrade >= 14 ? 'high' : 'medium',
       advice: isCycling
         ? 'Vorausschauend fahren, Gegenverkehr und Rollsplitt in Kehren beachten.'
         : 'Vorausschauend laufen, auf Wurzeln, loses Geröll und nasse Passagen achten.'
@@ -542,8 +559,17 @@ export function performLocalIntensiveAnalysis(
     });
   }
 
-  // Halfway point
-  const halfIdx = Math.floor(points.length / 2);
+  // Halfway point by cumulative distance (not array index)
+  const targetHalfDist = rawTotalDist * 0.5;
+  let halfIdx = Math.floor(points.length / 2);
+  let bestHalfDiff = Infinity;
+  for (let i = 0; i < cumDists.length; i++) {
+    const diff = Math.abs(cumDists[i] - targetHalfDist);
+    if (diff < bestHalfDiff) {
+      bestHalfDiff = diff;
+      halfIdx = i;
+    }
+  }
   if (points[halfIdx]) {
     poiRecommendations.push({
       kmLocation: Number((totalDist / 2).toFixed(1)),
@@ -762,8 +788,8 @@ export function computeRealTrackSplits(
   let cumulativeSec = 0;
   let splitGapEquivM = 0;
 
-  let hrSum = 0;
-  let hrCount = 0;
+  let hrWeightedSum = 0;
+  let hrWeightSec = 0;
   let maxHr = 0;
   let powerWeightedSum = 0;
   let powerWeightSec = 0;
@@ -828,7 +854,7 @@ export function computeRealTrackSplits(
       ascentMeters: Math.round(splitAscent),
       descentMeters: Math.round(splitDescent),
       avgGradePercent: gradePct,
-      avgHr: hrCount > 0 ? Math.round(hrSum / hrCount) : undefined,
+      avgHr: hrWeightSec > 0 ? Math.round(hrWeightedSum / hrWeightSec) : undefined,
       maxHr: maxHr > 0 ? Math.round(maxHr) : undefined,
       avgPower: powerWeightSec > 0 ? Math.round(powerWeightedSum / powerWeightSec) : undefined,
       avgCadence: cadenceWeightSec > 0 ? Math.round(cadenceWeightedSum / cadenceWeightSec) : undefined,
@@ -891,9 +917,10 @@ export function computeRealTrackSplits(
     if (eleDiff > 0) splitAscent += eleDiff;
     else splitDescent += Math.abs(eleDiff);
 
-    if (curr.hr && curr.hr > 0) {
-      hrSum += curr.hr;
-      hrCount++;
+    if (curr.hr && Number.isFinite(curr.hr) && curr.hr > 35 && curr.hr < 245) {
+      const w = stepSec > 0 ? stepSec : 1;
+      hrWeightedSum += curr.hr * w;
+      hrWeightSec += w;
       if (curr.hr > maxHr) maxHr = curr.hr;
     }
 
@@ -914,14 +941,16 @@ export function computeRealTrackSplits(
     if (accumDist >= nextSplitTarget) {
       finalizeSplit(accumDist, curr.ele ?? 0);
       splitStartDist = accumDist;
-      nextSplitTarget += intervalKm;
+      while (nextSplitTarget <= accumDist) {
+        nextSplitTarget += intervalKm;
+      }
       splitAscent = 0;
       splitDescent = 0;
       splitTimeSec = 0;
       splitRealTimeCount = 0;
       splitGapEquivM = 0;
-      hrSum = 0;
-      hrCount = 0;
+      hrWeightedSum = 0;
+      hrWeightSec = 0;
       maxHr = 0;
       powerWeightedSum = 0;
       powerWeightSec = 0;

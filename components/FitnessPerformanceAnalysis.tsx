@@ -11,7 +11,7 @@ import {
   XAxis, YAxis, Tooltip, CartesianGrid, Legend, ReferenceLine, ScatterChart, Scatter
 } from 'recharts';
 import { getApiUrl, apiFetch } from '../utils/api';
-import { isCyclingType, isRunningType, isStopWatchType } from '../utils/gpxUtils';
+import { isCyclingType, isEBikeType, isRunningType, isStopWatchType } from '../utils/gpxUtils';
 import { useAppPreferences } from '../utils/appSettings';
 import {
   formatDistance,
@@ -96,7 +96,6 @@ export default function FitnessPerformanceAnalysis({
   const [ftp, setFtp] = useState(initialFtp || 250);
   const [maxHr, setMaxHr] = useState(initialMaxHr || 185);
   const [rhr, setRhr] = useState<number>(rhrBaseline ?? appPrefs.rhrBaseline ?? 55);
-  const [fetchedVitals, setFetchedVitals] = useState<TrainingVitalsSnapshot | null>(null);
 
   useEffect(() => {
     const resolved = rhrBaseline ?? appPrefs.rhrBaseline;
@@ -154,17 +153,6 @@ export default function FitnessPerformanceAnalysis({
 
   const [performanceMetric, setPerformanceMetric] = useState<'speed' | 'hr' | 'both'>('both');
 
-  useEffect(() => {
-    if (isEmbedded || !onClose) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEmbedded, onClose]);
-
   // Sync initialActivities when provided by parent dashboard
   useEffect(() => {
     if (initialActivities && initialActivities.length > 0) {
@@ -182,70 +170,6 @@ export default function FitnessPerformanceAnalysis({
       const result = await response.json();
       if (result.success && result.data && result.data.activities) {
         setActivities(result.data.activities);
-        const rhrRows = Array.isArray(result.data.rhr) ? result.data.rhr.filter((x: any) => Number(x?.rhr) > 0) : [];
-        const sleepRows = Array.isArray(result.data.sleep) ? result.data.sleep.filter((x: any) => Number(x?.duration) > 0) : [];
-        const stressRows = Array.isArray(result.data.stress) ? result.data.stress.filter((x: any) => Number.isFinite(Number(x?.avg_stress))) : [];
-        const stepsRows = Array.isArray(result.data.steps) ? result.data.steps.filter((x: any) => Number(x?.steps) >= 0) : [];
-        if (rhrRows.length > 0 || sleepRows.length > 0 || stressRows.length > 0) {
-          const rhr30 = rhrRows.slice(-30);
-          const rhr7 = rhrRows.slice(-7);
-          const baseRhrVal =
-            rhr30.length > 0
-              ? rhr30.reduce((s: number, d: any) => s + Number(d.rhr), 0) / rhr30.length
-              : effectiveRhr;
-          const rhr7dDelta =
-            rhr7.length > 0
-              ? Number((rhr7.reduce((s: number, d: any) => s + Number(d.rhr), 0) / rhr7.length - baseRhrVal).toFixed(1))
-              : null;
-          const sleep7 = sleepRows.slice(-7);
-          const sleepLatestRow = sleepRows.length > 0 ? sleepRows[sleepRows.length - 1] : null;
-          const sleepHoursLatest =
-            sleepLatestRow && Number(sleepLatestRow.duration) > 0
-              ? Number((Number(sleepLatestRow.duration) / 60).toFixed(1))
-              : null;
-          const sleepScoreLatest =
-            sleepLatestRow && Number(sleepLatestRow.sleep_score ?? sleepLatestRow.sleepScore) > 0
-              ? Math.round(Number(sleepLatestRow.sleep_score ?? sleepLatestRow.sleepScore))
-              : null;
-          const sleepHoursAvg7d =
-            sleep7.length > 0
-              ? Number((sleep7.reduce((s: number, d: any) => s + Number(d.duration), 0) / sleep7.length / 60).toFixed(1))
-              : null;
-          const stress7 = stressRows.slice(-7);
-          const stressLatestRow = stressRows.length > 0 ? stressRows[stressRows.length - 1] : null;
-          const stressLatest =
-            stressLatestRow && Number.isFinite(Number(stressLatestRow.avg_stress))
-              ? Math.round(Number(stressLatestRow.avg_stress))
-              : null;
-          const stressAvg7d =
-            stress7.length > 0
-              ? Math.round(stress7.reduce((s: number, d: any) => s + Number(d.avg_stress), 0) / stress7.length)
-              : null;
-          const steps7 = stepsRows.slice(-7);
-          const stepsAvg7d =
-            steps7.length > 0
-              ? Math.round(steps7.reduce((s: number, d: any) => s + Number(d.steps), 0) / steps7.length)
-              : null;
-          const rhrLatestVal = rhrRows.length > 0 ? Number(rhrRows[rhrRows.length - 1].rhr) : null;
-          const rhrTodayDelta =
-            rhrLatestVal !== null && Number.isFinite(baseRhrVal)
-              ? Number((rhrLatestVal - baseRhrVal).toFixed(1))
-              : null;
-          setFetchedVitals({
-            readinessScore: null,
-            sleepHoursAvg7d,
-            sleepScoreAvg7d: null,
-            sleepHoursLatest,
-            sleepScoreLatest,
-            rhrLatest: rhrLatestVal,
-            rhrBaseline: Math.round(baseRhrVal),
-            rhr7dDelta,
-            rhrTodayDelta,
-            stressAvg7d,
-            stressLatest,
-            stepsAvg7d
-          });
-        }
       } else {
         throw new Error("Fehler beim Verarbeiten der Server-Antwort");
       }
@@ -403,8 +327,13 @@ export default function FitnessPerformanceAnalysis({
       }
 
       const safeDuration = Number.isFinite(Number(act.duration)) && Number(act.duration) > 0 ? Number(act.duration) : 0;
+      const isRunAct = isRunningType(act.type, act.name);
+      const isEbikeAct = isEBikeType(act.type, act.name);
+      const isCogganPowerEligible = isCyclingType(act.type, act.name) && !isRunAct && !isEbikeAct;
       const precomputedPower = act.powerTelemetry?.hasPower ? act.powerTelemetry : null;
-      const hasPower = Boolean(precomputedPower) || powerSamples.length > 5;
+      const hasRawPower = Boolean(precomputedPower) || powerSamples.length > 5;
+      // Gate running wrist power & e-bike motor power out of Coggan cycling NP / FTP TSS / MMP / zones
+      const hasPower = isCogganPowerEligible && hasRawPower;
       const hasHr = hrSamples.length > 5;
       const avgHrSampled = hrSamples.length > 0 ? hrSum / hrSamples.length : 0;
 
@@ -658,7 +587,7 @@ export default function FitnessPerformanceAnalysis({
         isTrack: item.isTrackLibraryItem
       };
     });
-  }, [combinedTrainings]);
+  }, [combinedTrainings, appPrefs.language]);
 
   // Performance trends statistics
   const performanceStats = useMemo(() => {
@@ -745,15 +674,17 @@ export default function FitnessPerformanceAnalysis({
       if (recentHrActs.length > 0 && prevHrActs.length > 0) {
         const recentAvgHr = recentHrActs.reduce((sum, w) => sum + (w.avg_hr || 0), 0) / recentHrActs.length;
         const prevAvgHr = prevHrActs.reduce((sum, w) => sum + (w.avg_hr || 0), 0) / prevHrActs.length;
-        
+        const recentHrAvgSpeed = recentHrActs.reduce((sum, w) => sum + w.speed, 0) / recentHrActs.length;
+        const prevHrAvgSpeed = prevHrActs.reduce((sum, w) => sum + w.speed, 0) / prevHrActs.length;
+
         hrDiff = recentAvgHr - prevAvgHr;
         if (hrDiff > 1.5) hrTrend = 'up';
         else if (hrDiff < -1.5) hrTrend = 'down';
 
-        // Efficiency Factor = Speed / HR
-        const recentEf = recentAvgSpeed / recentAvgHr;
-        const prevEf = prevAvgSpeed / prevAvgHr;
-        
+        // Efficiency Factor = Speed / HR on the exact HR-bearing workout subset
+        const recentEf = recentAvgHr > 0 ? recentHrAvgSpeed / recentAvgHr : 0;
+        const prevEf = prevAvgHr > 0 ? prevHrAvgSpeed / prevAvgHr : 0;
+
         if (prevEf > 0) {
           efficiencyPercent = ((recentEf - prevEf) / prevEf) * 100;
           if (efficiencyPercent > 1) efficiencyTrend = 'up';
@@ -886,7 +817,7 @@ export default function FitnessPerformanceAnalysis({
         endAcwr: parseFloat(endAcwr.toFixed(2))
       };
     }).filter(d => d.date >= bufferCutoffStr);
-  }, [sportFilteredActivities, calculatedActivities]);
+  }, [sportFilteredActivities, calculatedActivities, appPrefs.language]);
 
   // Current Fitness values (post-today balance on last day in timeline)
   const currentFitness = useMemo(() => {
@@ -1002,7 +933,7 @@ export default function FitnessPerformanceAnalysis({
         isRun: peakInfo.isRun
       };
     });
-  }, [sportFilteredActivities, userWeight]);
+  }, [sportFilteredActivities, userWeight, appPrefs.language]);
 
   // Critical Power (CP) & W' (Anaerobic Work Capacity) Monod-Scherrer Regression Model
   const cpModel = useMemo(() => {
@@ -1027,8 +958,9 @@ export default function FitnessPerformanceAnalysis({
       const hrSamples: number[] = act.hrSamples || [];
       const powerSamples: number[] = act.powerSamples || [];
       const isRun = isRunningType(act.type, act.name);
-      // Never mix running wrist-power watts into Cycling Coggan 7-zone buckets
-      const includePowerZones = isRunningView || !isRun;
+      const isEbike = isEBikeType(act.type, act.name);
+      // Never mix running wrist-power or e-bike motor power into Cycling Coggan 7-zone buckets
+      const includePowerZones = !isEbike && (isRunningView || !isRun);
 
       // If no points, split overall duration proportionally
       if (act.pointsCount === 0) {
@@ -1512,7 +1444,7 @@ export default function FitnessPerformanceAnalysis({
                 className={`w-full flex items-center justify-center md:justify-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-black uppercase transition-all cursor-pointer border whitespace-nowrap shrink-0 ${activeTab === 'activities' ? 'bg-amber-500 border-amber-500 text-white shadow-md' : 'bg-white hover:bg-slate-100 dark:bg-slate-800 border-slate-200/50 dark:border-slate-700/50 text-slate-700 dark:text-slate-300'}`}
               >
                 <BarChart2 className="w-4 h-4" />
-                Einzel-Aktivitäten ({activities.length})
+                Einzel-Aktivitäten ({calculatedActivities.length})
               </button>
             </div>
 
@@ -1556,7 +1488,7 @@ export default function FitnessPerformanceAnalysis({
                       </div>
                       <div className="text-2xl font-black text-slate-800 dark:text-white font-mono flex items-baseline gap-1">
                         {currentFitness.ctl}
-                        <span className="text-xs text-slate-400 font-bold">Wurzel</span>
+                        <span className="text-xs text-slate-400 font-bold">TSS/T</span>
                       </div>
                       <p className="text-[9px] text-slate-400 leading-normal mt-1">42-Tage-Durchschnitt der Belastung.</p>
                     </div>
@@ -2483,8 +2415,8 @@ export default function FitnessPerformanceAnalysis({
                           <span className="text-xs font-mono text-slate-400 font-bold">
                             {new Date(selectedActivity.date).toLocaleDateString('de-DE')}
                           </span>
-                          <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-md uppercase border ${selectedActivity.type.toLowerCase().includes('cycle') || selectedActivity.type.toLowerCase().includes('bike') ? 'bg-amber-500/5 text-amber-500 border-amber-500/10' : 'bg-emerald-500/5 text-emerald-500 border-emerald-500/10'}`}>
-                            {selectedActivity.type.toLowerCase().includes('cycle') || selectedActivity.type.toLowerCase().includes('bike') ? '🚴 Radsport' : '🏃 Laufen'}
+                          <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-md uppercase border ${isCyclingType(selectedActivity.type, selectedActivity.name) ? 'bg-amber-500/5 text-amber-500 border-amber-500/10' : 'bg-emerald-500/5 text-emerald-500 border-emerald-500/10'}`}>
+                            {isCyclingType(selectedActivity.type, selectedActivity.name) ? '🚴 Radsport' : '🏃 Laufen'}
                           </span>
                         </div>
                         <h2 className="text-base font-black text-slate-800 dark:text-white mt-1">
@@ -2639,7 +2571,7 @@ export default function FitnessPerformanceAnalysis({
   );
 
   useEffect(() => {
-    if (isEmbedded) return;
+    if (isEmbedded || !onClose) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();

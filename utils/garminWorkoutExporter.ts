@@ -1,4 +1,4 @@
-import { PlannedWorkout, WorkoutStep } from './trainingPlanEngine';
+import { AdaptivePlanResult, PlannedWorkout, WorkoutStep } from './trainingPlanEngine';
 
 export type GarminExportTargetMode = 'auto' | 'power' | 'hr' | 'pace';
 
@@ -40,6 +40,8 @@ function toAsciiSafeName(input: string, maxBytes: number): string {
     .replace(/Ä/g, 'Ae')
     .replace(/Ö/g, 'Oe')
     .replace(/Ü/g, 'Ue')
+    .replace(/ø/g, 'oe')
+    .replace(/Ø/g, 'Oe')
     .replace(/ß/g, 'ss')
     .replace(/–|—/g, '-')
     .replace(/×/g, 'x')
@@ -56,7 +58,11 @@ function writeFixedString(buf: Uint8Array, offset: number, size: number, value: 
   }
 }
 
-function inferStepIntensityCode(stepName: string): number {
+function inferStepIntensityCode(stepName: string, phase?: WorkoutStep['phase']): number {
+  if (phase === 'warmup') return 2;
+  if (phase === 'cooldown') return 3;
+  if (phase === 'recovery') return 4;
+  if (phase === 'work') return 0;
   const lower = (stepName || '').toLowerCase();
   if (lower.includes('warm') || lower.includes('einlauf') || lower.includes('einfahr') || lower.includes('einroll')) {
     return 2; // warmup
@@ -128,7 +134,7 @@ function resolveStepTarget(
   };
 
   const computePaceSpeedBoundsMs = (): [number, number] | null => {
-    if (!step.targetPaceRangeSecKm) return null;
+    if (isRestStep || !step.targetPaceRangeSecKm) return null;
     const slowSecKm = Math.max(step.targetPaceRangeSecKm[0], step.targetPaceRangeSecKm[1], 160);
     const fastSecKm = Math.max(150, Math.min(step.targetPaceRangeSecKm[0], step.targetPaceRangeSecKm[1]));
     const lowMs = Number((1000 / slowSecKm).toFixed(3));
@@ -261,7 +267,7 @@ function buildFitSteps(workout: PlannedWorkout, options: GarminWorkoutExportOpti
         targetValue: 0,
         customTargetLow: target.low,
         customTargetHigh: target.high,
-        intensity: inferStepIntensityCode(step.name),
+        intensity: inferStepIntensityCode(step.name, step.phase),
       });
     }
   }
@@ -455,14 +461,6 @@ export function encodeWorkoutToTcx(workout: PlannedWorkout, options: GarminWorko
 
   const getTcxTargetXml = (step: WorkoutStep, isRest = false) => {
     const resolved = resolveStepTarget(step, options, isRest);
-    if (resolved.powerWatts) {
-      return `        <Target xsi:type="CustomPower_t">
-          <CustomPowerZone xsi:type="CustomPowerZone_t">
-            <Low>${resolved.powerWatts[0]}</Low>
-            <High>${resolved.powerWatts[1]}</High>
-          </CustomPowerZone>
-        </Target>\n`;
-    }
     if (resolved.speedMs) {
       return `        <Target xsi:type="Speed_t">
           <SpeedZone xsi:type="CustomSpeedZone_t">
@@ -479,6 +477,20 @@ export function encodeWorkoutToTcx(workout: PlannedWorkout, options: GarminWorko
             </Low>
             <High xsi:type="HeartRateInBeatsPerMinute_t">
               <Value>${resolved.hrBpm[1]}</Value>
+            </High>
+          </HeartRateZone>
+        </Target>\n`;
+    }
+    if (step.targetHrBpmRange) {
+      const lo = isRest ? Math.max(40, Math.round(step.targetHrBpmRange[0] * 0.78)) : Math.round(step.targetHrBpmRange[0]);
+      const hi = isRest ? Math.max(lo + 5, Math.round(step.targetHrBpmRange[0] * 0.9)) : Math.round(step.targetHrBpmRange[1]);
+      return `        <Target xsi:type="HeartRate_t">
+          <HeartRateZone xsi:type="CustomHeartRateZone_t">
+            <Low xsi:type="HeartRateInBeatsPerMinute_t">
+              <Value>${lo}</Value>
+            </Low>
+            <High xsi:type="HeartRateInBeatsPerMinute_t">
+              <Value>${hi}</Value>
             </High>
           </HeartRateZone>
         </Target>\n`;
@@ -510,7 +522,7 @@ export function encodeWorkoutToTcx(workout: PlannedWorkout, options: GarminWorko
         </Duration>
 ${getTcxTargetXml(step, false)}      </Step>\n`;
 
-        if (step.restDurationMinutes && step.restDurationMinutes > 0) {
+        if (step.restDurationMinutes && step.restDurationMinutes > 0 && r < step.reps - 1) {
           xml += `      <Step xsi:type="Step_t">
         <StepId>${stepId++}</StepId>
         <Name>Pause</Name>
@@ -522,8 +534,8 @@ ${getTcxTargetXml(step, true)}      </Step>\n`;
         }
       }
     } else {
-      const code = inferStepIntensityCode(step.name);
-      const tcxIntensity = code === 2 ? 'Warmup' : code === 3 ? 'Cooldown' : code === 4 || code === 1 ? 'Resting' : 'Active';
+      const code = inferStepIntensityCode(step.name, step.phase);
+      const tcxIntensity = code === 4 || code === 1 ? 'Resting' : 'Active';
       xml += `      <Step xsi:type="Step_t">
         <StepId>${stepId++}</StepId>
         <Name>${xmlEsc(step.name.substring(0, 15))}</Name>
@@ -558,15 +570,19 @@ export function encodeWorkoutToZwo(workout: PlannedWorkout, options: GarminWorko
   for (const step of workout.steps) {
     const durSec = Math.max(15, Math.round(step.durationMinutes * 60));
     const powerRatio = stepFtpRatio(step);
-    const code = inferStepIntensityCode(step.name);
+    const code = inferStepIntensityCode(step.name, step.phase);
 
     if (step.reps && step.reps > 1) {
       const offSec = Math.max(10, Math.round((step.restDurationMinutes ?? 2) * 60));
       body += `    <IntervalsT Repeat="${step.reps}" OnDuration="${durSec}" OffDuration="${offSec}" OnPower="${powerRatio.toFixed(2)}" OffPower="0.50" />\n`;
     } else if (code === 2) {
-      body += `    <Warmup Duration="${durSec}" PowerLow="0.48" PowerHigh="${powerRatio.toFixed(2)}" />\n`;
+      const lowRatio = Math.min(0.48, powerRatio);
+      const highRatio = Math.max(lowRatio, powerRatio);
+      body += `    <Warmup Duration="${durSec}" PowerLow="${lowRatio.toFixed(2)}" PowerHigh="${highRatio.toFixed(2)}" />\n`;
     } else if (code === 3) {
-      body += `    <Cooldown Duration="${durSec}" PowerLow="${powerRatio.toFixed(2)}" PowerHigh="0.45" />\n`;
+      const lowRatio = Math.max(0.45, powerRatio);
+      const highRatio = Math.min(0.45, lowRatio);
+      body += `    <Cooldown Duration="${durSec}" PowerLow="${lowRatio.toFixed(2)}" PowerHigh="${highRatio.toFixed(2)}" />\n`;
     } else {
       body += `    <SteadyState Duration="${durSec}" Power="${powerRatio.toFixed(2)}" />\n`;
     }
@@ -612,4 +628,109 @@ export function downloadWorkoutAsTcx(workout: PlannedWorkout, options: GarminWor
 export function downloadWorkoutAsZwo(workout: PlannedWorkout, options: GarminWorkoutExportOptions): void {
   const xml = encodeWorkoutToZwo(workout, options);
   triggerBlobDownload(new Blob([xml], { type: 'application/xml' }), `${safeFileSlug(workout.title)}.zwo`);
+}
+
+function formatIcsDateLocal(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}${m}${day}T${hh}${mm}00`;
+}
+
+function escapeIcsText(val: string): string {
+  return (val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+const WEEKDAY_OFFSET_FROM_MON: Record<string, number> = {
+  Mo: 0,
+  Di: 1,
+  Mi: 2,
+  Do: 3,
+  Fr: 4,
+  Sa: 5,
+  So: 6,
+};
+
+/**
+ * Exports a multi-week AdaptivePlanResult to RFC 5545 (.ics) calendar events.
+ */
+export function exportTrainingPlanToIcs(
+  plan: AdaptivePlanResult,
+  options: { startDate?: Date; goalName?: string } = {}
+): string {
+  const base = options.startDate ? new Date(options.startDate) : new Date();
+  // Anchor Week 1 Monday (current week Monday if early in week, else next Monday)
+  const day = base.getDay(); // 0=Sun..6=Sat
+  const daysToMon = day === 0 ? 1 : day === 1 ? 0 : 8 - day;
+  const week1Mon = new Date(base.getFullYear(), base.getMonth(), base.getDate() + daysToMon, 8, 0, 0);
+  const stamp = formatIcsDateLocal(new Date()) + 'Z';
+  const goalTitle = options.goalName?.trim() || 'Trainingsplan';
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//GPX Route Master//Adaptive Training Studio//DE',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${escapeIcsText(`GPX Route Master - ${goalTitle}`)}`,
+  ];
+
+  plan.weeks.forEach((week, wIdx) => {
+    week.workouts.forEach((wo, sIdx) => {
+      const dayOffset = WEEKDAY_OFFSET_FROM_MON[wo.dayLabel] ?? sIdx;
+      const start = new Date(
+        week1Mon.getFullYear(),
+        week1Mon.getMonth(),
+        week1Mon.getDate() + wIdx * 7 + dayOffset,
+        8,
+        0,
+        0
+      );
+      const end = new Date(start.getTime() + Math.max(15, wo.estimatedDurationMin) * 60 * 1000);
+      const stepLines = wo.steps.map((st) => {
+        const repPrefix = st.reps && st.reps > 1 ? `${st.reps}x ` : '';
+        const target = st.targetWattsRange
+          ? `${st.targetWattsRange[0]}-${st.targetWattsRange[1]}W`
+          : st.targetHrBpmRange
+            ? `${st.targetHrBpmRange[0]}-${st.targetHrBpmRange[1]}bpm`
+            : '';
+        return `- ${repPrefix}${st.name} (${st.durationMinutes} min${target ? `, ${target}` : ''})`;
+      });
+      const desc = [
+        `Woche ${week.weekNumber} (${week.phase}) · ~${wo.estimatedDurationMin} min · ~${wo.tss} TSS`,
+        wo.description,
+        wo.fuelingSummary ? `Verpflegung: ${wo.fuelingSummary}` : '',
+        '',
+        'Struktur:',
+        ...stepLines,
+      ]
+        .filter((l, i, arr) => l !== '' || (i > 0 && arr[i - 1] !== ''))
+        .join('\n');
+
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:gpxrm-w${week.weekNumber}-s${sIdx}-${dayOffset}@gpxroutemaster`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART:${formatIcsDateLocal(start)}`,
+        `DTEND:${formatIcsDateLocal(end)}`,
+        `SUMMARY:${escapeIcsText(`[W${week.weekNumber}] ${wo.title} (${wo.estimatedDurationMin} min · ${wo.tss} TSS)`)}`,
+        `DESCRIPTION:${escapeIcsText(desc)}`,
+        'END:VEVENT'
+      );
+    });
+  });
+
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+export function downloadTrainingPlanAsIcs(plan: AdaptivePlanResult, goalName?: string): void {
+  const ics = exportTrainingPlanToIcs(plan, { goalName });
+  triggerBlobDownload(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), `${safeFileSlug(goalName || 'Trainingsplan')}.ics`);
 }

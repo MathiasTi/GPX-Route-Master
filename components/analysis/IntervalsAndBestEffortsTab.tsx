@@ -14,6 +14,8 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -54,6 +56,8 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
     [track, activityType, weightKg]
   );
 
+  const isRunningPaceChart = activityType === 'running' && intervalResult.signalUsed !== 'power';
+
   const repChartData = useMemo(() => {
     return intervalResult.intervals.map((rep) => ({
       name: `#${rep.repNumber}`,
@@ -61,8 +65,8 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
       value:
         intervalResult.signalUsed === 'power'
           ? rep.avgPowerW ?? 0
-          : intervalResult.signalUsed === 'gap_speed' && rep.avgGapPaceSecKm
-          ? Number((3600 / rep.avgGapPaceSecKm).toFixed(2))
+          : isRunningPaceChart
+          ? Math.round(rep.avgGapPaceSecKm ?? rep.avgPaceSecKm ?? (rep.avgSpeedKmh > 0 ? 3600 / rep.avgSpeedKmh : 0))
           : rep.avgSpeedKmh,
       avgHr: rep.avgHr,
       deltaFromMeanPct: rep.deltaFromMeanPct,
@@ -73,7 +77,7 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
           ? `${formatPaceSeconds(rep.avgGapPaceSecKm ?? rep.avgPaceSecKm)} /km`
           : `${rep.avgSpeedKmh.toFixed(1)} km/h`
     }));
-  }, [intervalResult, activityType]);
+  }, [intervalResult, activityType, isRunningPaceChart]);
 
   const meanBarVal = useMemo(() => {
     if (repChartData.length === 0) return 0;
@@ -215,51 +219,95 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
               </div>
               <div className="h-44 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={repChartData} margin={{ top: 8, right: 12, left: 0, bottom: 2 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={44}
-                    />
-                    <Tooltip
-                      formatter={(_v: any, _n: any, item: any) => [
-                        `${item?.payload?.displayMetric || ''}${item?.payload?.avgHr ? ` · Ø ${item.payload.avgHr} bpm` : ''}`,
-                        `Intervall ${item?.payload?.name || ''}`
-                      ]}
-                      contentStyle={{
-                        borderRadius: '0.75rem',
-                        border: '1px solid #334155',
-                        backgroundColor: '#0f172a',
-                        color: '#f8fafc',
-                        fontSize: '12px'
-                      }}
-                    />
-                    {meanBarVal > 0 && (
-                      <ReferenceLine y={meanBarVal} stroke="#64748b" strokeDasharray="4 4" />
-                    )}
-                    <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={36}>
-                      {repChartData.map((entry) => (
-                        <Cell
-                          key={entry.name}
-                          fill={
-                            entry.deltaFromMeanPct < -4
-                              ? '#f59e0b'
-                              : entry.deltaFromMeanPct > 2
-                              ? '#10b981'
-                              : '#4f46e5'
-                          }
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
+                  {isRunningPaceChart ? (
+                    <LineChart data={repChartData} margin={{ top: 8, right: 12, left: 0, bottom: 2 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        reversed
+                        domain={['dataMin - 8', 'dataMax + 8']}
+                        tickFormatter={(v) => formatPaceSeconds(Number(v))}
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={46}
+                      />
+                      <Tooltip
+                        formatter={(_v: any, _n: any, item: any) => [
+                          `${item?.payload?.displayMetric || ''}${item?.payload?.avgHr ? ` · Ø ${item.payload.avgHr} bpm` : ''}`,
+                          `Intervall ${item?.payload?.name || ''}`
+                        ]}
+                        contentStyle={{
+                          borderRadius: '0.75rem',
+                          border: '1px solid #334155',
+                          backgroundColor: '#0f172a',
+                          color: '#f8fafc',
+                          fontSize: '12px'
+                        }}
+                      />
+                      {meanBarVal > 0 && (
+                        <ReferenceLine y={meanBarVal} stroke="#64748b" strokeDasharray="4 4" />
+                      )}
+                      <Line
+                        type="monotone"
+                        dataKey="value"
+                        stroke="#4f46e5"
+                        strokeWidth={2.25}
+                        dot={{ r: 4, fill: '#4f46e5' }}
+                      />
+                    </LineChart>
+                  ) : (
+                    <BarChart data={repChartData} margin={{ top: 8, right: 12, left: 0, bottom: 2 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={44}
+                      />
+                      <Tooltip
+                        formatter={(_v: any, _n: any, item: any) => [
+                          `${item?.payload?.displayMetric || ''}${item?.payload?.avgHr ? ` · Ø ${item.payload.avgHr} bpm` : ''}`,
+                          `Intervall ${item?.payload?.name || ''}`
+                        ]}
+                        contentStyle={{
+                          borderRadius: '0.75rem',
+                          border: '1px solid #334155',
+                          backgroundColor: '#0f172a',
+                          color: '#f8fafc',
+                          fontSize: '12px'
+                        }}
+                      />
+                      {meanBarVal > 0 && (
+                        <ReferenceLine y={meanBarVal} stroke="#64748b" strokeDasharray="4 4" />
+                      )}
+                      <Bar dataKey="value" radius={[5, 5, 0, 0]} maxBarSize={36}>
+                        {repChartData.map((entry) => (
+                          <Cell
+                            key={entry.name}
+                            fill={
+                              entry.deltaFromMeanPct < -4
+                                ? '#f59e0b'
+                                : entry.deltaFromMeanPct > 2
+                                ? '#10b981'
+                                : '#4f46e5'
+                            }
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  )}
                 </ResponsiveContainer>
               </div>
             </div>

@@ -1125,18 +1125,19 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     };
   }, [track.points, customMaxHr, capabilities.hasHeartRate]);
 
-  // Downsample profile data for elevation & grade chart with climb mapping
+  // Downsample profile data for elevation & grade chart with exact cumulative distance
   const elevationData = useMemo(() => {
     if (!track.points || track.points.length === 0) return [];
     let accumDist = 0;
     const sampled = [];
     const step = Math.max(1, Math.floor(track.points.length / 150));
 
-    for (let i = 0; i < track.points.length; i += step) {
+    for (let i = 0; i < track.points.length; i++) {
       const p = track.points[i];
       if (i > 0) {
-        accumDist += calculateDistance(track.points[Math.max(0, i - step)], p);
+        accumDist += calculateDistance(track.points[i - 1], p);
       }
+      if (i !== 0 && i % step !== 0 && i !== track.points.length - 1) continue;
       const distKm = Number(accumDist.toFixed(2));
       const ele = p.ele !== undefined ? Math.round(p.ele) : 0;
 
@@ -1172,12 +1173,13 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
   const [pacingSplitKm, setPacingSplitKm] = useState<number>(2.5);
 
   const pacingSim = useMemo(() => {
+    if (activeTab !== 'tactics' || activityType === 'running') return null;
     const crr = subType === 'road' ? 0.004 : subType === 'gravel' ? 0.0065 : 0.009;
-    const cda = activityType === 'running' ? 0.45 : subType === 'road' ? 0.31 : 0.36;
+    const cda = subType === 'road' ? 0.31 : 0.36;
     return runPacingSimulation(track, {
       ftpWatts: customFtp,
       riderWeightKg: customWeight,
-      bikeWeightKg: activityType === 'cycling' ? appPrefs.bikeWeight : 0.8,
+      bikeWeightKg: appPrefs.bikeWeight,
       cda,
       crr,
       windSpeedKmh: pacingWindKmh,
@@ -1185,9 +1187,10 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       strategy: pacingStrategy,
       segmentLengthKm: pacingSplitKm
     });
-  }, [track, customFtp, customWeight, appPrefs.bikeWeight, subType, activityType, pacingWindKmh, pacingIfPct, pacingStrategy, pacingSplitKm]);
+  }, [activeTab, track, customFtp, customWeight, appPrefs.bikeWeight, subType, activityType, pacingWindKmh, pacingIfPct, pacingStrategy, pacingSplitKm]);
 
   const runningPacingSim = useMemo(() => {
+    if (activeTab !== 'tactics' || activityType !== 'running') return null;
     return runRunningPacingSimulation(track, {
       criticalPaceSecKm: runningCsPaceSecKm,
       dPrimeMeters: 200,
@@ -1196,7 +1199,7 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       subType: subType === 'trail' ? 'trail' : 'road',
       segmentLengthKm: pacingSplitKm
     });
-  }, [track, runningCsPaceSecKm, pacingStrategy, runningTargetEffortPct, subType, pacingSplitKm]);
+  }, [activeTab, activityType, track, runningCsPaceSecKm, pacingStrategy, runningTargetEffortPct, subType, pacingSplitKm]);
 
   const handleCopySummary = () => {
     triggerHaptic();
@@ -1759,7 +1762,7 @@ GPX Route Master Pro`;
                     <Activity className="w-4 h-4 text-blue-500" />
                   </div>
                   <div className="text-xl font-black text-slate-900 dark:text-white">
-                    {activityType === 'running' ? (
+                    {activityType === 'running' && runningPacingSim ? (
                       <>
                         {formatPace(analysis.estimatedMovingTimeSeconds, track.distance > 0 ? track.distance : analysis.totalDistanceKm).replace(' min/km', '')} <span className="text-xs font-normal text-slate-400">min/km</span>
                       </>
@@ -1887,7 +1890,7 @@ GPX Route Master Pro`;
                       <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
                         <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">Pa:HR Effizienz</span>
                         <span className="text-sm font-black text-rose-600 dark:text-rose-400">
-                          {runningMetrics.paHrEf.toFixed(2)} m/bpm
+                          {runningMetrics.paHrEf.toFixed(2)} m/min/bpm
                         </span>
                         <span className="font-sans text-[10px] text-slate-400 block">
                           {runningMetrics.hasValidDecoupling && runningMetrics.aerobicDecouplingPct !== null
@@ -2340,7 +2343,7 @@ GPX Route Master Pro`;
                       z.percent > 0 ? (
                         <div
                           key={`stack-${z.id}`}
-                          style={{ width: `${Math.max(2, z.percent)}%`, backgroundColor: z.color }}
+                          style={{ width: `${z.percent > 0 ? Math.min(100, Math.max(2, z.percent)) : 0}%`, backgroundColor: z.color }}
                           className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300"
                           title={`${z.name}: ${z.timeFormatted} (${z.percent}%) • ${z.bpmRange}`}
                         />
@@ -2891,7 +2894,7 @@ GPX Route Master Pro`;
                                 b.sharePct > 0 ? (
                                   <div
                                     key={b.id}
-                                    style={{ width: `${b.sharePct}%`, backgroundColor: b.color }}
+                                    style={{ width: `${Math.min(100, Math.max(0, b.sharePct))}%`, backgroundColor: b.color }}
                                     className="h-full first:rounded-l-full last:rounded-r-full"
                                     title={`${b.label}: ${b.distanceKm} km (${b.sharePct}%)`}
                                   />
@@ -3131,8 +3134,8 @@ GPX Route Master Pro`;
                       </span>
                       <div className="text-sm font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
                         {isRunningMode
-                          ? (track.duration && track.distance > 0
-                              ? formatPace(track.duration, track.distance).replace(' min/km', ' /km')
+                          ? (analysis.estimatedMovingTimeSeconds > 0 && analysis.totalDistanceKm > 0
+                              ? formatPace(analysis.estimatedMovingTimeSeconds, analysis.totalDistanceKm).replace(' min/km', ' /km')
                               : getPaceString(analysis.estimatedAverageSpeedKmh).replace(' min/km', ' /km'))
                           : `${analysis.estimatedAverageSpeedKmh} km/h`}
                       </div>
@@ -3448,7 +3451,7 @@ GPX Route Master Pro`;
 
           {activeTab === 'tactics' && (
             <div className="space-y-6">
-              {activityType === 'running' ? (
+              {activityType === 'running' && runningPacingSim ? (
                 /* Interactive Running GAP, Critical Speed & D'bal Pacing Simulator */
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
@@ -3718,7 +3721,7 @@ GPX Route Master Pro`;
                     </div>
                   )}
                 </div>
-              ) : (
+              ) : pacingSim ? (
               /* Interactive Cycling Pacing & Target Time Simulator (BestBikeSplit Style) */
               <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
@@ -3993,7 +3996,7 @@ GPX Route Master Pro`;
                   </div>
                 )}
               </div>
-              )}
+              ) : null}
 
               <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
                 Taktische Routen-Tipps & Sicherheitshinweise
@@ -4132,7 +4135,11 @@ GPX Route Master Pro`;
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                   <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Ø Brutto-Tempo</div>
                   <div className="text-lg font-black text-slate-900 dark:text-slate-100 font-mono mt-1">
-                    {pauseAnalysis.averageGrossSpeedKmh > 0 ? pauseAnalysis.averageGrossSpeedKmh.toFixed(1) : (analysis.totalDistanceKm / (analysis.estimatedElapsedTimeSeconds / 3600)).toFixed(1)} <span className="text-xs font-normal">km/h</span>
+                    {pauseAnalysis.averageGrossSpeedKmh > 0
+                      ? pauseAnalysis.averageGrossSpeedKmh.toFixed(1)
+                      : analysis.estimatedElapsedTimeSeconds > 0
+                        ? (analysis.totalDistanceKm / (analysis.estimatedElapsedTimeSeconds / 3600)).toFixed(1)
+                        : '0.0'} <span className="text-xs font-normal">km/h</span>
                   </div>
                   <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 mt-0.5">Über Gesamtzeit</div>
                 </div>
@@ -4180,7 +4187,7 @@ GPX Route Master Pro`;
                                   ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                                   : 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
                               }`}>
-                                {p.type === 'stopped' ? 'Standpause / Ampel' : 'Aufzeichnungslücke'}
+                                {p.type === 'stopped' ? (activityType === 'running' ? 'Geh- / Trinkpause' : 'Standpause / Ampel') : 'Aufzeichnungslücke'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-slate-100">

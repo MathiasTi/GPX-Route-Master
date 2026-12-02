@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Calendar,
   ChevronDown,
   ChevronUp,
   Download,
@@ -40,13 +41,17 @@ import {
 } from '../utils/trainingPlanEngine';
 import {
   GarminExportTargetMode,
+  downloadTrainingPlanAsIcs,
   downloadWorkoutAsFit,
   downloadWorkoutAsTcx,
   downloadWorkoutAsZwo,
 } from '../utils/garminWorkoutExporter';
-import { parseGPX } from '../utils/gpxUtils';
+import { detectActivityType, isCyclingType, isEBikeType, isRunningType, parseGPX } from '../utils/gpxUtils';
 import { apiFetch, getApiUrl } from '../utils/api';
 import { WorkoutBuilderPanel } from './training/WorkoutBuilderPanel';
+import { DualSportCoachCards } from './analysis/DualSportCoachCards';
+import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
+import { NumericProfileInput } from './NumericProfileInput';
 
 export interface TrainingStudioUserProfile {
   weight: number;
@@ -302,6 +307,14 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
     ]
   );
 
+  const weeklyPlanHistory = useMemo(
+    () => ({
+      ...studioContext.history,
+      ...studioContext.history.bySport[goalSport],
+    }),
+    [studioContext.history, goalSport]
+  );
+
   // Weekly Adaptive Periodized Plan
   const weeklyPlan = useMemo(
     () =>
@@ -337,7 +350,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
           polarizationClass: studioContext.load.polarizationClass,
           z3GreyZonePct: studioContext.load.z3GreyZonePct,
         },
-        history: studioContext.history,
+        history: weeklyPlanHistory,
         vitals: studioContext.vitals,
       }),
     [
@@ -352,6 +365,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
       tidPreference,
       localFtp,
       studioContext,
+      weeklyPlanHistory,
       userProfile.weight,
       userProfile.bikeWeight,
       localAge,
@@ -359,6 +373,52 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
       localRhr,
     ]
   );
+
+  const dualSportAdvice = useMemo(
+    () =>
+      analyzeDualSportTrainingAdvice({
+        activities: healthData.activities.map((a, idx) => ({
+          id: String(a.id ?? `act-${idx}`),
+          date: a.date,
+          type: a.type,
+          name: a.name || 'Aktivität',
+          distance: Number(a.distance || 0),
+          duration: Number(a.duration || 0),
+          ascent: Number(a.ascent || 0),
+          avg_hr: a.avg_hr ?? undefined,
+        })),
+        athlete: {
+          ftp: localFtp,
+          estimatedFtp: studioContext.ftpReport.recommendedFtp,
+          weightKg: userProfile.weight || 75,
+          age: localAge,
+          maxHr: localMaxHr,
+          rhrBaseline: studioContext.vitals.rhrBaseline || localRhr,
+        },
+        vitals: studioContext.vitals,
+      }),
+    [healthData.activities, localFtp, studioContext.ftpReport.recommendedFtp, studioContext.vitals, userProfile.weight, localAge, localMaxHr, localRhr]
+  );
+
+  const currentWeekAdherence = useMemo(() => {
+    const targetTss = Math.max(0, weeklyPlan.weeks[0]?.targetTss || 0);
+    const targetSessions = Math.max(0, weeklyPlan.weeks[0]?.workouts.length || 0);
+    const now = new Date();
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const dayOffset = (monday.getDay() + 6) % 7;
+    monday.setDate(monday.getDate() - dayOffset);
+    const startYmd = `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, '0')}-${String(monday.getDate()).padStart(2, '0')}`;
+    const completed = studioContext.recentActivities.filter((a) => {
+      if (!a.date || a.date.slice(0, 10) < startYmd) return false;
+      if (isEBikeType(a.type, a.name)) return false;
+      return goalSport === 'running'
+        ? isRunningType(a.type, a.name)
+        : isCyclingType(a.type, a.name) && !isRunningType(a.type, a.name);
+    });
+    const actualTss = Math.round(completed.reduce((s, a) => s + (a.tss || 0), 0));
+    const pct = targetTss > 0 ? Math.min(100, Math.round((actualTss / targetTss) * 100)) : 0;
+    return { actualTss, targetTss, sessionsCount: completed.length, targetSessions, pct };
+  }, [weeklyPlan.weeks, studioContext.recentActivities, goalSport]);
 
   useEffect(() => {
     if (selectedWeekIndex >= weeklyPlan.weeks.length) {
@@ -417,10 +477,12 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
       if (track) {
         const dist = Math.max(5, Math.round((track.distance || 0) * 10) / 10);
         const elev = Math.max(0, Math.round(track.ascent || 0));
+        const detectedSport = detectActivityType(track.points || [], track.name || '', file.name, track.activityType) === 'running' ? 'running' : 'cycling';
         setGoalName(track.name || file.name.replace(/\.gpx$/i, ''));
+        setGoalSport(detectedSport);
         setGoalDistanceKm(dist);
         setGoalElevationM(elev);
-        setGpxUploadNote(`GPX geladen: ${dist} km · ${elev} hm`);
+        setGpxUploadNote(`GPX geladen (${detectedSport === 'running' ? 'Laufen' : 'Radsport'}): ${dist} km · ${elev} hm`);
       }
     } catch {
       setGpxUploadNote('GPX-Datei konnte nicht gelesen werden.');
@@ -437,7 +499,12 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
     onUpdateUserProfile?.(patch);
   };
 
-  const readinessTone = studioContext.vitals.readinessTone || 'slate';
+  const readinessTone: 'emerald' | 'amber' | 'rose' | 'slate' =
+    dailyRec.dailyReadinessScore >= 75
+      ? 'emerald'
+      : dailyRec.dailyReadinessScore >= 45
+        ? 'amber'
+        : 'rose';
   const bbLabel =
     studioContext.vitals.bodyBatterySource === 'manual' ? 'Body Battery' : 'Energie-Res.';
 
@@ -928,17 +995,14 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
 
               {/* Proportional Step Intensity Bar */}
               <div className="h-20 w-full flex items-end gap-px rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-2 overflow-hidden">
-                {primaryVisuals.map((seg, idx) => {
-                  const widthPct = Math.max(0.8, (seg.minutes / primaryVisualTotalMin) * 100);
-                  return (
-                    <div
-                      key={`${seg.label}-${idx}`}
-                      title={`${seg.label} (${formatStepDurationLabel(seg.minutes)})`}
-                      style={{ width: `${widthPct}%`, height: `${seg.heightPct}%` }}
-                      className={`${seg.colorClass} rounded-t-xs min-w-[2px]`}
-                    />
-                  );
-                })}
+                {primaryVisuals.map((seg, idx) => (
+                  <div
+                    key={`${seg.label}-${idx}`}
+                    title={`${seg.label} (${formatStepDurationLabel(seg.minutes)})`}
+                    style={{ flexGrow: Math.max(0.1, seg.minutes), flexBasis: 0, height: `${seg.heightPct}%` }}
+                    className={`${seg.colorClass} rounded-t-xs`}
+                  />
+                ))}
               </div>
 
               {/* Compact Tabular Step List */}
@@ -1147,6 +1211,39 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                 </div>
               </section>
             )}
+
+            <DualSportCoachCards
+              advice={dualSportAdvice}
+              activeSportChoice={dailySport}
+              onSelectSportWorkout={(sport, workout) => openInBuilder(workout, sport)}
+              onExportFit={(workout, sport) =>
+                downloadWorkoutAsFit(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+              onExportTcx={(workout, sport) =>
+                downloadWorkoutAsTcx(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+              onExportZwo={(workout, sport) =>
+                downloadWorkoutAsZwo(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+            />
           </div>
         )}
 
@@ -1173,27 +1270,28 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
 
                 <div>
                   <label className="block text-slate-500 dark:text-slate-400 mb-1">Distanz (km)</label>
-                  <input
-                    type="number"
+                  <NumericProfileInput
                     min={5}
                     max={400}
                     step={0.5}
+                    allowDecimal
                     value={goalDistanceKm}
-                    onChange={(e) => setGoalDistanceKm(Math.max(5, Number(e.target.value) || 10))}
+                    onChange={(val) => setGoalDistanceKm(Math.max(5, val))}
                     className="w-20 px-2.5 py-1.5 font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    ariaLabel="Distanz (km)"
                   />
                 </div>
 
                 <div>
                   <label className="block text-slate-500 dark:text-slate-400 mb-1">Höhenmeter</label>
-                  <input
-                    type="number"
+                  <NumericProfileInput
                     min={0}
                     max={10000}
                     step={50}
                     value={goalElevationM}
-                    onChange={(e) => setGoalElevationM(Math.max(0, Number(e.target.value) || 0))}
+                    onChange={(val) => setGoalElevationM(Math.max(0, val))}
                     className="w-24 px-2.5 py-1.5 font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    ariaLabel="Höhenmeter"
                   />
                 </div>
 
@@ -1229,7 +1327,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                   </select>
                 </div>
 
-                <div className="ml-auto">
+                <div className="ml-auto flex items-center gap-2">
                   <input
                     ref={gpxInputRef}
                     type="file"
@@ -1244,6 +1342,15 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Ziel-GPX
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadTrainingPlanAsIcs(weeklyPlan, goalName)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    title="Trainingsplan als Kalender (.ics) exportieren"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    Kalender (.ics)
                   </button>
                 </div>
               </div>
@@ -1281,6 +1388,30 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                   ))}
                 </div>
               )}
+
+              {/* Current-Week Adherence Tracker */}
+              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    Aktuelle Woche (Mo–Heute · {goalSport === 'running' ? 'Laufen' : 'Radsport'})
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {currentWeekAdherence.actualTss} / {currentWeekAdherence.targetTss} TSS ({currentWeekAdherence.pct}%) · {currentWeekAdherence.sessionsCount}/{currentWeekAdherence.targetSessions} Einheiten
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      currentWeekAdherence.pct >= 80
+                        ? 'bg-emerald-500'
+                        : currentWeekAdherence.pct >= 40
+                          ? 'bg-indigo-500'
+                          : 'bg-amber-500'
+                    }`}
+                    style={{ width: `${Math.min(100, currentWeekAdherence.pct)}%` }}
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Horizontal Week Selector Tabs */}
@@ -1386,6 +1517,39 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                 </div>
               </section>
             )}
+
+            <DualSportCoachCards
+              advice={dualSportAdvice}
+              activeSportChoice={dailySport}
+              onSelectSportWorkout={(sport, workout) => openInBuilder(workout, sport)}
+              onExportFit={(workout, sport) =>
+                downloadWorkoutAsFit(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+              onExportTcx={(workout, sport) =>
+                downloadWorkoutAsTcx(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+              onExportZwo={(workout, sport) =>
+                downloadWorkoutAsZwo(workout, {
+                  sport,
+                  targetMode: exportTargetMode,
+                  ftp: studioContext.effectiveFtp,
+                  maxHr: localMaxHr,
+                  rhr: studioContext.vitals.rhrBaseline || localRhr,
+                })
+              }
+            />
           </div>
         )}
 

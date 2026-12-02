@@ -44,6 +44,31 @@ interface PowerPhysicsTabProps {
   onSelectTrackPoint?: (lat: number, lng: number) => void;
 }
 
+function getSeriesExtent<T>(items: T[], selector: (item: T) => number): { min: number; max: number } {
+  if (items.length === 0) return { min: 0, max: 0 };
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const v = selector(items[i]);
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return {
+    min: Number.isFinite(min) ? min : 0,
+    max: Number.isFinite(max) ? max : 0
+  };
+}
+
+function downsampleSeries<T>(items: T[], maxPoints = 600): T[] {
+  if (items.length <= maxPoints) return items;
+  const step = (items.length - 1) / (maxPoints - 1);
+  const out: T[] = [];
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(items[Math.min(items.length - 1, Math.round(i * step))]);
+  }
+  return out;
+}
+
 export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
   track,
   activityType,
@@ -71,6 +96,12 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
       setBikeWeight(initialBikeWeight);
     }
   }, [initialBikeWeight]);
+  React.useEffect(() => {
+    setRiderWeight(initialWeight);
+  }, [initialWeight]);
+  React.useEffect(() => {
+    setFtpValue(initialFtp);
+  }, [initialFtp]);
   const [hoverWbalIdx, setHoverWbalIdx] = useState<number | null>(null);
 
   // Running parameters (Critical Speed in sec/km & D' in meters)
@@ -200,21 +231,22 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
       const fAero = 0.5 * airDensity * cda * vAir * Math.abs(vAir);
       const pAero = Math.max(0, fAero * v);
 
-      const pTotalWheel = pClimb + pRoll + pAero;
-      const pModeled = grade < -0.04 ? 0 : pTotalWheel / 0.975;
-      const pMech =
-        capabilities.hasNativePower && typeof p2.power === 'number' && Number.isFinite(p2.power)
-          ? p2.power
-          : pModeled;
+      // Gravity assists on mild descents; steep descents (grade < -6%) require zero pedaling work
+      const pTotalWheel = Math.max(0, fClimb * v + pRoll + pAero);
+      const pModeled = grade < -0.06 ? 0 : pTotalWheel / 0.975;
+      const hasNativeSample = capabilities.hasNativePower && typeof p2.power === 'number' && Number.isFinite(p2.power);
+      const pMech = hasNativeSample ? Math.max(0, p2.power as number) : pModeled;
 
-      if (capabilities.hasNativePower && typeof p2.power === 'number') {
-        sumNativeWorkJ += p2.power * dtSec;
+      if (hasNativeSample) {
+        sumNativeWorkJ += Math.max(0, p2.power as number) * dtSec;
         nativeCount++;
       }
 
-      sumWorkClimbJ += pClimb * dtSec;
-      sumWorkAeroJ += pAero * dtSec;
-      sumWorkRollJ += pRoll * dtSec;
+      if (hasNativeSample || pModeled > 0) {
+        sumWorkClimbJ += pClimb * dtSec;
+        sumWorkAeroJ += pAero * dtSec;
+        sumWorkRollJ += pRoll * dtSec;
+      }
 
       const secSteps = Math.max(1, Math.min(30, Math.round(dtSec)));
       for (let s = 0; s < secSteps; s++) {
@@ -409,7 +441,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
               <input
                 type="range"
                 min={80}
-                max={450}
+                max={500}
                 step={10}
                 value={dPrimeMeters}
                 onChange={(e) => setDPrimeMeters(parseInt(e.target.value, 10))}
@@ -418,7 +450,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
               <div className="flex justify-between text-[10px] text-slate-400 font-mono tabular-nums">
                 <span>80 m (Marathonläufer)</span>
                 <span>200 m (Standard)</span>
-                <span>450 m (Bahnsprinter)</span>
+                <span>500 m (Bahnsprinter)</span>
               </div>
             </div>
           </div>
@@ -591,10 +623,13 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
             {/* Interactive D'bal & GAP Speed SVG Chart */}
             {(() => {
               const series = runningMetrics.series;
+              const plotSeries = downsampleSeries(series, 600);
               const maxDist = Math.max(0.1, series[series.length - 1].distanceKm);
-              const minEle = Math.min(...series.map((p) => p.ele));
-              const maxEle = Math.max(minEle + 20, ...series.map((p) => p.ele));
-              const maxGapKmh = Math.max(runningMetrics.criticalSpeedKmh * 1.4, ...series.map((p) => p.gapSpeedKmh));
+              const eleBounds = getSeriesExtent(series, (p) => p.ele);
+              const minEle = eleBounds.min;
+              const maxEle = Math.max(minEle + 20, eleBounds.max);
+              const gapBounds = getSeriesExtent(series, (p) => p.gapSpeedKmh);
+              const maxGapKmh = Math.max(runningMetrics.criticalSpeedKmh * 1.4, gapBounds.max);
 
               const width = 760;
               const height = 175;
@@ -613,16 +648,16 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
               const elePolygon = capabilities.hasRealElevation
                 ? [
                     `${padL},${padT + plotH}`,
-                    ...series.map((p) => `${xForDist(p.distanceKm).toFixed(1)},${yForEle(p.ele).toFixed(1)}`),
+                    ...plotSeries.map((p) => `${xForDist(p.distanceKm).toFixed(1)},${yForEle(p.ele).toFixed(1)}`),
                     `${padL + plotW},${padT + plotH}`
                   ].join(' ')
                 : '';
 
-              const gapPolyline = series
+              const gapPolyline = plotSeries
                 .map((p) => `${xForDist(p.distanceKm).toFixed(1)},${yForSpeed(p.gapSpeedKmh).toFixed(1)}`)
                 .join(' ');
 
-              const dbalPolyline = series
+              const dbalPolyline = plotSeries
                 .map((p) => `${xForDist(p.distanceKm).toFixed(1)},${yForPct(p.dbalPct).toFixed(1)}`)
                 .join(' ');
 
@@ -915,7 +950,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs font-mono tabular-nums">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
                 <span className="font-sans text-[10px] font-bold uppercase text-slate-400 block">Ø Schrittfrequenz</span>
                 <div className="text-lg font-black text-sky-600 dark:text-sky-400 mt-0.5">
@@ -943,6 +978,14 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
                   <span className="font-sans text-[10px] font-bold uppercase text-slate-400 block">Bergauf (&gt;3%)</span>
                   <div className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5">
                     {runningMetrics.uphillCadenceSpm} <span className="text-xs font-sans text-slate-500">spm</span>
+                  </div>
+                </div>
+              )}
+              {runningMetrics.downhillCadenceSpm !== null && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                  <span className="font-sans text-[10px] font-bold uppercase text-slate-400 block">Bergab (&lt;-3%)</span>
+                  <div className="text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
+                    {runningMetrics.downhillCadenceSpm} <span className="text-xs font-sans text-slate-500">spm</span>
                   </div>
                 </div>
               )}
@@ -996,13 +1039,22 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
           <div className="flex items-center gap-2">
             <Zap className="w-5 h-5 text-amber-500" />
             <div>
-              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                Physikalisches Leistungs- &amp; Widerstandsmodell
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  Physikalisches Leistungs- &amp; Widerstandsmodell
+                </h3>
+                {capabilities.isEbike && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    ⚡ E-Bike (Motorunterstützung)
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {capabilities.hasNativePower
-                  ? 'Echte Powermeter-Daten kombiniert mit Steigungs-, Luft- & Rollwiderstand (pausenbereinigt)'
-                  : 'Berechnung nach Newtonschen Gesetzen: Steigungskraft, Luftwiderstand, Rollreibung & W\'bal'}
+                {capabilities.isEbike
+                  ? 'E-Bike-Aktivität erkannt: Motorleistung wird nicht in Coggan-FTP / Fitness-Normen eingerechnet'
+                  : capabilities.hasNativePower
+                    ? 'Echte Powermeter-Daten kombiniert mit Steigungs-, Luft- & Rollwiderstand (pausenbereinigt)'
+                    : 'Berechnung nach Newtonschen Gesetzen: Steigungskraft, Luftwiderstand, Rollreibung & W\'bal'}
               </p>
             </div>
           </div>
@@ -1274,10 +1326,13 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
 
               {wbalAnalysis.series.length > 2 && (() => {
                 const series = wbalAnalysis.series;
+                const plotSeries = downsampleSeries(series, 600);
                 const maxDist = Math.max(0.1, series[series.length - 1].distanceKm);
-                const minEle = Math.min(...series.map(p => p.ele));
-                const maxEle = Math.max(minEle + 20, ...series.map(p => p.ele));
-                const maxPower = Math.max(wbalAnalysis.cpWatts * 1.5, ...series.map(p => p.powerW));
+                const eleBounds = getSeriesExtent(series, p => p.ele);
+                const minEle = eleBounds.min;
+                const maxEle = Math.max(minEle + 20, eleBounds.max);
+                const pwrBounds = getSeriesExtent(series, p => p.powerW);
+                const maxPower = Math.max(wbalAnalysis.cpWatts * 1.5, pwrBounds.max);
 
                 const width = 760;
                 const height = 175;
@@ -1296,16 +1351,16 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
                 const elePolygon = capabilities.hasRealElevation
                   ? [
                       `${padL},${padT + plotH}`,
-                      ...series.map(p => `${xForDist(p.distanceKm).toFixed(1)},${yForEle(p.ele).toFixed(1)}`),
+                      ...plotSeries.map(p => `${xForDist(p.distanceKm).toFixed(1)},${yForEle(p.ele).toFixed(1)}`),
                       `${padL + plotW},${padT + plotH}`
                     ].join(' ')
                   : '';
 
-                const powerPolyline = series
+                const powerPolyline = plotSeries
                   .map(p => `${xForDist(p.distanceKm).toFixed(1)},${yForPower(p.powerW).toFixed(1)}`)
                   .join(' ');
 
-                const wbalPolyline = series
+                const wbalPolyline = plotSeries
                   .map(p => `${xForDist(p.distanceKm).toFixed(1)},${yForPct(p.wbalPct).toFixed(1)}`)
                   .join(' ');
 

@@ -311,23 +311,18 @@ export function clusterRepeatedRoutes(
         (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
       );
 
-      let fastestSpeed = -Infinity;
+      let fastestSpeedRaw = -Infinity;
       let fastestId = chronological[0].id;
-      let bestEfVal = -Infinity;
-      let bestEfId: string | null = null;
 
       const rawAttempts = chronological.map((m) => {
-        const speedKmh = m.durationSec > 0 ? Number(((m.distanceKm / m.durationSec) * 3600).toFixed(1)) : 0;
+        const rawSpeedKmh = m.durationSec > 0 ? (m.distanceKm / m.durationSec) * 3600 : 0;
+        const speedKmh = Number(rawSpeedKmh.toFixed(1));
         const paceSecKm =
           m.sport === 'running' && speedKmh > 2 ? Math.round(3600 / speedKmh) : null;
         const { ef, unit } = computeEfficiencyFactor(m);
-        if (speedKmh > fastestSpeed) {
-          fastestSpeed = speedKmh;
+        if (rawSpeedKmh > fastestSpeedRaw) {
+          fastestSpeedRaw = rawSpeedKmh;
           fastestId = m.id;
-        }
-        if (ef !== null && ef > bestEfVal) {
-          bestEfVal = ef;
-          bestEfId = m.id;
         }
         return {
           activityId: m.id,
@@ -345,6 +340,32 @@ export function clusterRepeatedRoutes(
         };
       });
 
+      // Compare Efficiency Factor strictly within the dominant/latest unit so W/bpm & m/min/bpm never mix
+      const efWithUnit = rawAttempts.filter((a) => a.efficiencyFactor !== null && a.efUnit);
+      const unitCounts = new Map<string, number>();
+      for (const a of efWithUnit) {
+        unitCounts.set(a.efUnit!, (unitCounts.get(a.efUnit!) || 0) + 1);
+      }
+      let dominantEfUnit: string | null = null;
+      let maxUnitCount = 0;
+      for (const [unit, cnt] of unitCounts.entries()) {
+        if (cnt > maxUnitCount || (cnt === maxUnitCount && efWithUnit[efWithUnit.length - 1]?.efUnit === unit)) {
+          maxUnitCount = cnt;
+          dominantEfUnit = unit;
+        }
+      }
+      const consistentEfAttempts = dominantEfUnit
+        ? efWithUnit.filter((a) => a.efUnit === dominantEfUnit)
+        : [];
+      let bestEfVal = -Infinity;
+      let bestEfId: string | null = null;
+      for (const a of consistentEfAttempts) {
+        if (a.efficiencyFactor! > bestEfVal) {
+          bestEfVal = a.efficiencyFactor!;
+          bestEfId = a.activityId;
+        }
+      }
+
       const attempts: RouteClusterAttempt[] = rawAttempts.map((a) => ({
         ...a,
         isPr: a.activityId === fastestId,
@@ -361,7 +382,7 @@ export function clusterRepeatedRoutes(
           ? Number((((last.avgSpeedKmh - first.avgSpeedKmh) / first.avgSpeedKmh) * 100).toFixed(1))
           : null;
 
-      const efAttempts = attempts.filter((a) => a.efficiencyFactor !== null);
+      const efAttempts = consistentEfAttempts;
       const efTrendPct =
         efAttempts.length >= 2 && efAttempts[0].efficiencyFactor! > 0
           ? Number(

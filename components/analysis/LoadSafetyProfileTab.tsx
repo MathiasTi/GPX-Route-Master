@@ -51,14 +51,40 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
     return activities.filter((a) => a.sport === efSportFilter);
   }, [activities, efSportFilter]);
 
+  const scopedDailySeries = useMemo<LongitudinalDailyPoint[]>(() => {
+    if (efSportFilter === 'all' || dailySeries.length === 0) return dailySeries;
+    const tssByDay = new Map<string, number>();
+    for (const act of filteredActivities) {
+      if (!act.date) continue;
+      tssByDay.set(act.date, (tssByDay.get(act.date) || 0) + (Number(act.tss) || 0));
+    }
+    let ctl = 0;
+    let atl = 0;
+    const ctlAlpha = 1 - Math.exp(-1 / 42);
+    const atlAlpha = 1 - Math.exp(-1 / 7);
+    return dailySeries.map((pt) => {
+      const tssDay = tssByDay.get(pt.date) || 0;
+      ctl = ctl + (tssDay - ctl) * ctlAlpha;
+      atl = atl + (tssDay - atl) * atlAlpha;
+      return {
+        date: pt.date,
+        formattedDate: pt.formattedDate,
+        tss: Math.round(tssDay),
+        ctl: Number(ctl.toFixed(1)),
+        atl: Number(atl.toFixed(1)),
+        tsb: Number((ctl - atl).toFixed(1)),
+      };
+    });
+  }, [efSportFilter, dailySeries, filteredActivities]);
+
   const metrics = useMemo(
     () =>
-      computeLongitudinalFitnessMetrics(filteredActivities, dailySeries, {
+      computeLongitudinalFitnessMetrics(filteredActivities, scopedDailySeries, {
         ftp,
         weightKg,
         sportFilter: efSportFilter
       }),
-    [filteredActivities, dailySeries, ftp, weightKg, efSportFilter]
+    [filteredActivities, scopedDailySeries, ftp, weightKg, efSportFilter]
   );
 
   const acwrDisplay = {
@@ -92,6 +118,10 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
   }[metrics.efTrend.direction];
 
   const recentAcwrSeries = useMemo(() => metrics.acwr.series.slice(-60), [metrics.acwr.series]);
+  const acwrYMax = useMemo(() => {
+    const peak = recentAcwrSeries.reduce((mx, d) => Math.max(mx, Number(d.acwr) || 0), 0);
+    return Math.max(2.2, Number((peak * 1.1).toFixed(1)));
+  }, [recentAcwrSeries]);
   const recentEfPoints = useMemo(() => metrics.efTrend.points.slice(-30), [metrics.efTrend.points]);
   const axisBarColors = ['#6366f1', '#0ea5e9', '#16a34a', '#d97706', '#8b5cf6'];
 
@@ -230,7 +260,7 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
                 <ComposedChart data={recentAcwrSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                   <XAxis dataKey="formattedDate" tick={{ fontSize: 10, fill: '#64748b' }} minTickGap={18} />
-                  <YAxis domain={[0, 2.2]} tick={{ fontSize: 10, fill: '#64748b' }} />
+                  <YAxis domain={[0, acwrYMax]} tick={{ fontSize: 10, fill: '#64748b' }} />
                   <Tooltip
                     contentStyle={{
                       borderRadius: '0.75rem',

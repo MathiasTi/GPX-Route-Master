@@ -31,7 +31,7 @@ import { triggerHaptic } from '../../utils/haptics';
 import { resolveTrackCapabilities } from '../../utils/trackTelemetryCapabilities';
 import { computePauseAwareRunningMetrics } from '../../utils/runningMetricsEngine';
 import { computeTrackSportsMetrics, type ClimateCondition } from '../../utils/sportsMetricsEngine';
-import type { RankedClimbAttempt } from '../../utils/climbHistoryMatcher';
+import { computeRealClimbTelemetry, type RankedClimbAttempt } from '../../utils/climbHistoryMatcher';
 import {
   type ReportExportPayload,
   type ReportSectionToggles,
@@ -576,6 +576,18 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
     });
   }, [track.id, customTitle, sessionConditions, athleteNotes, sections]);
 
+  const climbRealTelemetry = useMemo(() => {
+    const map: Record<number, { actualVam?: number | null }> = {};
+    for (const climb of analysis.climbs) {
+      const tel = computeRealClimbTelemetry(climb, track.points, {
+        activityType: effectiveActivity,
+        weightKg
+      });
+      map[climb.index] = { actualVam: tel.actualVam };
+    }
+    return map;
+  }, [analysis.climbs, track.points, effectiveActivity, weightKg]);
+
   const exportPayload = useMemo<ReportExportPayload>(
     () => ({
       track,
@@ -588,6 +600,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
       zoneSummary,
       splits: reportSplits,
       splitIntervalKm: effectiveSplitKm,
+      climbRealTelemetry,
       climbHistoryByIndex,
       sections,
       customTitle,
@@ -609,6 +622,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
       zoneSummary,
       reportSplits,
       effectiveSplitKm,
+      climbRealTelemetry,
       climbHistoryByIndex,
       sections,
       customTitle,
@@ -1306,7 +1320,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
                           {climb.maxGradePercent}%
                         </td>
                         <td className="py-2 px-3 text-right text-indigo-600 dark:text-indigo-400 print:text-indigo-700 font-bold">
-                          {climb.vam} m/h
+                          {climbRealTelemetry[climb.index]?.actualVam ?? climb.vam} m/h
                         </td>
                       </tr>
                     ))}

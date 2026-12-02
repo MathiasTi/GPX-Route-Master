@@ -1,5 +1,10 @@
 import { GPXTrack } from '../types';
-import { calculateDistance, computeActiveTrackStats } from './gpxUtils';
+import {
+  calculateDistance,
+  computeActiveTrackStats,
+  estimateMedianSamplingIntervalSec,
+  isRecordingPauseGap,
+} from './gpxUtils';
 import { minettiGapFactor, formatPaceSeconds } from './runningMetricsEngine';
 
 export type PacingStrategyMode = 'even' | 'variable_climb' | 'negative_split';
@@ -157,139 +162,177 @@ export function runPacingSimulation(
     Number.isFinite(lastTimeMs) &&
     lastTimeMs > firstTimeMs + 60000;
 
+  const medianDtSec = estimateMedianSamplingIntervalSec(points);
   const splits: PacingSegmentSplit[] = [];
   let segStartKm = 0;
   let segStartEle = points[0].ele || 0;
   let segAscent = 0;
   let segDescent = 0;
   let cumDistKm = 0;
+  let actualActiveSec = 0;
   let cumulativeSimSec = 0;
   let totalWorkJoules = 0;
   let sumFourthPowerSec = 0;
   let lastNutritionMarkSec = 0;
+  let microBuffer: Array<{ distKm: number; grade: number }> = [];
+  let microDistKm = 0;
+  let microStartEle = points[0].ele || 0;
 
+  const flushSplit = (endEle: number, endLat: number, endLng: number) => {
+    const currentSegKm = cumDistKm - segStartKm;
+    if (currentSegKm <= 0.05) return;
+    if (microDistKm > 0) {
+      const mGrade = Math.max(-0.28, Math.min(0.28, (endEle - microStartEle) / (microDistKm * 1000)));
+      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microDistKm = 0;
+      microStartEle = endEle;
+    }
+
+    const avgGrade = (endEle - segStartEle) / (currentSegKm * 1000);
+    const avgGradePct = Number((avgGrade * 100).toFixed(1));
+    const progressRatio = cumDistKm / Math.max(0.1, totalTrackKm);
+
+    let terrainType: PacingSegmentSplit['terrainType'] = 'flat';
+    if (avgGradePct >= 2.2) terrainType = 'climb';
+    else if (avgGradePct <= -2.0) terrainType = 'descent';
+
+    const chooseMultiplier = (gPct: number): number => {
+      if (options.strategy === 'variable_climb') {
+        if (gPct >= 7) return 1.13;
+        if (gPct >= 4) return 1.09;
+        if (gPct >= 2) return 1.05;
+        if (gPct <= -4.5) return 0.25;
+        if (gPct <= -2) return 0.62;
+        return 0.96;
+      }
+      if (options.strategy === 'negative_split') {
+        const ramp = 0.94 + 0.12 * progressRatio;
+        if (gPct <= -4.5) return 0.3;
+        if (gPct <= -2) return 0.68 * ramp;
+        return ramp * (gPct >= 2.2 ? 1.04 : 1.0);
+      }
+      if (gPct <= -4.5) return 0.3;
+      if (gPct <= -2) return 0.72;
+      return 1.0;
+    };
+
+    const bins = microBuffer.length > 0 ? microBuffer : [{ distKm: currentSegKm, grade: avgGrade }];
+    let segSimSec = 0;
+    let segWorkJ = 0;
+    let segFourthSec = 0;
+
+    for (const mb of bins) {
+      const mbGradePct = mb.grade * 100;
+      let pW = Math.round(baseTargetPower * chooseMultiplier(mbGradePct));
+      if (pW > cpWatts) {
+        const maxSustainableOverCp = Math.max(cpWatts, cpWatts + (currentWbalJ * 0.65) / 300);
+        pW = Math.round(Math.min(pW, maxSustainableOverCp));
+      }
+      const vMs = solveVelocityMs(pW * 0.972, mb.grade, totalMassKg, cda, crr, headwindMs);
+      const mbSec = Math.max(1, (mb.distKm * 1000) / vMs);
+      segSimSec += mbSec;
+      segWorkJ += pW * mbSec;
+      segFourthSec += Math.pow(pW, 4) * mbSec;
+      if (pW > cpWatts) {
+        currentWbalJ = Math.max(0, currentWbalJ - (pW - cpWatts) * mbSec);
+      } else {
+        const tauW = 546 * Math.exp(-0.01 * Math.max(0, cpWatts - pW)) + 316;
+        currentWbalJ = wPrimeJ - (wPrimeJ - currentWbalJ) * Math.exp(-mbSec / tauW);
+      }
+    }
+
+    const segmentTimeSec = Math.max(1, Math.round(segSimSec));
+    const targetPowerW = Math.round(segWorkJ / Math.max(1, segSimSec));
+    const simulatedSpeedKmh = Number((((currentSegKm * 1000) / segmentTimeSec) * 3.6).toFixed(1));
+    cumulativeSimSec += segmentTimeSec;
+
+    const endWbalPct = Math.max(0, Math.min(100, Math.round((currentWbalJ / wPrimeJ) * 100)));
+    if (endWbalPct < minWbalPct) minWbalPct = endWbalPct;
+
+    totalWorkJoules += segWorkJ;
+    sumFourthPowerSec += segFourthSec;
+
+    const actualCumulativeTimeSec = hasRealTimestamps ? Math.round(actualActiveSec) : null;
+    const timeDeltaSec =
+      actualCumulativeTimeSec !== null ? cumulativeSimSec - actualCumulativeTimeSec : null;
+
+    let nutritionCue: string | null = null;
+    if (cumulativeSimSec - lastNutritionMarkSec >= 1500) {
+      const carbsNow = targetPowerW > ftp * 0.8 ? 30 : 25;
+      nutritionCue = `${carbsNow}g KH (Gel / Drink) + 200ml Wasser`;
+      lastNutritionMarkSec = cumulativeSimSec;
+    }
+
+    splits.push({
+      segmentIndex: splits.length + 1,
+      startKm: Number(segStartKm.toFixed(1)),
+      endKm: Number(cumDistKm.toFixed(1)),
+      distanceKm: Number(currentSegKm.toFixed(2)),
+      startEleM: Math.round(segStartEle),
+      endEleM: Math.round(endEle),
+      ascentM: Math.round(segAscent),
+      descentM: Math.round(segDescent),
+      avgGradePct,
+      terrainType,
+      targetPowerW,
+      targetWkg: Number((targetPowerW / riderWeight).toFixed(2)),
+      targetPctFtp: Math.round((targetPowerW / ftp) * 100),
+      simulatedSpeedKmh,
+      segmentTimeSec,
+      cumulativeTimeSec: cumulativeSimSec,
+      actualCumulativeTimeSec,
+      timeDeltaSec,
+      endWbalPct,
+      nutritionCue,
+      lat: endLat,
+      lng: endLng,
+    });
+
+    segStartKm = cumDistKm;
+    segStartEle = endEle;
+    segAscent = 0;
+    segDescent = 0;
+    microBuffer = [];
+  };
+
+  let lastValidPt = points[0];
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
     const p2 = points[i];
     const dKm = calculateDistance(p1, p2);
     if (!Number.isFinite(dKm) || dKm <= 0) continue;
 
+    if (hasRealTimestamps && p1.time && p2.time) {
+      const t2 = p2.time instanceof Date ? p2.time.getTime() : new Date(p2.time).getTime();
+      const t1 = p1.time instanceof Date ? p1.time.getTime() : new Date(p1.time).getTime();
+      const dt = (t2 - t1) / 1000;
+      if (dt > 0 && !isRecordingPauseGap(dt, dKm, medianDtSec)) {
+        actualActiveSec += dt;
+      }
+    }
+
     cumDistKm += dKm;
-    const dEle = (p2.ele || 0) - (p1.ele || 0);
+    microDistKm += dKm;
+    lastValidPt = p2;
+    const ele2 = p2.ele || 0;
+    const dEle = ele2 - (p1.ele || 0);
     if (dEle > 0) segAscent += dEle;
     else segDescent += Math.abs(dEle);
 
-    const isLastPoint = i === points.length - 1;
-    const currentSegKm = cumDistKm - segStartKm;
+    if (microDistKm >= 0.25) {
+      const mGrade = Math.max(-0.28, Math.min(0.28, (ele2 - microStartEle) / (microDistKm * 1000)));
+      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microDistKm = 0;
+      microStartEle = ele2;
+    }
 
-    if (currentSegKm >= segLenKm || (isLastPoint && currentSegKm > 0.05)) {
-      const endEle = p2.ele || 0;
-      const avgGrade = (endEle - segStartEle) / (currentSegKm * 1000);
-      const avgGradePct = Number((avgGrade * 100).toFixed(1));
-      const progressRatio = cumDistKm / Math.max(0.1, totalTrackKm);
-
-      let terrainType: PacingSegmentSplit['terrainType'] = 'flat';
-      if (avgGradePct >= 2.2) terrainType = 'climb';
-      else if (avgGradePct <= -2.0) terrainType = 'descent';
-
-      // Strategy-dependent target power multiplier
-      let powerMultiplier = 1.0;
-      if (options.strategy === 'variable_climb') {
-        // BestBikeSplit optimal pacing: push harder on climbs where aero penalty is low, recover on descents
-        if (avgGradePct >= 7) powerMultiplier = 1.13;
-        else if (avgGradePct >= 4) powerMultiplier = 1.09;
-        else if (avgGradePct >= 2) powerMultiplier = 1.05;
-        else if (avgGradePct <= -4.5) powerMultiplier = 0.25;
-        else if (avgGradePct <= -2) powerMultiplier = 0.62;
-        else powerMultiplier = 0.96;
-      } else if (options.strategy === 'negative_split') {
-        // Start conservative (-6%), finish strong (+6%)
-        const ramp = 0.94 + 0.12 * progressRatio;
-        if (avgGradePct <= -4.5) powerMultiplier = 0.3;
-        else if (avgGradePct <= -2) powerMultiplier = 0.68 * ramp;
-        else powerMultiplier = ramp * (terrainType === 'climb' ? 1.04 : 1.0);
-      } else {
-        // Even pacing (still coast on steep descents)
-        if (avgGradePct <= -4.5) powerMultiplier = 0.3;
-        else if (avgGradePct <= -2) powerMultiplier = 0.72;
-        else powerMultiplier = 1.0;
-      }
-
-      let targetPowerW = Math.round(baseTargetPower * powerMultiplier);
-      // Guard W'bal so athlete doesn't blow up mid-climb
-      if (targetPowerW > cpWatts) {
-        const maxSustainableOverCp = Math.max(cpWatts, cpWatts + (currentWbalJ * 0.65) / 300);
-        targetPowerW = Math.round(Math.min(targetPowerW, maxSustainableOverCp));
-      }
-
-      const wheelPowerW = targetPowerW * 0.972;
-      const vMs = solveVelocityMs(wheelPowerW, avgGrade, totalMassKg, cda, crr, headwindMs);
-      const simulatedSpeedKmh = Number((vMs * 3.6).toFixed(1));
-      const segmentTimeSec = Math.max(1, Math.round((currentSegKm * 1000) / vMs));
-      cumulativeSimSec += segmentTimeSec;
-
-      // Update W'bal across segment
-      if (targetPowerW > cpWatts) {
-        currentWbalJ = Math.max(0, currentWbalJ - (targetPowerW - cpWatts) * segmentTimeSec);
-      } else {
-        const tauW = 546 * Math.exp(-0.01 * Math.max(0, cpWatts - targetPowerW)) + 316;
-        currentWbalJ = wPrimeJ - (wPrimeJ - currentWbalJ) * Math.exp(-segmentTimeSec / tauW);
-      }
-      const endWbalPct = Math.max(0, Math.min(100, Math.round((currentWbalJ / wPrimeJ) * 100)));
-      if (endWbalPct < minWbalPct) minWbalPct = endWbalPct;
-
-      totalWorkJoules += targetPowerW * segmentTimeSec;
-      sumFourthPowerSec += Math.pow(targetPowerW, 4) * segmentTimeSec;
-
-      let actualCumulativeTimeSec: number | null = null;
-      let timeDeltaSec: number | null = null;
-      if (hasRealTimestamps && firstTimeMs !== null && p2.time) {
-        const ptTimeMs = p2.time instanceof Date ? p2.time.getTime() : new Date(p2.time).getTime();
-        if (Number.isFinite(ptTimeMs) && ptTimeMs >= firstTimeMs) {
-          actualCumulativeTimeSec = Math.round((ptTimeMs - firstTimeMs) / 1000);
-          timeDeltaSec = cumulativeSimSec - actualCumulativeTimeSec;
-        }
-      }
-
-      // Nutrition cue every ~25 minutes or right before a major climb
-      let nutritionCue: string | null = null;
-      if (cumulativeSimSec - lastNutritionMarkSec >= 1500) {
-        const carbsNow = targetPowerW > ftp * 0.8 ? 30 : 25;
-        nutritionCue = `${carbsNow}g KH (Gel / Drink) + 200ml Wasser`;
-        lastNutritionMarkSec = cumulativeSimSec;
-      }
-
-      splits.push({
-        segmentIndex: splits.length + 1,
-        startKm: Number(segStartKm.toFixed(1)),
-        endKm: Number(cumDistKm.toFixed(1)),
-        distanceKm: Number(currentSegKm.toFixed(2)),
-        startEleM: Math.round(segStartEle),
-        endEleM: Math.round(endEle),
-        ascentM: Math.round(segAscent),
-        descentM: Math.round(segDescent),
-        avgGradePct,
-        terrainType,
-        targetPowerW,
-        targetWkg: Number((targetPowerW / riderWeight).toFixed(2)),
-        targetPctFtp: Math.round((targetPowerW / ftp) * 100),
-        simulatedSpeedKmh,
-        segmentTimeSec,
-        cumulativeTimeSec: cumulativeSimSec,
-        actualCumulativeTimeSec,
-        timeDeltaSec,
-        endWbalPct,
-        nutritionCue,
-        lat: p2.lat,
-        lng: p2.lng
-      });
-
-      segStartKm = cumDistKm;
-      segStartEle = endEle;
-      segAscent = 0;
-      segDescent = 0;
+    if (cumDistKm - segStartKm >= segLenKm) {
+      flushSplit(ele2, p2.lat, p2.lng);
     }
   }
+
+  // Flush final partial split even if track ended with stationary duplicate GPS points
+  flushSplit(lastValidPt.ele || 0, lastValidPt.lat, lastValidPt.lng);
 
   const avgTargetPowerW =
     cumulativeSimSec > 0 ? Math.round(totalWorkJoules / cumulativeSimSec) : Math.round(baseTargetPower);
@@ -437,125 +480,174 @@ export function runRunningPacingSimulation(
     Number.isFinite(lastTimeMs) &&
     lastTimeMs > firstTimeMs + 60000;
 
+  const medianDtSec = estimateMedianSamplingIntervalSec(points);
   const splits: RunningPacingSegmentSplit[] = [];
   let segStartKm = 0;
   let segStartEle = points[0].ele || 0;
   let segAscent = 0;
   let segDescent = 0;
   let cumDistKm = 0;
+  let actualActiveSec = 0;
   let cumulativeSimSec = 0;
   let gapEquivDistM = 0;
   let sumFourthMsSec = 0;
   let lastNutritionMarkSec = 0;
+  let microBuffer: Array<{ distKm: number; grade: number }> = [];
+  let microDistKm = 0;
+  let microStartEle = points[0].ele || 0;
 
+  const flushRunSplit = (endEle: number, endLat: number, endLng: number) => {
+    const currentSegKm = cumDistKm - segStartKm;
+    if (currentSegKm <= 0.05) return;
+    if (microDistKm > 0) {
+      const mGrade = Math.max(-0.30, Math.min(0.30, (endEle - microStartEle) / (microDistKm * 1000)));
+      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microDistKm = 0;
+      microStartEle = endEle;
+    }
+
+    const avgGrade = (endEle - segStartEle) / (currentSegKm * 1000);
+    const avgGradePct = Number((avgGrade * 100).toFixed(1));
+    const progressRatio = cumDistKm / Math.max(0.1, totalTrackKm);
+
+    let terrainType: RunningPacingSegmentSplit['terrainType'] = 'flat';
+    if (avgGradePct >= 2.2) terrainType = 'climb';
+    else if (avgGradePct <= -2.0) terrainType = 'descent';
+
+    const chooseEffortMult = (gPct: number): number => {
+      if (options.strategy === 'variable_climb') {
+        if (gPct >= 7) return 1.08;
+        if (gPct >= 3) return 1.04;
+        if (gPct <= -4) return 0.88;
+        if (gPct <= -2) return 0.94;
+        return 1.0;
+      }
+      if (options.strategy === 'negative_split') {
+        const ramp = 0.95 + 0.10 * progressRatio;
+        return ramp * (gPct >= 2.2 ? 1.02 : 1.0);
+      }
+      return 1.0;
+    };
+
+    const bins = microBuffer.length > 0 ? microBuffer : [{ distKm: currentSegKm, grade: avgGrade }];
+    let segSimSec = 0;
+    let segGapEquivM = 0;
+    let segGapMsSum = 0;
+
+    for (const mb of bins) {
+      let targetGapMs = baseTargetGapMs * chooseEffortMult(mb.grade * 100);
+      if (targetGapMs > csMs) {
+        const maxSustainableMs = csMs + (currentDbalM * 0.65) / 240;
+        targetGapMs = Math.min(targetGapMs, maxSustainableMs);
+      }
+      const gFactor = minettiGapFactor(mb.grade);
+      const actualSpeedMs = Math.max(0.85, (targetGapMs / gFactor) * trailPenalty);
+      const mbSec = Math.max(1, (mb.distKm * 1000) / actualSpeedMs);
+      const effectiveGapMs = actualSpeedMs * gFactor;
+
+      segSimSec += mbSec;
+      segGapEquivM += mb.distKm * 1000 * gFactor;
+      segGapMsSum += effectiveGapMs * mbSec;
+      sumFourthMsSec += Math.pow(effectiveGapMs, 4) * mbSec;
+
+      if (effectiveGapMs > csMs) {
+        currentDbalM = Math.max(0, currentDbalM - (effectiveGapMs - csMs) * mbSec);
+      } else {
+        const dV = Math.max(0, csMs - effectiveGapMs);
+        const tauD = 546 * Math.exp(-0.45 * dV) + 316;
+        currentDbalM = dPrimeM - (dPrimeM - currentDbalM) * Math.exp(-mbSec / tauD);
+      }
+    }
+
+    const segmentTimeSec = Math.max(1, Math.round(segSimSec));
+    cumulativeSimSec += segmentTimeSec;
+    gapEquivDistM += segGapEquivM;
+    const avgSegActualMs = (currentSegKm * 1000) / segmentTimeSec;
+    const avgSegGapMs = segGapMsSum / Math.max(1, segSimSec);
+    const simulatedSpeedKmh = Number((avgSegActualMs * 3.6).toFixed(1));
+
+    const endDbalPct = Math.max(0, Math.min(100, Math.round((currentDbalM / dPrimeM) * 100)));
+    if (endDbalPct < minDbalPct) minDbalPct = endDbalPct;
+
+    const actualCumulativeTimeSec = hasRealTimestamps ? Math.round(actualActiveSec) : null;
+    const timeDeltaSec =
+      actualCumulativeTimeSec !== null ? cumulativeSimSec - actualCumulativeTimeSec : null;
+
+    let nutritionCue: string | null = null;
+    if (cumulativeSimSec - lastNutritionMarkSec >= 1800) {
+      nutritionCue = `${avgSegGapMs >= csMs * 0.92 ? 25 : 20}g Gel / KH + 150ml Wasser`;
+      lastNutritionMarkSec = cumulativeSimSec;
+    }
+
+    splits.push({
+      segmentIndex: splits.length + 1,
+      startKm: Number(segStartKm.toFixed(1)),
+      endKm: Number(cumDistKm.toFixed(1)),
+      distanceKm: Number(currentSegKm.toFixed(2)),
+      startEleM: Math.round(segStartEle),
+      endEleM: Math.round(endEle),
+      ascentM: Math.round(segAscent),
+      descentM: Math.round(segDescent),
+      avgGradePct,
+      terrainType,
+      targetGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, avgSegGapMs)),
+      targetFlatPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, avgSegActualMs)),
+      targetEffortPctCs: Math.round((avgSegGapMs / csMs) * 100),
+      simulatedSpeedKmh,
+      segmentTimeSec,
+      cumulativeTimeSec: cumulativeSimSec,
+      actualCumulativeTimeSec,
+      timeDeltaSec,
+      endDbalPct,
+      nutritionCue,
+      lat: endLat,
+      lng: endLng,
+    });
+
+    segStartKm = cumDistKm;
+    segStartEle = endEle;
+    segAscent = 0;
+    segDescent = 0;
+    microBuffer = [];
+  };
+
+  let lastValidPt = points[0];
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
     const p2 = points[i];
     const dKm = calculateDistance(p1, p2);
     if (!Number.isFinite(dKm) || dKm <= 0) continue;
 
+    if (hasRealTimestamps && p1.time && p2.time) {
+      const t2 = p2.time instanceof Date ? p2.time.getTime() : new Date(p2.time).getTime();
+      const t1 = p1.time instanceof Date ? p1.time.getTime() : new Date(p1.time).getTime();
+      const dt = (t2 - t1) / 1000;
+      if (dt > 0 && !isRecordingPauseGap(dt, dKm, medianDtSec)) {
+        actualActiveSec += dt;
+      }
+    }
+
     cumDistKm += dKm;
-    const dEle = (p2.ele || 0) - (p1.ele || 0);
+    microDistKm += dKm;
+    lastValidPt = p2;
+    const ele2 = p2.ele || 0;
+    const dEle = ele2 - (p1.ele || 0);
     if (dEle > 0) segAscent += dEle;
     else segDescent += Math.abs(dEle);
 
-    const isLastPoint = i === points.length - 1;
-    const currentSegKm = cumDistKm - segStartKm;
+    if (microDistKm >= 0.25) {
+      const mGrade = Math.max(-0.30, Math.min(0.30, (ele2 - microStartEle) / (microDistKm * 1000)));
+      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microDistKm = 0;
+      microStartEle = ele2;
+    }
 
-    if (currentSegKm >= segLenKm || (isLastPoint && currentSegKm > 0.05)) {
-      const endEle = p2.ele || 0;
-      const avgGrade = (endEle - segStartEle) / (currentSegKm * 1000);
-      const avgGradePct = Number((avgGrade * 100).toFixed(1));
-      const progressRatio = cumDistKm / Math.max(0.1, totalTrackKm);
-
-      let terrainType: RunningPacingSegmentSplit['terrainType'] = 'flat';
-      if (avgGradePct >= 2.2) terrainType = 'climb';
-      else if (avgGradePct <= -2.0) terrainType = 'descent';
-
-      let effortMultiplier = 1.0;
-      if (options.strategy === 'variable_climb') {
-        if (avgGradePct >= 7) effortMultiplier = 1.08;
-        else if (avgGradePct >= 3) effortMultiplier = 1.04;
-        else if (avgGradePct <= -4) effortMultiplier = 0.88;
-        else if (avgGradePct <= -2) effortMultiplier = 0.94;
-      } else if (options.strategy === 'negative_split') {
-        const ramp = 0.95 + 0.10 * progressRatio;
-        effortMultiplier = ramp * (terrainType === 'climb' ? 1.02 : 1.0);
-      }
-
-      let targetGapMs = baseTargetGapMs * effortMultiplier;
-      if (targetGapMs > csMs) {
-        const maxSustainableMs = csMs + (currentDbalM * 0.65) / 240;
-        targetGapMs = Math.min(targetGapMs, maxSustainableMs);
-      }
-
-      const gFactor = minettiGapFactor(avgGrade);
-      const actualSpeedMs = Math.max(0.85, (targetGapMs / gFactor) * trailPenalty);
-      const simulatedSpeedKmh = Number((actualSpeedMs * 3.6).toFixed(1));
-      const segmentTimeSec = Math.max(1, Math.round((currentSegKm * 1000) / actualSpeedMs));
-      cumulativeSimSec += segmentTimeSec;
-
-      const effectiveGapMs = actualSpeedMs * gFactor;
-      gapEquivDistM += currentSegKm * 1000 * gFactor;
-      sumFourthMsSec += Math.pow(effectiveGapMs, 4) * segmentTimeSec;
-
-      if (effectiveGapMs > csMs) {
-        currentDbalM = Math.max(0, currentDbalM - (effectiveGapMs - csMs) * segmentTimeSec);
-      } else {
-        const dV = Math.max(0, csMs - effectiveGapMs);
-        const tauD = 546 * Math.exp(-0.45 * dV) + 316;
-        currentDbalM = dPrimeM - (dPrimeM - currentDbalM) * Math.exp(-segmentTimeSec / tauD);
-      }
-      const endDbalPct = Math.max(0, Math.min(100, Math.round((currentDbalM / dPrimeM) * 100)));
-      if (endDbalPct < minDbalPct) minDbalPct = endDbalPct;
-
-      let actualCumulativeTimeSec: number | null = null;
-      let timeDeltaSec: number | null = null;
-      if (hasRealTimestamps && firstTimeMs !== null && p2.time) {
-        const ptTimeMs = p2.time instanceof Date ? p2.time.getTime() : new Date(p2.time).getTime();
-        if (Number.isFinite(ptTimeMs) && ptTimeMs >= firstTimeMs) {
-          actualCumulativeTimeSec = Math.round((ptTimeMs - firstTimeMs) / 1000);
-          timeDeltaSec = cumulativeSimSec - actualCumulativeTimeSec;
-        }
-      }
-
-      let nutritionCue: string | null = null;
-      if (cumulativeSimSec - lastNutritionMarkSec >= 1800) {
-        nutritionCue = `${effectiveGapMs >= csMs * 0.92 ? 25 : 20}g Gel / KH + 150ml Wasser`;
-        lastNutritionMarkSec = cumulativeSimSec;
-      }
-
-      splits.push({
-        segmentIndex: splits.length + 1,
-        startKm: Number(segStartKm.toFixed(1)),
-        endKm: Number(cumDistKm.toFixed(1)),
-        distanceKm: Number(currentSegKm.toFixed(2)),
-        startEleM: Math.round(segStartEle),
-        endEleM: Math.round(endEle),
-        ascentM: Math.round(segAscent),
-        descentM: Math.round(segDescent),
-        avgGradePct,
-        terrainType,
-        targetGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, effectiveGapMs)),
-        targetFlatPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, actualSpeedMs)),
-        targetEffortPctCs: Math.round((effectiveGapMs / csMs) * 100),
-        simulatedSpeedKmh,
-        segmentTimeSec,
-        cumulativeTimeSec: cumulativeSimSec,
-        actualCumulativeTimeSec,
-        timeDeltaSec,
-        endDbalPct,
-        nutritionCue,
-        lat: p2.lat,
-        lng: p2.lng,
-      });
-
-      segStartKm = cumDistKm;
-      segStartEle = endEle;
-      segAscent = 0;
-      segDescent = 0;
+    if (cumDistKm - segStartKm >= segLenKm) {
+      flushRunSplit(ele2, p2.lat, p2.lng);
     }
   }
+
+  flushRunSplit(lastValidPt.ele || 0, lastValidPt.lat, lastValidPt.lng);
 
   const avgFlatMs = cumulativeSimSec > 0 ? (cumDistKm * 1000) / cumulativeSimSec : baseTargetGapMs;
   const avgGapMs = cumulativeSimSec > 0 ? gapEquivDistM / cumulativeSimSec : baseTargetGapMs;

@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { X, Trophy, Zap, Heart, Clock, TrendingUp, TrendingDown, ArrowLeftRight, Activity, Percent, Compass, Navigation, Dumbbell, Flame, AlertCircle } from 'lucide-react';
 import { GPXTrack, GPXPoint } from '../types';
-import { calculateDistance, formatPace, getPaceString, computeActiveTrackStats, estimateMedianSamplingIntervalSec, isRecordingPauseGap } from '../utils/gpxUtils';
+import { calculateDistance, formatPace, getPaceString, computeActiveTrackStats, estimateMedianSamplingIntervalSec, isRecordingPauseGap, isRunningType } from '../utils/gpxUtils';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 interface TrackComparisonProps {
@@ -32,6 +32,66 @@ function samplePoints<T>(points: T[], limit: number): T[] {
   return result;
 }
 
+function getMinMax(values: number[]): { min: number; max: number } {
+  if (values.length === 0) return { min: 0, max: 0 };
+  let min = values[0];
+  let max = values[0];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  return { min, max };
+}
+
+function buildComparisonChartSeries(track: GPXTrack | undefined) {
+  if (!track || track.points.length === 0) return [];
+  let currentDist = 0;
+  const medianDtSec = estimateMedianSamplingIntervalSec(track.points);
+
+  const rawSpeeds = track.points.map((p, idx) => {
+    if (idx === 0) return 0;
+    const p1 = track.points[idx - 1];
+    const d = calculateDistance(p1, p);
+    if (p1.time && p.time) {
+      const dt = (new Date(p.time).getTime() - new Date(p1.time).getTime()) / 1000;
+      if (dt > 0 && dt < 120 && !isRecordingPauseGap(dt, d, medianDtSec)) {
+        const s = d / (dt / 3600);
+        if (s > 1 && s < 120) return s;
+      }
+    }
+    return 0;
+  });
+
+  const smoothedSpeeds = rawSpeeds.map((_, i) => {
+    const window = 2;
+    let sum = 0, count = 0;
+    for (let j = Math.max(0, i - window); j <= Math.min(track.points.length - 1, i + window); j++) {
+      if (rawSpeeds[j] > 0) {
+        sum += rawSpeeds[j];
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : 0;
+  });
+
+  const raw = track.points.map((p, idx) => {
+    if (idx > 0) {
+      currentDist += calculateDistance(track.points[idx - 1], p);
+    }
+    const speedValue = smoothedSpeeds[idx] || 0;
+    const paceValue = speedValue > 2 ? 60 / speedValue : 0;
+    return {
+      distance: currentDist,
+      elevation: p.ele || 0,
+      hr: p.hr || 0,
+      power: p.power || 0,
+      speed: speedValue,
+      pace: paceValue
+    };
+  });
+  return samplePoints(raw, 180);
+}
+
 function computeComparisonTrackStats(
   track: GPXTrack | undefined,
   estimatedSpeed: number,
@@ -41,12 +101,13 @@ function computeComparisonTrackStats(
   const points = track.points;
   const elevations = points.filter(p => p.ele !== undefined).map(p => p.ele!);
   const hasElevation = elevations.length > 0;
-  const maxEle = hasElevation ? Math.max(...elevations) : 0;
-  const minEle = hasElevation ? Math.min(...elevations) : 0;
+  const eleBounds = getMinMax(elevations);
+  const maxEle = hasElevation ? eleBounds.max : 0;
+  const minEle = hasElevation ? eleBounds.min : 0;
   const avgEle = hasElevation ? elevations.reduce((a, b) => a + b, 0) / elevations.length : 0;
 
   const hrs = points.filter(p => p.hr !== undefined).map(p => p.hr!);
-  const maxHr = hrs.length > 0 ? Math.max(...hrs) : 0;
+  const maxHr = hrs.length > 0 ? getMinMax(hrs).max : 0;
   const avgHr = hrs.length > 0 ? hrs.reduce((a, b) => a + b, 0) / hrs.length : 0;
 
   const cadences = points.filter(p => p.cadence !== undefined && p.cadence > 0).map(p => p.cadence!);
@@ -83,10 +144,10 @@ function computeComparisonTrackStats(
       ? (activeStats.hasTimestamps && activeStats.pauseDurationSeconds > 0 && activeStats.activeDurationSeconds > 0 && track.duration >= activeStats.grossElapsedSeconds - 2
           ? activeStats.activeDurationSeconds
           : track.duration)
-      : (activeStats.activeDurationSeconds || (effectiveDistance / estimatedSpeed) * 3600);
+      : (activeStats.activeDurationSeconds || (effectiveDistance / Math.max(1, estimatedSpeed)) * 3600);
 
   const avgSpeed = durationSecs > 0 ? (effectiveDistance / (durationSecs / 3600)) : estimatedSpeed;
-  const maxSpeed = speedPoints.length > 0 ? Math.max(...speedPoints) : Math.max(avgSpeed * 1.5, 25);
+  const maxSpeed = speedPoints.length > 0 ? getMinMax(speedPoints).max : Math.max(avgSpeed * 1.5, 25);
 
   const rawTrackCalories = Number((track as any).calories || 0);
   const calories = Number.isFinite(rawTrackCalories) && rawTrackCalories > 0 ? Math.round(rawTrackCalories) : null;
@@ -121,107 +182,16 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
   const stats2 = useMemo(() => computeComparisonTrackStats(track2, estimatedSpeed, userWeight), [track2, estimatedSpeed, userWeight]);
 
   // Detailed sport modalities identification
-  const isRun1 = track1?.activityType === 'running';
-  const isRun2 = track2?.activityType === 'running';
+  const isRun1 = Boolean(track1 && isRunningType(track1.activityType, track1.name));
+  const isRun2 = Boolean(track2 && isRunningType(track2.activityType, track2.name));
   const isBothRunning = Boolean(isRun1 && isRun2);
   const isBothCycling = Boolean(!isRun1 && !isRun2);
   const isMixedComparison = Boolean(track1 && track2 && isRun1 !== isRun2);
   const isRunningComp = Boolean(isRun1 || isRun2);
 
-  // Compute sampled chart records
-  const chartData1 = useMemo(() => {
-    if (!track1) return [];
-    let currentDist = 0;
-    
-    const rawSpeeds = track1.points.map((p, idx) => {
-      if (idx === 0) return 0;
-      const p1 = track1.points[idx - 1];
-      const d = calculateDistance(p1, p);
-      if (p1.time && p.time) {
-        const dt = (new Date(p.time).getTime() - new Date(p1.time).getTime()) / 1000;
-        if (dt > 0 && dt < 120) {
-          return d / (dt / 3600);
-        }
-      }
-      return 0;
-    });
-
-    const smoothedSpeeds = rawSpeeds.map((_, i) => {
-      const window = 2;
-      let sum = 0, count = 0;
-      for (let j = Math.max(0, i - window); j <= Math.min(track1.points.length - 1, i + window); j++) {
-        if (rawSpeeds[j] !== undefined) {
-          sum += rawSpeeds[j];
-          count++;
-        }
-      }
-      return count > 0 ? sum / count : 0;
-    });
-
-    const raw = track1.points.map((p, idx) => {
-      if (idx > 0) {
-        currentDist += calculateDistance(track1.points[idx - 1], p);
-      }
-      const speedValue = smoothedSpeeds[idx] || 0;
-      const paceValue = speedValue > 2 ? 60 / speedValue : 0;
-      return {
-        distance: currentDist,
-        elevation: p.ele || 0,
-        hr: p.hr || 0,
-        power: p.power || 0,
-        speed: speedValue,
-        pace: paceValue
-      };
-    });
-    return samplePoints(raw, 180);
-  }, [track1]);
-
-  const chartData2 = useMemo(() => {
-    if (!track2) return [];
-    let currentDist = 0;
-
-    const rawSpeeds = track2.points.map((p, idx) => {
-      if (idx === 0) return 0;
-      const p1 = track2.points[idx - 1];
-      const d = calculateDistance(p1, p);
-      if (p1.time && p.time) {
-        const dt = (new Date(p.time).getTime() - new Date(p1.time).getTime()) / 1000;
-        if (dt > 0 && dt < 120) {
-          return d / (dt / 3600);
-        }
-      }
-      return 0;
-    });
-
-    const smoothedSpeeds = rawSpeeds.map((_, i) => {
-      const window = 2;
-      let sum = 0, count = 0;
-      for (let j = Math.max(0, i - window); j <= Math.min(track2.points.length - 1, i + window); j++) {
-        if (rawSpeeds[j] !== undefined) {
-          sum += rawSpeeds[j];
-          count++;
-        }
-      }
-      return count > 0 ? sum / count : 0;
-    });
-
-    const raw = track2.points.map((p, idx) => {
-      if (idx > 0) {
-        currentDist += calculateDistance(track2.points[idx - 1], p);
-      }
-      const speedValue = smoothedSpeeds[idx] || 0;
-      const paceValue = speedValue > 2 ? 60 / speedValue : 0;
-      return {
-        distance: currentDist,
-        elevation: p.ele || 0,
-        hr: p.hr || 0,
-        power: p.power || 0,
-        speed: speedValue,
-        pace: paceValue
-      };
-    });
-    return samplePoints(raw, 180);
-  }, [track2]);
+  // Compute sampled chart records (shared DRY pause-aware helper)
+  const chartData1 = useMemo(() => buildComparisonChartSeries(track1), [track1]);
+  const chartData2 = useMemo(() => buildComparisonChartSeries(track2), [track2]);
 
   // Unified overlay charts for comparative overlay
   const unifiedChartData = useMemo(() => {
@@ -267,8 +237,12 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
 
   const formatPaceDecimal = (paceDecimal: number | undefined) => {
     if (!paceDecimal || paceDecimal === Infinity || paceDecimal <= 0) return '--:--';
-    const mins = Math.floor(paceDecimal);
-    const secs = Math.round((paceDecimal - mins) * 60);
+    let mins = Math.floor(paceDecimal);
+    let secs = Math.round((paceDecimal - mins) * 60);
+    if (secs === 60) {
+      mins += 1;
+      secs = 0;
+    }
     return `${mins}:${secs < 10 ? '0' : ''}${secs}/km`;
   };
 
@@ -414,7 +388,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                 >
                   {tracks.map(t => (
                     <option key={t.id} value={t.id} disabled={t.id === track2Id}>
-                      {t.name} ({t.distance.toFixed(1)} km - {t.activityType === 'running' ? '🏃 Laufen' : '🚴 Rad'})
+                      {t.name} ({t.distance.toFixed(1)} km - {isRunningType(t.activityType, t.name) ? '🏃 Laufen' : '🚴 Rad'})
                     </option>
                   ))}
                 </select>
@@ -432,7 +406,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                 >
                   {tracks.map(t => (
                     <option key={t.id} value={t.id} disabled={t.id === track1Id}>
-                      {t.name} ({t.distance.toFixed(1)} km - {t.activityType === 'running' ? '🏃 Laufen' : '🚴 Rad'})
+                      {t.name} ({t.distance.toFixed(1)} km - {isRunningType(t.activityType, t.name) ? '🏃 Laufen' : '🚴 Rad'})
                     </option>
                   ))}
                 </select>

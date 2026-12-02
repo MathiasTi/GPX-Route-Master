@@ -7,7 +7,7 @@ import {
   computeRunningPaceTargets,
   formatPaceMinPerKm,
 } from './trainingPlanEngine';
-import { isCyclingType, isRunningType, isStopWatchType } from './gpxUtils';
+import { isCyclingType, isEBikeType, isRunningType, isStopWatchType, isStrictRunningType } from './gpxUtils';
 
 export type DailySportChoice = 'auto' | 'running' | 'cycling';
 export type DailyTimeBudgetMin = 'auto' | 30 | 45 | 60 | 90 | 120;
@@ -204,6 +204,46 @@ function toLocalDayKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+function parseLocalDateMs(raw: string): number {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return NaN;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T12:00:00` : trimmed;
+  return new Date(iso).getTime();
+}
+
+function shiftCalendarDays(ref: Date, deltaDays: number): Date {
+  return new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + deltaDays, 12, 0, 0);
+}
+
+function computeStepWeightedTss(steps: WorkoutStep[], sport: 'running' | 'cycling', fallbackFtp: number): number {
+  let totalMin = 0;
+  let weightedPower4 = 0;
+  let weightedHr2 = 0;
+  const safeFtp = Math.max(80, fallbackFtp || 250);
+
+  for (const st of steps) {
+    const reps = st.reps && st.reps > 1 ? st.reps : 1;
+    const workMin = st.durationMinutes * reps;
+    const restMin = st.restDurationMinutes && reps > 1 ? st.restDurationMinutes * (reps - 1) : 0;
+    const stepIf =
+      sport === 'cycling' && (st.targetFtpPercent || st.targetWattsRange)
+        ? st.targetFtpPercent
+          ? st.targetFtpPercent / 100
+          : ((st.targetWattsRange![0] + st.targetWattsRange![1]) / 2) / safeFtp
+        : st.targetHrrPercent
+          ? Math.max(0.45, Math.min(1.14, st.targetHrrPercent / 88))
+          : 0.68;
+
+    totalMin += workMin + restMin;
+    weightedPower4 += workMin * Math.pow(stepIf, 4) + restMin * Math.pow(0.5, 4);
+    weightedHr2 += workMin * stepIf * stepIf + restMin * 0.5 * 0.5;
+  }
+
+  const denom = Math.max(1, totalMin);
+  const effIf = sport === 'cycling' ? Math.pow(weightedPower4 / denom, 0.25) : Math.sqrt(weightedHr2 / denom);
+  return Math.max(8, Math.round((denom / 60) * effIf * effIf * 100));
+}
+
 function computeTotalWorkoutMinutes(steps: WorkoutStep[]): number {
   return Math.round(
     steps.reduce((sum, st) => {
@@ -254,6 +294,7 @@ function buildDailyWorkout(params: {
   isHillyGoal: boolean;
   headlineReason: string;
   vo2Protocol?: 'ronnestad' | 'seiler';
+  tidPreference?: TrainingTidPreference;
 }): PlannedWorkout {
   const {
     sport,
@@ -267,6 +308,7 @@ function buildDailyWorkout(params: {
     isHillyGoal,
     headlineReason,
     vo2Protocol = 'ronnestad',
+    tidPreference = 'adaptive',
   } = params;
 
   const meta = LEVEL_META[level];
@@ -275,6 +317,7 @@ function buildDailyWorkout(params: {
 
   const makeStep = (cfg: {
     name: string;
+    phase?: WorkoutStep['phase'];
     durationMinutes: number;
     reps?: number;
     restDurationMinutes?: number;
@@ -295,6 +338,7 @@ function buildDailyWorkout(params: {
 
     return {
       name: cfg.name,
+      phase: cfg.phase,
       durationMinutes: Math.max(0.25, Math.round(cfg.durationMinutes * 100) / 100),
       reps: cfg.reps,
       restDurationMinutes: cfg.restDurationMinutes,
@@ -330,6 +374,7 @@ function buildDailyWorkout(params: {
     steps = [
       makeStep({
         name: 'Aktive Z1 Erholung (oder Pause)',
+        phase: 'recovery',
         durationMinutes: flushMin,
         ftpPct: 48,
         hrrLow: 0.45,
@@ -349,6 +394,7 @@ function buildDailyWorkout(params: {
     steps = [
       makeStep({
         name: 'Einrollen / Einlaufen (Z1)',
+        phase: 'warmup',
         durationMinutes: warmupMin,
         ftpPct: 52,
         hrrLow: 0.50,
@@ -357,6 +403,7 @@ function buildDailyWorkout(params: {
       }),
       makeStep({
         name: 'Lockeres Grundtempo (Z1–Z2)',
+        phase: 'work',
         durationMinutes: mainBudget,
         ftpPct: 60,
         hrrLow: 0.56,
@@ -365,6 +412,7 @@ function buildDailyWorkout(params: {
       }),
       makeStep({
         name: 'Ausfahren / Auslaufen',
+        phase: 'cooldown',
         durationMinutes: cooldownMin,
         ftpPct: 48,
         hrrLow: 0.48,
@@ -374,23 +422,30 @@ function buildDailyWorkout(params: {
     ];
   } else if (level === 'endurance') {
     category = 'endurance';
-    const includeStrides = mainBudget >= 28;
+    const isPyramidalTempo = tidPreference === 'pyramidal' && mainBudget >= 30;
+    const includeStrides = !isPyramidalTempo && mainBudget >= 28;
+    const tempoReserveMin = isPyramidalTempo ? Math.min(18, Math.round(mainBudget * 0.3)) : 0;
     const stridesReserveMin = includeStrides ? 4 : 0;
-    const ga1Min = Math.max(15, mainBudget - stridesReserveMin);
+    const ga1Min = Math.max(15, mainBudget - stridesReserveMin - tempoReserveMin);
     title =
-      sport === 'cycling'
-        ? includeStrides
-          ? `Durability GA1 + 4×20s Antritte (${targetTotalMin} Min)`
-          : `Stabile GA1 Grundlagenfahrt (${targetTotalMin} Min)`
-        : includeStrides
-          ? `GA1 Grundlage + 4×20s Steigerungen (${targetTotalMin} Min)`
-          : `Ruhiger GA1 Ausdauerlauf (${targetTotalMin} Min)`;
+      isPyramidalTempo
+        ? `Pyramidale Basis + GA2-Tempo (${targetTotalMin} Min)`
+        : sport === 'cycling'
+          ? includeStrides
+            ? `Durability GA1 + 4×20s Antritte (${targetTotalMin} Min)`
+            : `Stabile GA1 Grundlagenfahrt (${targetTotalMin} Min)`
+          : includeStrides
+            ? `GA1 Grundlage + 4×20s Steigerungen (${targetTotalMin} Min)`
+            : `Ruhiger GA1 Ausdauerlauf (${targetTotalMin} Min)`;
     description =
-      'Strikter Fettstoffwechsel- und Kapillarisierungsreiz im sauberen Zone-2-Korridor (keine Grey-Zone-Beschleunigungen), abgeschlossen mit kurzen neuromuskulären Reizen.';
+      isPyramidalTempo
+        ? 'Ausdauerblock mit kontrolliertem Tempoteil (GA2/Z3) im pyramidalen Belastungsaufbau.'
+        : 'Strikter Fettstoffwechsel- und Kapillarisierungsreiz im sauberen Zone-2-Korridor (keine Grey-Zone-Beschleunigungen), abgeschlossen mit kurzen neuromuskulären Reizen.';
     scientificBasis = 'Seiler 80/20 & Maunder Durability (2021) · Mitochondriale Dichte + Lauf-/Trittökonomie';
     steps = [
       makeStep({
         name: 'Warm-up (Z1–Z2)',
+        phase: 'warmup',
         durationMinutes: warmupMin,
         ftpPct: 56,
         hrrLow: 0.54,
@@ -399,16 +454,31 @@ function buildDailyWorkout(params: {
       }),
       makeStep({
         name: 'Aerobe Grundlage GA1 (Z2)',
+        phase: 'work',
         durationMinutes: ga1Min,
         ftpPct: 67,
         hrrLow: 0.62,
         hrrHigh: 0.71,
         paceSecKm: runningPaces.easySecKm,
       }),
+      ...(isPyramidalTempo
+        ? [
+            makeStep({
+              name: 'Kontrolliertes GA2-Tempo (Z3)',
+              phase: 'work',
+              durationMinutes: tempoReserveMin,
+              ftpPct: 80,
+              hrrLow: 0.73,
+              hrrHigh: 0.79,
+              paceSecKm: runningPaces.marathonSecKm,
+            }),
+          ]
+        : []),
       ...(includeStrides
         ? [
             makeStep({
               name: sport === 'cycling' ? 'Neuromuskuläre Antritte (20s)' : 'Steigerungsläufe (20s)',
+              phase: 'work',
               durationMinutes: 0.33,
               reps: 4,
               restDurationMinutes: 0.75,
@@ -421,6 +491,7 @@ function buildDailyWorkout(params: {
         : []),
       makeStep({
         name: 'Cool-down (Z1)',
+        phase: 'cooldown',
         durationMinutes: cooldownMin,
         ftpPct: 50,
         hrrLow: 0.50,
@@ -429,6 +500,8 @@ function buildDailyWorkout(params: {
       }),
     ];
   } else if (level === 'threshold') {
+    const thresholdFtp = tidPreference === 'polarized' ? 95 : 91;
+    const threshTitle = tidPreference === 'polarized' ? 'Polarisierte LT2-Schwelle' : 'Norwegische LT2-Schwelle';
     if (sport === 'cycling' && isHillyGoal) {
       category = 'climbing';
       const restMin = 1.5;
@@ -467,12 +540,13 @@ function buildDailyWorkout(params: {
       const restMin = 1.5;
       const workMin = targetTotalMin <= 40 ? 6 : 8;
       const reps = Math.max(2, Math.min(5, Math.floor((mainBudget + restMin) / (workMin + restMin))));
-      title = `Norwegische LT2-Schwelle ${reps}×${workMin}m`;
-      description = `Kontrolliertes Schwellenvolumen bei 89–93% FTP (${effectiveFtp} W Basis) mit kurzen 90s-Rollpausen im 2.5–3.5 mmol/L Laktat-Korridor.`;
+      title = `${threshTitle} ${reps}×${workMin}m`;
+      description = `Kontrolliertes Schwellenvolumen bei ${thresholdFtp - 2}–${thresholdFtp + 2}% FTP (${effectiveFtp} W Basis) mit kurzen 90s-Rollpausen im 2.5–3.5 mmol/L Laktat-Korridor.`;
       scientificBasis = 'Norwegisches LT2-Modell (Tjelta / Casado 2022) · Maximale mitochondriale Anpassung ohne Ausbrennen';
       steps = [
         makeStep({
           name: 'Warm-up (GA1 Progressiv)',
+          phase: 'warmup',
           durationMinutes: warmupMin,
           ftpPct: 60,
           hrrLow: 0.56,
@@ -480,15 +554,17 @@ function buildDailyWorkout(params: {
         }),
         makeStep({
           name: 'LT2 Kontroll-Schwelle (Z4)',
+          phase: 'work',
           durationMinutes: workMin,
           reps,
           restDurationMinutes: restMin,
-          ftpPct: 91,
-          hrrLow: 0.79,
-          hrrHigh: 0.87,
+          ftpPct: thresholdFtp,
+          hrrLow: 0.80,
+          hrrHigh: 0.88,
         }),
         makeStep({
           name: 'Cool-down (Z1)',
+          phase: 'cooldown',
           durationMinutes: cooldownMin,
           ftpPct: 52,
           hrrLow: 0.50,
@@ -711,6 +787,7 @@ function buildDailyWorkout(params: {
     const coolIdx = Math.max(1, steps.length - 1);
     const aerobPad = makeStep({
       name: sport === 'cycling' ? 'Aerobe GA1-Verlängerung (Z2)' : 'Ruhiges GA1-Auslaufen (Z2)',
+      phase: 'work',
       durationMinutes: extraAerobMin,
       ftpPct: 65,
       hrrLow: 0.60,
@@ -721,13 +798,14 @@ function buildDailyWorkout(params: {
   }
 
   const totalMin = Math.max(15, computeTotalWorkoutMinutes(steps));
-  const tss = Math.max(12, Math.round((totalMin / 60) * meta.targetIf * meta.targetIf * 100));
+  const tss = computeStepWeightedTss(steps, sport, effectiveFtp);
+  const effectiveIf = Math.max(0.45, Math.min(1.2, Math.sqrt(tss / (Math.max(0.2, totalMin / 60) * 100))));
   const estWorkoutSpeed =
     sport === 'cycling'
       ? Math.max(16, estSpeedKmh * (level === 'threshold' || level === 'vo2max' ? 1.03 : 0.9))
       : 3600 / (level === 'threshold' ? runningPaces.thresholdSecKm : runningPaces.easySecKm);
   const targetDistanceKm = Number(((totalMin / 60) * estWorkoutSpeed).toFixed(1));
-  const fuelingSummary = formatDailyFuelingSummary(totalMin, meta.targetIf, sport);
+  const fuelingSummary = formatDailyFuelingSummary(totalMin, effectiveIf, sport);
 
   return {
     dayLabel: 'Heute',
@@ -756,34 +834,50 @@ export function getWorkoutStepVisuals(
   const safeMaxHr = Math.max(120, maxHr || 185);
   const safeRhr = Math.max(35, Math.min(safeMaxHr - 30, rhr || 55));
 
-  const classifyPctToStyle = (intensityNorm: number, isRest: boolean): { heightPct: number; colorClass: string } => {
-    if (isRest || intensityNorm < 0.58) return { heightPct: 28, colorClass: 'bg-sky-400 dark:bg-sky-500' };
-    if (intensityNorm < 0.72) return { heightPct: 48, colorClass: 'bg-emerald-500' };
-    if (intensityNorm < 0.85) return { heightPct: 68, colorClass: 'bg-amber-400 dark:bg-amber-500' };
-    if (intensityNorm < 0.98) return { heightPct: 86, colorClass: 'bg-orange-500' };
+  const classifyPctToStyle = (
+    intensityNorm: number,
+    isRest: boolean,
+    isHrrScale: boolean
+  ): { heightPct: number; colorClass: string } => {
+    if (isRest) return { heightPct: 28, colorClass: 'bg-sky-400 dark:bg-sky-500' };
+    if (isHrrScale) {
+      if (intensityNorm < 0.58) return { heightPct: 28, colorClass: 'bg-sky-400 dark:bg-sky-500' };
+      if (intensityNorm < 0.72) return { heightPct: 48, colorClass: 'bg-emerald-500' };
+      if (intensityNorm < 0.80) return { heightPct: 68, colorClass: 'bg-amber-400 dark:bg-amber-500' };
+      if (intensityNorm < 0.88) return { heightPct: 86, colorClass: 'bg-orange-500' };
+      return { heightPct: 100, colorClass: 'bg-rose-500' };
+    }
+    if (intensityNorm < 0.56) return { heightPct: 28, colorClass: 'bg-sky-400 dark:bg-sky-500' };
+    if (intensityNorm < 0.76) return { heightPct: 48, colorClass: 'bg-emerald-500' };
+    if (intensityNorm < 0.90) return { heightPct: 68, colorClass: 'bg-amber-400 dark:bg-amber-500' };
+    if (intensityNorm < 1.05) return { heightPct: 86, colorClass: 'bg-orange-500' };
     return { heightPct: 100, colorClass: 'bg-rose-500' };
   };
 
-  const getNormIntensity = (step: WorkoutStep): number => {
+  const getNormIntensity = (step: WorkoutStep): { value: number; isHrrScale: boolean } => {
     if (sport === 'cycling' && (step.targetFtpPercent || step.targetWattsRange)) {
       const pct = step.targetFtpPercent
         ? step.targetFtpPercent / 100
         : ((step.targetWattsRange![0] + step.targetWattsRange![1]) / 2) / safeFtp;
-      return Math.max(0.4, Math.min(1.25, pct));
+      return { value: Math.max(0.4, Math.min(1.25, pct)), isHrrScale: false };
     }
-    if (step.targetHrrPercent) return step.targetHrrPercent / 100;
+    if (step.targetHrrPercent) return { value: step.targetHrrPercent / 100, isHrrScale: true };
     if (step.targetHrBpmRange) {
       const mid = (step.targetHrBpmRange[0] + step.targetHrBpmRange[1]) / 2;
-      return (mid - safeRhr) / Math.max(30, safeMaxHr - safeRhr);
+      return { value: (mid - safeRhr) / Math.max(30, safeMaxHr - safeRhr), isHrrScale: true };
     }
-    if (step.targetHrPercent) return step.targetHrPercent / 100;
-    return 0.65;
+    if (step.targetHrPercent) return { value: step.targetHrPercent / 100, isHrrScale: true };
+    return { value: 0.65, isHrrScale: true };
   };
 
   for (const step of workout.steps) {
     const reps = step.reps && step.reps > 1 ? step.reps : 1;
     const norm = getNormIntensity(step);
-    const visual = classifyPctToStyle(norm, step.name.toLowerCase().includes('erhol'));
+    const visual = classifyPctToStyle(
+      norm.value,
+      step.phase === 'recovery' || step.name.toLowerCase().includes('erhol'),
+      norm.isHrrScale
+    );
     if (reps > 1) {
       for (let r = 0; r < reps; r++) {
         segments.push({
@@ -832,9 +926,9 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
 
   // 1. Inspect recent 14 days of activities
   const validRecent = (recentActivities || [])
-    .filter((a) => a && a.date && !isStopWatchType(a.type))
+    .filter((a) => a && a.date && !isStopWatchType(a.type) && !isEBikeType(a.type, a.name))
     .map((a) => {
-      const ts = new Date(a.date).getTime();
+      const ts = parseLocalDateMs(a.date);
       return { ...a, ts };
     })
     .filter((a) => Number.isFinite(a.ts) && a.ts <= nowMs + 6 * 3600 * 1000 && nowMs - a.ts <= 14 * 86400 * 1000)
@@ -859,8 +953,7 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
   let daysSinceLastSession: number | null = null;
 
   const todayKey = toLocalDayKey(now);
-  const yesterdayDate = new Date(nowMs - 86400 * 1000);
-  const yesterdayKey = toLocalDayKey(yesterdayDate);
+  const yesterdayKey = toLocalDayKey(shiftCalendarDays(now, -1));
   const activeDayKeys = new Set<string>();
 
   for (const act of validRecent) {
@@ -880,8 +973,8 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
       last48hTss += actTss;
     }
 
-    const isRun = isRunningType(act.type, act.name);
-    const isBike = isCyclingType(act.type, act.name);
+    const isRun = isStrictRunningType(act.type, act.name);
+    const isBike = !isRunningType(act.type, act.name) && isCyclingType(act.type, act.name);
 
     if (diffHours <= 7 * 24) {
       if (isRun) last7dRunSessions++;
@@ -902,7 +995,7 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
 
   let consecutiveTrainingDays = 0;
   for (let dOffset = activeDayKeys.has(todayKey) ? 0 : 1; dOffset <= 14; dOffset++) {
-    const checkKey = toLocalDayKey(new Date(nowMs - dOffset * 86400 * 1000));
+    const checkKey = toLocalDayKey(shiftCalendarDays(now, -dOffset));
     if (activeDayKeys.has(checkKey)) {
       consecutiveTrainingDays++;
     } else {
@@ -935,9 +1028,9 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
     }
   }
 
-  // 3. Score + Transparent Factors + Intensity Cap
+  // 3. Score + Transparent Factors + Intensity Cap (start from neutral base to avoid double-penalizing vitals)
   const factors: DailyFactorAssessment[] = [];
-  let score = vitals?.readinessScore ?? (load.tsb >= 5 ? 84 : load.tsb >= -10 ? 78 : 64);
+  let score = 86 + (load.tsb >= 5 ? 3 : load.tsb <= -15 ? -4 : 0);
   let hardCap: DailyIntensityLevel = 'vo2max';
   const limitReasons: string[] = [];
 
@@ -1218,6 +1311,7 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
     estSpeedKmh,
     isHillyGoal,
     headlineReason,
+    tidPreference: input.tidPreference,
   });
 
   // Build helpful 1-click alternatives
@@ -1246,6 +1340,7 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
         isHillyGoal,
         headlineReason: 'Bewährte Langintervall-Alternative (Seiler) zur 30/15s-Mikrointervall-Struktur.',
         vo2Protocol: 'seiler',
+        tidPreference: input.tidPreference,
       }),
     });
   }
@@ -1256,8 +1351,9 @@ export function suggestDailyWorkout(input: DailyWorkoutInput): DailyWorkoutRecom
   if (gentlerLevel !== level || input.timeBudgetMin === 'auto') {
     const altLevel = gentlerLevel === level ? 'easy' : gentlerLevel;
     const altMeta = LEVEL_META[altLevel];
+    const altPrefix = level === 'rest' && altLevel === 'easy' ? 'Aktive Alternative' : 'Sanftere Option';
     alternatives.push({
-      label: `Sanftere Option: ${altMeta.zoneBadge}`,
+      label: `${altPrefix}: ${altMeta.zoneBadge}`,
       sport: resolvedSport,
       intensityLevel: altLevel,
       zoneBadge: altMeta.zoneBadge,

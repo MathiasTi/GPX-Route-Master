@@ -65,7 +65,7 @@ export interface CpModelEstimate {
   curvePoints: Array<{
     durationSec: number;
     label: string;
-    actualWatts: number;
+    actualWatts: number | null;
     modeledWatts: number;
     aerobicWatts: number;
     anaerobicWatts: number;
@@ -136,6 +136,7 @@ export function computeTrackWbal(
   // Match detection state (a "match" is a sustained effort > CP that burns >= 16% of W' or >= 2.5 kJ)
   const matches: WbalMatch[] = [];
   let inMatch = false;
+  let belowCpGapSec = 0;
   let matchStartIdx = 0;
   let matchStartKm = 0;
   let matchDurationSec = 0;
@@ -219,10 +220,12 @@ export function computeTrackWbal(
 
     if (i > 0) {
       if (!isPauseGap && powerW > cpWatts) {
-        const excessJ = (powerW - cpWatts) * dt;
+        const workDt = Math.min(dt, 15);
+        const excessJ = (powerW - cpWatts) * workDt;
         currentWbalJ = Math.max(0, currentWbalJ - excessJ);
-        timeAboveCpSec += dt;
+        timeAboveCpSec += workDt;
         workAboveCpJ += excessJ;
+        belowCpGapSec = 0;
 
         if (!inMatch) {
           inMatch = true;
@@ -234,8 +237,8 @@ export function computeTrackWbal(
           matchBurnedJ = 0;
           matchMinWbalPct = (currentWbalJ / wPrimeJoules) * 100;
         }
-        matchDurationSec += dt;
-        matchWeightedPowerSum += powerW * dt;
+        matchDurationSec += workDt;
+        matchWeightedPowerSum += powerW * workDt;
         if (powerW > matchPeakPower) matchPeakPower = powerW;
         matchBurnedJ += excessJ;
         const pctNow = (currentWbalJ / wPrimeJoules) * 100;
@@ -245,34 +248,39 @@ export function computeTrackWbal(
         const recPower = isPauseGap ? 0 : powerW;
         const dCp = Math.max(0, cpWatts - recPower);
         const tauW = 546 * Math.exp(-0.01 * dCp) + 316;
-        const effectiveRecDt = isPauseGap ? Math.min(dt, 1800) : dt;
+        const effectiveRecDt = isPauseGap ? Math.min(dt, 1800) : Math.min(dt, 60);
         currentWbalJ = wPrimeJoules - (wPrimeJoules - currentWbalJ) * Math.exp(-effectiveRecDt / tauW);
         currentWbalJ = Math.min(wPrimeJoules, Math.max(0, currentWbalJ));
 
         if (inMatch) {
-          // Close match if recovery or pause occurs
-          const minBurnThresholdJ = Math.max(2500, wPrimeJoules * 0.16);
-          if (matchBurnedJ >= minBurnThresholdJ && matchDurationSec >= 10) {
-            const startPt = points[matchStartIdx] || pt;
-            matches.push({
-              id: `match-${matches.length + 1}-${matchStartIdx}`,
-              matchNumber: matches.length + 1,
-              startIndex: matchStartIdx,
-              endIndex: i - 1,
-              startKm: Number(matchStartKm.toFixed(2)),
-              endKm: Number(cumDistKm.toFixed(2)),
-              durationSec: Math.round(matchDurationSec),
-              avgPowerW: Math.round(matchWeightedPowerSum / Math.max(1, matchDurationSec)),
-              peakPowerW: Math.round(matchPeakPower),
-              joulesBurned: Math.round(matchBurnedJ),
-              kjBurned: Number((matchBurnedJ / 1000).toFixed(1)),
-              pctWPrimeBurned: Math.round((matchBurnedJ / wPrimeJoules) * 100),
-              minWbalPct: Math.max(0, Math.round(matchMinWbalPct)),
-              lat: startPt.lat,
-              lng: startPt.lng
-            });
+          belowCpGapSec += dt;
+          // Tolerate micro-dips <= 5s below CP on continuous rides; close immediately on pause
+          if (isPauseGap || belowCpGapSec > 5) {
+            const minBurnThresholdJ = Math.max(2500, wPrimeJoules * 0.16);
+            if (matchBurnedJ >= minBurnThresholdJ && matchDurationSec >= 10) {
+              const startPt = points[matchStartIdx] || pt;
+              const endKmVal = isPauseGap ? cumDistKm : Math.max(matchStartKm, cumDistKm - distStepKm);
+              matches.push({
+                id: `match-${matches.length + 1}-${matchStartIdx}`,
+                matchNumber: matches.length + 1,
+                startIndex: matchStartIdx,
+                endIndex: i - 1,
+                startKm: Number(matchStartKm.toFixed(2)),
+                endKm: Number(endKmVal.toFixed(2)),
+                durationSec: Math.round(matchDurationSec),
+                avgPowerW: Math.round(matchWeightedPowerSum / Math.max(1, matchDurationSec)),
+                peakPowerW: Math.round(matchPeakPower),
+                joulesBurned: Math.round(matchBurnedJ),
+                kjBurned: Number((matchBurnedJ / 1000).toFixed(1)),
+                pctWPrimeBurned: Math.round((matchBurnedJ / wPrimeJoules) * 100),
+                minWbalPct: Math.max(0, Math.round(matchMinWbalPct)),
+                lat: startPt.lat,
+                lng: startPt.lng
+              });
+            }
+            inMatch = false;
+            belowCpGapSec = 0;
           }
-          inMatch = false;
         }
       }
     }
@@ -401,7 +409,7 @@ export function estimateCriticalPowerFromBests(
         ssRes += Math.pow(actualW - predW, 2);
       }
       if (ssTot > 0) {
-        rSquared = Math.max(0.75, Math.min(0.999, Number((1 - ssRes / ssTot).toFixed(3))));
+        rSquared = Math.max(0, Math.min(0.999, Number((1 - ssRes / ssTot).toFixed(3))));
       }
     }
   }
@@ -451,7 +459,7 @@ export function estimateCriticalPowerFromBests(
     return {
       durationSec: d.durationSec,
       label: d.label,
-      actualWatts: found && found.watts > 0 ? Math.round(found.watts) : modeledWatts,
+      actualWatts: found && found.watts > 0 ? Math.round(found.watts) : null,
       modeledWatts,
       aerobicWatts,
       anaerobicWatts

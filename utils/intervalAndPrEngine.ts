@@ -124,6 +124,8 @@ interface SeriesSample {
   idx: number;
   cumDistM: number;
   movingSec: number;
+  elapsedSec: number;
+  segmentBreak: boolean;
   dtSec: number;
   speedKmh: number;
   gapSpeedKmh: number;
@@ -183,28 +185,33 @@ function buildMovingSeries(
   const samples: SeriesSample[] = [];
   let cumDistM = 0;
   let movingSec = 0;
+  let elapsedSec = 0;
+  let pendingBreak = false;
+  const cumPointDistM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const pA = points[i - 1];
+    const pB = points[i];
+    const d =
+      Number.isFinite(pA.lat) && Number.isFinite(pA.lng) && Number.isFinite(pB.lat) && Number.isFinite(pB.lng)
+        ? calculateDistance(pA, pB) * 1000
+        : 0;
+    cumPointDistM[i] = cumPointDistM[i - 1] + (Number.isFinite(d) && d >= 0 ? d : 0);
+  }
+
   const fallbackTotalSec = Number(track.duration) > 0 ? Number(track.duration) : 0;
   const fallbackTotalM = Number(track.distance) > 0 ? Number(track.distance) * 1000 : 0;
 
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
-    let stepDistM = 0;
+    let stepDistM = i > 0 ? cumPointDistM[i] - cumPointDistM[i - 1] : 0;
     let dtSec = 0;
 
     if (i > 0) {
-      const prev = points[i - 1];
-      if (
-        Number.isFinite(prev.lat) &&
-        Number.isFinite(prev.lng) &&
-        Number.isFinite(pt.lat) &&
-        Number.isFinite(pt.lng)
-      ) {
-        stepDistM = calculateDistance(prev, pt) * 1000;
-      }
-
       if (hasTimestamps && times[i] !== null && times[i - 1] !== null) {
         dtSec = Math.max(0, (times[i]! - times[i - 1]!) / 1000);
         if (isRecordingPauseGap(dtSec, stepDistM / 1000, medianDt)) {
+          elapsedSec += dtSec;
+          pendingBreak = true;
           continue;
         }
         if (dtSec > 60) dtSec = medianDt;
@@ -215,12 +222,13 @@ function buildMovingSeries(
     }
 
     if (stepDistM > 350 && dtSec < 3) {
-      // Skip obvious GPS teleport spike
+      pendingBreak = true;
       continue;
     }
 
     cumDistM += stepDistM;
     movingSec += dtSec;
+    elapsedSec += dtSec;
 
     const rawSpeed =
       resolvedSpeedsKmh[i] !== undefined && Number.isFinite(resolvedSpeedsKmh[i]!)
@@ -231,8 +239,14 @@ function buildMovingSeries(
     const speedKmh = Math.max(0, Math.min(sport === 'running' ? 32 : 95, rawSpeed));
 
     let gapSpeedKmh = speedKmh;
-    if (sport === 'running' && i > 0 && stepDistM >= 2) {
-      const grade = (eles[i] - eles[i - 1]) / Math.max(stepDistM, 5);
+    if (sport === 'running' && i > 0 && stepDistM >= 1.5) {
+      // Compute slope across a >=15m spatial span so 1Hz steps aren't shrunk by Math.max(stepDistM, 5)
+      let lo = i - 1;
+      let hi = i;
+      while (lo > 0 && cumPointDistM[hi] - cumPointDistM[lo] < 15) lo--;
+      while (hi < points.length - 1 && cumPointDistM[hi] - cumPointDistM[lo] < 15) hi++;
+      const spanM = cumPointDistM[hi] - cumPointDistM[lo];
+      const grade = spanM >= 8 ? Math.max(-0.35, Math.min(0.35, (eles[hi] - eles[lo]) / spanM)) : 0;
       gapSpeedKmh = Math.min(34, speedKmh * minettiGapFactor(grade));
     }
 
@@ -243,36 +257,58 @@ function buildMovingSeries(
       idx: i,
       cumDistM,
       movingSec,
+      elapsedSec,
+      segmentBreak: pendingBreak,
       dtSec,
       speedKmh,
       gapSpeedKmh,
       power: Number.isFinite(powerRaw) && powerRaw >= 0 && powerRaw <= 2500 ? powerRaw : null,
       hr: Number.isFinite(hrRaw) && hrRaw >= 35 && hrRaw <= 235 ? hrRaw : null
     });
+    pendingBreak = false;
   }
 
   return samples;
 }
 
-function smoothSignal(values: number[], radius: number): number[] {
+function smoothSignal(values: number[], radius: number, segmentBreaks?: boolean[]): number[] {
   const n = values.length;
   if (n === 0) return [];
   const out = new Array<number>(n);
-  let sum = 0;
-  let left = 0;
-  let right = -1;
-  for (let i = 0; i < n; i++) {
-    const targetRight = Math.min(n - 1, i + radius);
-    const targetLeft = Math.max(0, i - radius);
-    while (right < targetRight) {
-      right++;
-      sum += values[right];
+  if (!segmentBreaks || segmentBreaks.length !== n) {
+    let sum = 0;
+    let left = 0;
+    let right = -1;
+    for (let i = 0; i < n; i++) {
+      const targetRight = Math.min(n - 1, i + radius);
+      const targetLeft = Math.max(0, i - radius);
+      while (right < targetRight) {
+        right++;
+        sum += values[right];
+      }
+      while (left < targetLeft) {
+        sum -= values[left];
+        left++;
+      }
+      out[i] = sum / Math.max(1, right - left + 1);
     }
-    while (left < targetLeft) {
-      sum -= values[left];
-      left++;
+    return out;
+  }
+
+  // Smooth strictly within continuous segments separated by recording pauses
+  let segStart = 0;
+  for (let i = 0; i <= n; i++) {
+    if (i === n || (i > segStart && segmentBreaks[i])) {
+      const segLen = i - segStart;
+      for (let k = segStart; k < i; k++) {
+        const lo = Math.max(segStart, k - radius);
+        const hi = Math.min(i - 1, k + radius);
+        let sum = 0;
+        for (let m = lo; m <= hi; m++) sum += values[m];
+        out[k] = sum / Math.max(1, Math.min(segLen, hi - lo + 1));
+      }
+      segStart = i;
     }
-    out[i] = sum / Math.max(1, right - left + 1);
   }
   return out;
 }
@@ -360,10 +396,10 @@ export function detectTrackIntervals(
       : s.speedKmh
   );
 
-  // Smooth over ~8-12 seconds depending on sampling interval
+  // Smooth over ~8-12 seconds without blurring across paused stops
   const avgDt = Math.max(0.5, totalMovingSec / Math.max(1, samples.length - 1));
   const smoothRadius = Math.max(1, Math.min(8, Math.round(5 / avgDt)));
-  const smoothed = smoothSignal(rawValues, smoothRadius);
+  const smoothed = smoothSignal(rawValues, smoothRadius, samples.map((s) => s.segmentBreak));
 
   const activeVals = smoothed.filter((v) => v > (signalUsed === 'power' ? 30 : 3)).sort((a, b) => a - b);
   if (activeVals.length < 15) {
@@ -422,7 +458,7 @@ export function detectTrackIntervals(
     isWork[i] = active;
   }
 
-  // Extract raw work blocks
+  // Extract raw work blocks (splitting cleanly at recording pause breaks)
   interface RawBlock {
     start: number;
     end: number;
@@ -430,6 +466,10 @@ export function detectTrackIntervals(
   const rawBlocks: RawBlock[] = [];
   let blockStart = -1;
   for (let i = 0; i < isWork.length; i++) {
+    if (blockStart !== -1 && samples[i].segmentBreak) {
+      rawBlocks.push({ start: blockStart, end: i - 1 });
+      blockStart = -1;
+    }
     if (isWork[i] && blockStart === -1) {
       blockStart = i;
     } else if (!isWork[i] && blockStart !== -1) {
@@ -441,7 +481,7 @@ export function detectTrackIntervals(
     rawBlocks.push({ start: blockStart, end: isWork.length - 1 });
   }
 
-  // Merge blocks separated by very brief dips (<= 12s)
+  // Merge blocks separated by very brief continuous dips (<= 12s with no pause break)
   const mergedBlocks: RawBlock[] = [];
   for (const blk of rawBlocks) {
     if (mergedBlocks.length === 0) {
@@ -449,8 +489,15 @@ export function detectTrackIntervals(
       continue;
     }
     const prev = mergedBlocks[mergedBlocks.length - 1];
-    const gapSec = samples[blk.start].movingSec - samples[prev.end].movingSec;
-    if (gapSec <= 12) {
+    let hasBreak = false;
+    for (let k = prev.end + 1; k <= blk.start; k++) {
+      if (samples[k].segmentBreak) {
+        hasBreak = true;
+        break;
+      }
+    }
+    const gapSec = samples[blk.start].elapsedSec - samples[prev.end].elapsedSec;
+    if (!hasBreak && gapSec <= 12) {
       prev.end = blk.end;
     } else {
       mergedBlocks.push({ ...blk });
@@ -522,24 +569,24 @@ export function detectTrackIntervals(
     const avgPowerW = powerCnt > 0 ? Math.round(powerSum / powerCnt) : null;
     const avgHr = hrCnt > 0 ? Math.round(hrSum / hrCnt) : null;
 
-    // Recovery duration until next rep + 60-second HR recovery drop
+    // Recovery duration until next rep + 60-second HR recovery drop (using real elapsed time across paused rests)
     const nextBlk = validBlocks[idx + 1];
     const recoveryDurationSec = nextBlk
-      ? Math.max(0, Math.round(samples[nextBlk.start].movingSec - endSample.movingSec))
+      ? Math.max(0, Math.round(samples[nextBlk.start].elapsedSec - endSample.elapsedSec))
       : null;
 
     let hrRecovery60s: number | null = null;
     if (maxHr > 0) {
       const endHr = endSample.hr ?? maxHr;
-      const targetRecSec = endSample.movingSec + 60;
-      const recLimitSec = nextBlk ? samples[nextBlk.start].movingSec : endSample.movingSec + 90;
-      if (recLimitSec >= endSample.movingSec + 40) {
+      const targetRecElapsed = endSample.elapsedSec + 60;
+      const recLimitElapsed = nextBlk ? samples[nextBlk.start].elapsedSec : endSample.elapsedSec + 90;
+      if (recLimitElapsed >= endSample.elapsedSec + 40) {
         let closestHr: number | null = null;
         let minDiff = Infinity;
         for (let i = blk.end + 1; i < samples.length; i++) {
-          if (samples[i].movingSec > Math.min(recLimitSec, endSample.movingSec + 75)) break;
+          if (samples[i].elapsedSec > Math.min(recLimitElapsed, endSample.elapsedSec + 75)) break;
           if (samples[i].hr !== null) {
-            const diff = Math.abs(samples[i].movingSec - targetRecSec);
+            const diff = Math.abs(samples[i].elapsedSec - targetRecElapsed);
             if (diff < minDiff) {
               minDiff = diff;
               closestHr = samples[i].hr!;
@@ -729,10 +776,23 @@ function findFastestDistanceSegment(
   for (let left = 0; left < n - 1; left++) {
     const startDist = samples[left].cumDistM;
     const goalDist = startDist + targetMeters;
-    while (right < n && samples[right].cumDistM < goalDist) {
+    if (right <= left) right = left + 1;
+    while (right < n && !samples[right].segmentBreak && samples[right].cumDistM < goalDist) {
       right++;
     }
+    if (right < n && samples[right].segmentBreak && samples[right].cumDistM < goalDist) {
+      // Do not stitch PRs across a recording pause gap
+      continue;
+    }
     if (right >= n) break;
+    let spanHasBreak = false;
+    for (let k = left + 1; k <= right; k++) {
+      if (samples[k].segmentBreak) {
+        spanHasBreak = true;
+        break;
+      }
+    }
+    if (spanHasBreak) continue;
 
     // Interpolate exact crossing time between right-1 and right
     const prev = samples[right - 1];
@@ -801,46 +861,59 @@ function findPeakPowerWindow(
   let bestWatts = 0;
   let bestStart = 0;
   let bestEnd = 0;
-  let right = 0;
+  let right = 1;
   let weightedPower = 0;
   let weightedTime = 0;
 
   for (let left = 0; left < n - 1; left++) {
+    if (right <= left) {
+      right = left + 1;
+      weightedPower = 0;
+      weightedTime = 0;
+    }
     const startSec = samples[left].movingSec;
-    while (right < n && samples[right].movingSec - startSec < targetSec) {
+    while (right < n && !samples[right].segmentBreak && samples[right].movingSec - startSec < targetSec) {
       const dt = Math.max(0.5, samples[right].dtSec);
       weightedPower += (samples[right].power ?? 0) * dt;
       weightedTime += dt;
       right++;
     }
+    if (right < n && samples[right].segmentBreak && samples[right].movingSec - startSec < targetSec) {
+      weightedPower = 0;
+      weightedTime = 0;
+      continue;
+    }
     if (right >= n && samples[n - 1].movingSec - startSec < targetSec * 0.95) break;
-    if (weightedTime >= targetSec * 0.85) {
+    if (weightedTime >= targetSec * 0.92) {
       const avgW = weightedPower / weightedTime;
       if (avgW > bestWatts && avgW <= 2000) {
         bestWatts = avgW;
         bestStart = left;
-        bestEnd = Math.min(n - 1, right);
+        bestEnd = Math.max(left, Math.min(n - 1, right - 1));
       }
     }
-    const leftDt = Math.max(0.5, samples[left].dtSec);
-    weightedPower = Math.max(0, weightedPower - (samples[left].power ?? 0) * leftDt);
-    weightedTime = Math.max(0, weightedTime - leftDt);
+    if (left + 1 < n) {
+      const nextDt = Math.max(0.5, samples[left + 1].dtSec);
+      weightedPower = Math.max(0, weightedPower - (samples[left + 1].power ?? 0) * nextDt);
+      weightedTime = Math.max(0, weightedTime - nextDt);
+    }
   }
 
   if (bestWatts <= 20) return null;
 
   let hrSum = 0;
-  let hrCnt = 0;
+  let hrWeight = 0;
   for (let i = bestStart; i <= bestEnd; i++) {
     if (samples[i].hr !== null) {
-      hrSum += samples[i].hr!;
-      hrCnt++;
+      const w = Math.max(0.5, samples[i].dtSec);
+      hrSum += samples[i].hr! * w;
+      hrWeight += w;
     }
   }
 
   return {
     watts: Math.round(bestWatts),
-    avgHr: hrCnt > 0 ? Math.round(hrSum / hrCnt) : null,
+    avgHr: hrWeight > 0 ? Math.round(hrSum / hrWeight) : null,
     startKm: Number((samples[bestStart].cumDistM / 1000).toFixed(2)),
     endKm: Number((samples[bestEnd].cumDistM / 1000).toFixed(2))
   };

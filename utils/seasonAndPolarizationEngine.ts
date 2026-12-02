@@ -247,7 +247,7 @@ export function computeSeasonComparison(
   });
 
   // Compute cumulative sums at 24 evenly spaced checkpoints across the year (approx. every 15 days + exact YTD day)
-  const checkpointsSet = new Set<number>([1, 15, 31, 45, 59, 74, 90, 105, 120, 135, 151, 166, 181, 196, 212, 227, 243, 258, 273, 288, 304, 319, 334, 349, 365]);
+  const checkpointsSet = new Set<number>([1, 15, 31, 45, 59, 74, 90, 105, 120, 135, 151, 166, 181, 196, 212, 227, 243, 258, 273, 288, 304, 319, 334, 349, 365, 366]);
   checkpointsSet.add(ytdCutoffDay);
   const checkpoints = Array.from(checkpointsSet).sort((a, b) => a - b);
 
@@ -277,8 +277,8 @@ export function computeSeasonComparison(
     const valuesByYear: Record<number, number> = {};
 
     for (const yr of selectedYears) {
-      // Do not plot flat future line beyond YTD cutoff for the current incomplete year
-      if (yr === primaryYear && yr === refDate.getUTCFullYear() && doy > ytdCutoffDay) {
+      // Do not plot flat future line beyond YTD cutoff for the current incomplete calendar year
+      if (yr === refDate.getUTCFullYear() && doy > ytdCutoffDay) {
         continue;
       }
       const rawVal = prefixByYear.get(yr)![doy];
@@ -388,27 +388,33 @@ export function computePolarizedDistribution(
       let modCnt = 0;
       let highCnt = 0;
       for (const w of act.powerSamples) {
+        if (typeof w !== 'number' || !Number.isFinite(w) || w < 0) continue;
         if (w < pwrLowMax) lowCnt++;
         else if (w < pwrModMax) modCnt++;
         else highCnt++;
       }
       const tot = lowCnt + modCnt + highCnt;
-      lowShare = lowCnt / tot;
-      modShare = modCnt / tot;
-      highShare = highCnt / tot;
+      if (tot > 0) {
+        lowShare = lowCnt / tot;
+        modShare = modCnt / tot;
+        highShare = highCnt / tot;
+      }
     } else if (Array.isArray(act.hrSamples) && act.hrSamples.length >= 10) {
       let lowCnt = 0;
       let modCnt = 0;
       let highCnt = 0;
       for (const h of act.hrSamples) {
+        if (typeof h !== 'number' || !Number.isFinite(h) || h <= 35 || h >= 245) continue;
         if (h < hrLowMax) lowCnt++;
         else if (h < hrModMax) modCnt++;
         else highCnt++;
       }
       const tot = lowCnt + modCnt + highCnt;
-      lowShare = lowCnt / tot;
-      modShare = modCnt / tot;
-      highShare = highCnt / tot;
+      if (tot > 0) {
+        lowShare = lowCnt / tot;
+        modShare = modCnt / tot;
+        highShare = highCnt / tot;
+      }
     } else if (typeof act.avgHr === 'number' && act.avgHr > 40) {
       // Distribute session smoothly around average HR
       if (act.avgHr < hrLowMax) {
@@ -508,13 +514,20 @@ export function computePolarizedDistribution(
   const highPct = Math.round((totalHigh / totalMinutes) * 100);
   const moderatePct = Math.max(0, 100 - lowPct - highPct);
 
-  // Treff et al. (2019) Polarization Index: log10((Z1% / Z2%) * Z3%)
+  // Treff et al. (2019) Polarization Index: log10((Z1 / Z2) * Z3), strictly 0 when Z2 >= Z1 or Z3 === 0
   let polarizationIndex: number | null = null;
-  if (lowPct > 0 && highPct > 0) {
-    const safeMod = Math.max(1, moderatePct);
-    const pi = Math.log10((lowPct / safeMod) * highPct);
-    if (Number.isFinite(pi)) {
-      polarizationIndex = Number(pi.toFixed(2));
+  const lowExact = (totalLow / totalMinutes) * 100;
+  const modExact = (totalMod / totalMinutes) * 100;
+  const highExact = (totalHigh / totalMinutes) * 100;
+  if (lowExact > 0 && highExact > 0) {
+    if (modExact > lowExact) {
+      polarizationIndex = 0;
+    } else {
+      const safeMod = Math.max(1, modExact);
+      const pi = Math.log10((lowExact / safeMod) * highExact);
+      if (Number.isFinite(pi)) {
+        polarizationIndex = Number(pi.toFixed(2));
+      }
     }
   }
 

@@ -277,6 +277,33 @@ export function runDualSportAdviceAndBugFixesTests(): boolean {
     assert.ok(activitiesDash.includes('activities-weekly-coach-banner'), 'ActivitiesDashboardView must render weekly running & cycling coaching banner');
   });
 
+  test('Zero-history advice returns zero loads (not synthetic 20/20) and valid Karvonen HR bounds', () => {
+    const emptyAdvice = analyzeDualSportTrainingAdvice({
+      activities: [],
+      athlete: {
+        ftp: 260,
+        weightKg: 74,
+        age: 35,
+        maxHr: 190,
+        rhrBaseline: 50
+      }
+    });
+    assert.strictEqual(emptyAdvice.running.last7dTss, 0);
+    assert.strictEqual(emptyAdvice.cycling.last7dTss, 0);
+
+    // Check Karvonen HR bounds parsed cleanly from zone summary targets (e.g. "132–148 bpm")
+    for (const summary of [emptyAdvice.running.primaryTargetsSummary, emptyAdvice.cycling.primaryTargetsSummary]) {
+      for (const field of [summary.easyTarget, summary.thresholdTarget]) {
+        const match = field.match(/(\d+)\s*[–-]\s*(\d+)\s*bpm/i);
+        if (match) {
+          const lo = Number(match[1]);
+          const hi = Number(match[2]);
+          assert.ok(lo >= 50 && hi <= 190 && lo < hi, `Expected valid HR bounds in [50, 190], got ${field}`);
+        }
+      }
+    }
+  });
+
   console.log(`📊 Dual-Sport Advice & Bug-Fix Tests: ${passed} passed, ${failed} failed.`);
   return failed === 0;
 }

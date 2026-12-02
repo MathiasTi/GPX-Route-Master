@@ -326,6 +326,7 @@ export function computePauseAwareRunningMetrics(
   // D'bal match state
   const matches: DbalMatch[] = [];
   let inMatch = false;
+  let belowCsGapSec = 0;
   let matchStartIdx = 0;
   let matchStartKm = 0;
   let matchDurationSec = 0;
@@ -378,7 +379,8 @@ export function computePauseAwareRunningMetrics(
       if (!isPause && dt > 0 && distM > 0 && stepSpeedKmh <= 0.1) {
         stepSpeedKmh = (distM / dt) * 3.6;
       }
-      if (!isPause && stepSpeedKmh < 1.6) {
+      // Treat stopped samples as pauses, but preserve genuine steep slow uphill trail hiking
+      if (!isPause && stepSpeedKmh < 1.6 && !(grade >= 0.03 && distM >= 0.3 && stepSpeedKmh >= 0.8)) {
         isPause = true;
       }
 
@@ -391,6 +393,7 @@ export function computePauseAwareRunningMetrics(
           currentDbalM = dPrimeMeters - (dPrimeMeters - currentDbalM) * Math.exp(-Math.min(dt, 1800) / tauD);
           currentDbalM = Math.min(dPrimeMeters, Math.max(0, currentDbalM));
         }
+        gapSpeedTimeline.push({ dt: 0, gapSpeedMs: 0 });
         // Flush any open match on pause
         if (inMatch) {
           const minBurnM = Math.max(20, dPrimeMeters * 0.15);
@@ -415,26 +418,29 @@ export function computePauseAwareRunningMetrics(
             });
           }
           inMatch = false;
+          belowCsGapSec = 0;
         }
       } else {
         cumDistKm += distStepKm;
         activeDistKm += distStepKm;
         movingTimeSec += dt;
 
-        const actualSpeedMs = Math.max(0.45, Math.min(9.5, stepSpeedKmh / 3.6));
+        const actualSpeedMs = Math.max(0.25, Math.min(9.5, stepSpeedKmh / 3.6));
+        const clampedStepSpeedKmh = actualSpeedMs * 3.6;
         const gFactor = capabilities.hasRealElevation ? minettiGapFactor(grade) : 1.0;
         const gapSpeedMs = actualSpeedMs * gFactor;
 
         gapEquivDistM += distM * gFactor;
-        gapSpeedTimeline.push({ dt: Math.max(0.5, dt), gapSpeedMs });
+        gapSpeedTimeline.push({ dt, gapSpeedMs });
 
-        // D'bal depletion / reconstitution
+        // D'bal depletion / reconstitution with brief <=5s micro-dip tolerance
         if (dt > 0) {
           if (gapSpeedMs > effectiveCsMs) {
-            const excessM = (gapSpeedMs - effectiveCsMs) * dt;
+            const excessM = (gapSpeedMs - effectiveCsMs) * Math.min(dt, 15);
             currentDbalM = Math.max(0, currentDbalM - excessM);
             timeAboveCsSec += dt;
             distAboveCsM += excessM;
+            belowCsGapSec = 0;
 
             if (!inMatch) {
               inMatch = true;
@@ -459,28 +465,32 @@ export function computePauseAwareRunningMetrics(
             currentDbalM = Math.min(dPrimeMeters, Math.max(0, currentDbalM));
 
             if (inMatch) {
-              const minBurnM = Math.max(20, dPrimeMeters * 0.15);
-              if (matchBurnedM >= minBurnM && matchDurationSec >= 10) {
-                const startPt = points[matchStartIdx] || pt;
-                const avgMatchMs = matchGapSpeedWeightedSum / Math.max(1, matchDurationSec);
-                matches.push({
-                  id: `dbal-match-${matches.length + 1}-${matchStartIdx}`,
-                  matchNumber: matches.length + 1,
-                  startIndex: matchStartIdx,
-                  endIndex: i - 1,
-                  startKm: Number(matchStartKm.toFixed(2)),
-                  endKm: Number(cumDistKm.toFixed(2)),
-                  durationSec: Math.round(matchDurationSec),
-                  avgGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, avgMatchMs)),
-                  peakGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, matchPeakGapSpeedMs)),
-                  metersBurned: Math.round(matchBurnedM),
-                  pctDPrimeBurned: Math.round((matchBurnedM / dPrimeMeters) * 100),
-                  minDbalPct: Math.max(0, Math.round(matchMinDbalPct)),
-                  lat: startPt.lat,
-                  lng: startPt.lng,
-                });
+              belowCsGapSec += dt;
+              if (belowCsGapSec > 5) {
+                const minBurnM = Math.max(20, dPrimeMeters * 0.15);
+                if (matchBurnedM >= minBurnM && matchDurationSec >= 10) {
+                  const startPt = points[matchStartIdx] || pt;
+                  const avgMatchMs = matchGapSpeedWeightedSum / Math.max(1, matchDurationSec);
+                  matches.push({
+                    id: `dbal-match-${matches.length + 1}-${matchStartIdx}`,
+                    matchNumber: matches.length + 1,
+                    startIndex: matchStartIdx,
+                    endIndex: i - 1,
+                    startKm: Number(matchStartKm.toFixed(2)),
+                    endKm: Number((cumDistKm - distStepKm).toFixed(2)),
+                    durationSec: Math.round(matchDurationSec),
+                    avgGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, avgMatchMs)),
+                    peakGapPaceFormatted: formatPaceSeconds(1000 / Math.max(0.5, matchPeakGapSpeedMs)),
+                    metersBurned: Math.round(matchBurnedM),
+                    pctDPrimeBurned: Math.round((matchBurnedM / dPrimeMeters) * 100),
+                    minDbalPct: Math.max(0, Math.round(matchMinDbalPct)),
+                    lat: startPt.lat,
+                    lng: startPt.lng,
+                  });
+                }
+                inMatch = false;
+                belowCsGapSec = 0;
               }
-              inMatch = false;
             }
           }
         }
@@ -492,7 +502,7 @@ export function computePauseAwareRunningMetrics(
           Number.isFinite(pt.hr) &&
           pt.hr > 40 &&
           pt.hr < 240 &&
-          stepSpeedKmh >= 1.8
+          clampedStepSpeedKmh >= 1.8
         ) {
           paHrSamples.push({
             weight: dt > 0 ? dt : Math.max(0.1, distM),
@@ -535,7 +545,7 @@ export function computePauseAwareRunningMetrics(
       }
 
       const dbalPct = Math.max(0, Math.min(100, Number(((currentDbalM / dPrimeMeters) * 100).toFixed(1))));
-      const effSpeedKmh = isPause ? 0 : stepSpeedKmh;
+      const effSpeedKmh = isPause ? 0 : Math.min(34, stepSpeedKmh);
       const gFactorOut = capabilities.hasRealElevation ? minettiGapFactor(grade) : 1.0;
       const gapKmhOut = isPause ? 0 : Number((effSpeedKmh * gFactorOut).toFixed(1));
 
@@ -579,7 +589,7 @@ export function computePauseAwareRunningMetrics(
   if (inMatch) {
     const minBurnM = Math.max(20, dPrimeMeters * 0.15);
     if (matchBurnedM >= minBurnM && matchDurationSec >= 10) {
-      const lastPt = points[points.length - 1];
+      const startPt = points[matchStartIdx] || points[points.length - 1];
       const avgMatchMs = matchGapSpeedWeightedSum / Math.max(1, matchDurationSec);
       matches.push({
         id: `dbal-match-${matches.length + 1}-${matchStartIdx}`,
@@ -594,8 +604,8 @@ export function computePauseAwareRunningMetrics(
         metersBurned: Math.round(matchBurnedM),
         pctDPrimeBurned: Math.round((matchBurnedM / dPrimeMeters) * 100),
         minDbalPct: Math.max(0, Math.round(matchMinDbalPct)),
-        lat: lastPt.lat,
-        lng: lastPt.lng,
+        lat: startPt.lat,
+        lng: startPt.lng,
       });
     }
   }
@@ -616,32 +626,52 @@ export function computePauseAwareRunningMetrics(
   const avgGapPaceSecKm = avgGapSpeedMs ? Math.round(1000 / avgGapSpeedMs) : null;
   const avgGapPaceFormatted = avgGapPaceSecKm ? formatPaceSeconds(avgGapPaceSecKm) : null;
 
-  // NGP (30s 4th-power rolling velocity over active seconds) & rTSS
+  // NGP (30s 4th-power rolling velocity over exact 1s time-binned active segments, breaking on pauses) & rTSS
   let ngpSpeedMs: number | null = null;
   if (capabilities.hasTimestamps && movingTimeSec >= 30 && gapSpeedTimeline.length > 0) {
-    const activeSecTotal = Math.min(86400, Math.round(movingTimeSec));
-    if (activeSecTotal >= 30) {
-      const gap1s = new Float32Array(activeSecTotal);
-      let cursor = 0;
-      for (let i = 0; i < gapSpeedTimeline.length && cursor < activeSecTotal; i++) {
-        const seg = gapSpeedTimeline[i];
-        const steps = Math.max(1, Math.round(seg.dt));
-        for (let k = 0; k < steps && cursor < activeSecTotal; k++) {
-          gap1s[cursor++] = seg.gapSpeedMs;
-        }
+    let pow4Sum = 0;
+    let pow4Count = 0;
+    let binAccumSec = 0;
+    let binWeightedSpeed = 0;
+    let rollBuf: number[] = [];
+    let rollSum = 0;
+
+    for (let i = 0; i < gapSpeedTimeline.length; i++) {
+      const seg = gapSpeedTimeline[i];
+      if (seg.dt <= 0) {
+        // Pause break: reset partial second & 30s rolling window
+        binAccumSec = 0;
+        binWeightedSpeed = 0;
+        rollBuf = [];
+        rollSum = 0;
+        continue;
       }
-      if (cursor >= 30) {
-        let rollSum = 0;
-        for (let i = 0; i < 30; i++) rollSum += gap1s[i];
-        let pow4Sum = Math.pow(rollSum / 30, 4);
-        let pow4Count = 1;
-        for (let i = 30; i < cursor; i++) {
-          rollSum += gap1s[i] - gap1s[i - 30];
+      let remDt = Math.min(30, seg.dt);
+      while (binAccumSec + remDt >= 1.0) {
+        const fill = 1.0 - binAccumSec;
+        const speed1s = binWeightedSpeed + seg.gapSpeedMs * fill;
+        remDt -= fill;
+        binAccumSec = 0;
+        binWeightedSpeed = 0;
+
+        rollBuf.push(speed1s);
+        rollSum += speed1s;
+        if (rollBuf.length > 30) {
+          rollSum -= rollBuf.shift()!;
+        }
+        if (rollBuf.length === 30) {
           pow4Sum += Math.pow(rollSum / 30, 4);
           pow4Count++;
         }
-        ngpSpeedMs = Math.pow(pow4Sum / pow4Count, 0.25);
       }
+      binAccumSec += remDt;
+      binWeightedSpeed += seg.gapSpeedMs * remDt;
+    }
+
+    if (pow4Count > 0) {
+      ngpSpeedMs = Math.pow(pow4Sum / pow4Count, 0.25);
+    } else if (gapEquivDistM > 50) {
+      ngpSpeedMs = gapEquivDistM / movingTimeSec;
     }
   } else if (capabilities.hasTimestamps && movingTimeSec > 0 && gapEquivDistM > 50) {
     ngpSpeedMs = gapEquivDistM / movingTimeSec;

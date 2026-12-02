@@ -1677,12 +1677,15 @@ export const detectActivityType = (
   const rawCombined = (name + " " + fileName).toLowerCase();
   const combined = rawCombined.replace(/umrundung|rundkurs|rundfahrt|rundstrecke|rundwander|rund um|runde/g, ' ');
   const cyclingKeywords = [
-    'cycling', 'cycle', 'cycl', 'bike', 'biking', 'radfahren', 'radtour', 'rennrad',
-    'gravel', 'mtb', 'mountainbike', 'ebike', 'e-bike', 'pedelec', 'bikepacking'
+    'cycling', 'cycle', 'cycl', 'bike', 'biking', 'radfahren', 'radtour', 'radmarathon',
+    'radfahrt', 'radrennen', 'rennrad', 'gravel', 'mtb', 'mountainbike', 'ebike', 'e-bike',
+    'pedelec', 'bikepacking', 'velo', 'enduro', 'downhill', 'singletrail', 'zeitfahren',
+    'chrono', 'cyclocross'
   ];
   for (const kw of cyclingKeywords) {
     if (combined.includes(kw)) return 'cycling';
   }
+  if (/\brad\b/i.test(combined)) return 'cycling';
 
   const keywords = [
     'run', 'lauf', 'jog', 'walk', 'hik', 'hiking', 'running', 'laufen', 'jogging',
@@ -1693,11 +1696,13 @@ export const detectActivityType = (
     if (combined.includes(kw)) return 'running';
   }
 
-  // Speed check
+  // Speed check (pause-aware, accounting for high-speed cycling descents)
   const hasTime = points.filter(p => p.time !== undefined);
   if (hasTime.length > 5) {
+    const medianDt = estimateMedianSamplingIntervalSec(hasTime);
     let distSum = 0;
     let timeSum = 0;
+    let maxStepSpeedKmh = 0;
     for (let i = 1; i < hasTime.length; i++) {
       const pPrev = hasTime[i - 1];
       const pCurr = hasTime[i];
@@ -1705,14 +1710,20 @@ export const detectActivityType = (
       const t1 = toDate(pCurr.time);
       const t2 = toDate(pPrev.time);
       const dt = t1 && t2 ? (t1.getTime() - t2.getTime()) / 1000 : 0;
-      if (dt > 0 && dt < 120) {
+      if (dt > 0 && !isRecordingPauseGap(dt, d, medianDt)) {
         distSum += d;
         timeSum += dt;
+        if (dt >= 1 && d > 0.005) {
+          const stepKmh = (d / dt) * 3600;
+          if (stepKmh < 110 && stepKmh > maxStepSpeedKmh) {
+            maxStepSpeedKmh = stepKmh;
+          }
+        }
       }
     }
     if (timeSum > 0) {
       const avgKmh = distSum / (timeSum / 3600);
-      if (avgKmh < 15.5) {
+      if (avgKmh < 15.5 && maxStepSpeedKmh < 38) {
         return 'running';
       }
     }
@@ -1727,6 +1738,16 @@ export function stripGermanRoundTokens(text: string): string {
   return (text || '')
     .toLowerCase()
     .replace(/umrundung|rundkurs|rundfahrt|rundstrecke|rundwander|rund um|runde/g, ' ');
+}
+
+export function isEBikeType(type?: string, name?: string): boolean {
+  const combined = `${type || ''} ${name || ''}`.toLowerCase();
+  if (!combined.trim()) return false;
+  return /\b(e[-_ ]?bike|e[-_ ]?biking|pedelec|e[-_ ]?mtb|emtb|e[-_ ]?mountain|e[-_ ]?road|e[-_ ]?gravel)\b/.test(combined) ||
+    combined.includes('e_bik') ||
+    combined.includes('ebike') ||
+    combined.includes('e-bike') ||
+    combined.includes('pedelec');
 }
 
 export function isStopWatchType(type: string | undefined): boolean {

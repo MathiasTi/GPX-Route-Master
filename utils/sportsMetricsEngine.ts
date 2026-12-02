@@ -94,6 +94,7 @@ export interface TrackSportsMetrics {
     estimatedVo2Max: number | null;
     vo2Method: string | null;
     vdot: number | null;
+    vdotIsSubmaximal?: boolean;
     racePredictions: RacePredictionEntry[];
     cyclingBenchmarks: CyclingBenchmarkEntry[];
     phenotype: {
@@ -224,15 +225,17 @@ export function computeNormalizedPower(
   let accWeightedP = 0;
 
   for (let i = 0; i < samples.length; i++) {
-    const dt = Math.max(0.5, Math.min(15, samples[i].dtSec));
+    let remainingDt = Math.max(0.5, Math.min(15, samples[i].dtSec));
     const p = Math.max(0, samples[i].power);
-    accTime += dt;
-    accWeightedP += p * dt;
-    while (accTime >= stepSec) {
-      bins.push(accWeightedP / accTime);
-      accTime -= stepSec;
-      accWeightedP = p * accTime;
+    while (accTime + remainingDt >= stepSec) {
+      const fill = stepSec - accTime;
+      bins.push((accWeightedP + p * fill) / stepSec);
+      remainingDt -= fill;
+      accTime = 0;
+      accWeightedP = 0;
     }
+    accTime += remainingDt;
+    accWeightedP += p * remainingDt;
   }
 
   const windowSize = Math.max(1, Math.round(30 / stepSec));
@@ -261,12 +264,12 @@ export function computeNormalizedPower(
  * Computes best average power over a given duration window (seconds) using a two-pointer sliding window.
  */
 function computeBestDurationPower(
-  samples: Array<{ cumTimeSec: number; dtSec: number; power: number }>,
+  samples: Array<{ cumTimeSec: number; dtSec: number; power: number; pauseBreakBefore?: boolean }>,
   windowSec: number
 ): number | null {
   if (samples.length < 3) return null;
   const totalSec = samples[samples.length - 1].cumTimeSec;
-  if (totalSec < windowSec * 0.85) return null;
+  if (totalSec < windowSec * 0.95) return null;
 
   let best = 0;
   let left = 0;
@@ -275,6 +278,15 @@ function computeBestDurationPower(
 
   for (let right = 0; right < samples.length; right++) {
     const s = samples[right];
+    if (right > left) {
+      const gap = s.cumTimeSec - samples[right - 1].cumTimeSec - s.dtSec;
+      if (s.pauseBreakBefore || gap > 15) {
+        // Break sliding window across recording pauses or power-meter dropouts > 15s
+        left = right;
+        sumWork = 0;
+        sumDt = 0;
+      }
+    }
     sumWork += s.power * s.dtSec;
     sumDt += s.dtSec;
 
@@ -284,7 +296,7 @@ function computeBestDurationPower(
       left++;
     }
 
-    if (sumDt >= windowSec * 0.9) {
+    if (sumDt >= windowSec * 0.98) {
       const avg = sumWork / sumDt;
       if (avg > best) best = avg;
     }
@@ -595,10 +607,12 @@ export function computeTrackSportsMetrics(
     gapSpeedMs: number;
     hr?: number;
     power?: number;
+    pauseBreakBefore?: boolean;
   }
 
   const movingSamples: MovingSample[] = [];
   let cumTimeSec = 0;
+  let skippedGapSec = 0;
 
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
@@ -610,7 +624,8 @@ export function computeTrackSportsMetrics(
     let dtSec = 0;
     if (t1 !== null && t2 !== null && t2 > t1) {
       dtSec = (t2 - t1) / 1000;
-      if (isRecordingPauseGap(dtSec, distM, medianDt)) {
+      if (isRecordingPauseGap(dtSec, distM / 1000, medianDt)) {
+        skippedGapSec += dtSec;
         continue;
       }
     } else if (distM > 0.2) {
@@ -619,10 +634,14 @@ export function computeTrackSportsMetrics(
       continue;
     }
 
-    if (dtSec <= 0 || dtSec > 60) continue;
+    if (dtSec <= 0 || dtSec > 60) {
+      if (dtSec > 0) skippedGapSec += dtSec;
+      continue;
+    }
     const speedMs = distM / dtSec;
     // Skip stationary stops when real timestamps exist
     if (capabilities.hasTimestamps && speedMs < (sport === 'running' ? 0.5 : 0.7)) {
+      skippedGapSec += dtSec;
       continue;
     }
 
@@ -657,8 +676,10 @@ export function computeTrackSportsMetrics(
       speedMs,
       gapSpeedMs,
       hr,
-      power
+      power,
+      pauseBreakBefore: skippedGapSec > 15
     });
+    skippedGapSec = 0;
   }
 
   const movingTimeSec =
@@ -854,16 +875,29 @@ export function computeTrackSportsMetrics(
       }
     }
 
-    // Check best categorized climb VAM if timestamps exist
+    // Check best categorized climb VAM using pause-free moving time
     if (climbs.length > 0 && capabilities.hasTimestamps) {
       let maxVam = 0;
       for (const c of climbs) {
-        const startPt = points[c.startIndex];
-        const endPt = points[c.endIndex];
-        const t1 = startPt ? toTimestampMs(startPt.time) : null;
-        const t2 = endPt ? toTimestampMs(endPt.time) : null;
-        if (t1 !== null && t2 !== null && t2 - t1 >= 120_000 && c.ascent >= 40) {
-          const cVam = (c.ascent / ((t2 - t1) / 1000)) * 3600;
+        const cStart = Math.max(0, c.startIndex);
+        const cEnd = Math.min(points.length - 1, c.endIndex);
+        if (cEnd <= cStart || c.ascent < 40) continue;
+        let climbMovingSec = 0;
+        for (let idx = cStart + 1; idx <= cEnd; idx++) {
+          const pA = points[idx - 1];
+          const pB = points[idx];
+          const tsA = toTimestampMs(pA.time);
+          const tsB = toTimestampMs(pB.time);
+          if (tsA !== null && tsB !== null && tsB > tsA) {
+            const rawDt = (tsB - tsA) / 1000;
+            const dKm = calculateDistance(pA, pB);
+            if (rawDt > 0 && rawDt <= 60 && !isRecordingPauseGap(rawDt, dKm, medianDt)) {
+              climbMovingSec += rawDt;
+            }
+          }
+        }
+        if (climbMovingSec >= 120) {
+          const cVam = (c.ascent / climbMovingSec) * 3600;
           if (cVam > maxVam && cVam < 2800) {
             maxVam = cVam;
           }
@@ -939,6 +973,7 @@ export function computeTrackSportsMetrics(
   let estimatedVo2Max: number | null = null;
   let vo2Method: string | null = null;
   let vdot: number | null = null;
+  let vdotIsSubmaximal: boolean | undefined;
   let racePredictions: RacePredictionEntry[] = [];
   let cyclingBenchmarks: CyclingBenchmarkEntry[] = [];
 
@@ -948,7 +983,8 @@ export function computeTrackSportsMetrics(
     const pSeries = powerSamples.map((s) => ({
       cumTimeSec: s.cumTimeSec,
       dtSec: s.dtSec,
-      power: s.power || 0
+      power: s.power || 0,
+      pauseBreakBefore: s.pauseBreakBefore
     }));
     peakPowers[5] =
       computeBestDurationPower(pSeries, 5) ??
@@ -960,9 +996,7 @@ export function computeTrackSportsMetrics(
     peakPowers[1200] =
       computeBestDurationPower(pSeries, 1200) ??
       (capabilities.hasNativePower ? (track.powerStats?.best20m ?? null) : null);
-    peakPowers[3600] =
-      computeBestDurationPower(pSeries, 3600) ??
-      (capabilities.hasNativePower && movingTimeSec >= 3000 ? normalizedPower : null);
+    peakPowers[3600] = computeBestDurationPower(pSeries, 3600);
 
     cyclingBenchmarks = buildCyclingBenchmarks(peakPowers, weightKg);
 
@@ -987,6 +1021,7 @@ export function computeTrackSportsMetrics(
     vdot = calculateVdotFromEffort(effectiveRunDistM, effectiveRunSec);
     if (vdot) {
       estimatedVo2Max = vdot;
+      vdotIsSubmaximal = avgHr !== null && avgHr < maxHr * 0.8;
       vo2Method = 'Daniels VDOT (Steigungsbereinigt / GAP)';
       racePredictions = buildRacePredictions(vdot);
     }
@@ -1105,6 +1140,7 @@ export function computeTrackSportsMetrics(
       estimatedVo2Max,
       vo2Method,
       vdot,
+      vdotIsSubmaximal,
       racePredictions,
       cyclingBenchmarks,
       phenotype
@@ -1131,6 +1167,7 @@ export function computeLongitudinalFitnessMetrics(
 
   // 1. ACWR (7-day rolling acute load vs 28-day rolling chronic load)
   const acwrSeries: LongitudinalFitnessMetrics['acwr']['series'] = [];
+  let finalDayAcwrPoint: LongitudinalFitnessMetrics['acwr']['series'][number] | null = null;
   for (let i = 0; i < dailySeries.length; i++) {
     const start7 = Math.max(0, i - 6);
     const start28 = Math.max(0, i - 27);
@@ -1139,22 +1176,27 @@ export function computeLongitudinalFitnessMetrics(
     let sum28 = 0;
     for (let j = start28; j <= i; j++) sum28 += dailySeries[j].tss;
 
-    const acute = sum7 / 7;
-    const chronic = sum28 / 28;
+    const acute = sum7 / (i - start7 + 1);
+    const chronicWindowDays = i - start28 + 1;
+    const chronic = sum28 / chronicWindowDays;
     const ratio = chronic >= 5 ? Number(clamp(acute / chronic, 0, 3.0).toFixed(2)) : 0;
 
     if (i >= 13 && chronic >= 5) {
-      acwrSeries.push({
+      const pt = {
         date: dailySeries[i].date,
         formattedDate: dailySeries[i].formattedDate,
         acwr: ratio,
         acuteLoad: Math.round(acute),
         chronicLoad: Math.round(chronic)
-      });
+      };
+      acwrSeries.push(pt);
+      if (i === dailySeries.length - 1) {
+        finalDayAcwrPoint = pt;
+      }
     }
   }
 
-  const latestAcwrPoint = acwrSeries.length > 0 ? acwrSeries[acwrSeries.length - 1] : null;
+  const latestAcwrPoint = finalDayAcwrPoint;
   let acwrStatus: LongitudinalFitnessMetrics['acwr']['status'] = 'insufficient_data';
   if (latestAcwrPoint) {
     if (latestAcwrPoint.acwr < 0.8) acwrStatus = 'undertraining';
@@ -1203,17 +1245,36 @@ export function computeLongitudinalFitnessMetrics(
     else rampStatus = 'aggressive';
   }
 
-  // 4. Current Recovery Estimate from latest non-zero session
-  const latestNonZeroDay = [...dailySeries].reverse().find((d) => d.tss > 0);
+  // 4. Current Recovery Estimate from latest non-zero session (decayed by elapsed rest days)
+  const latestNonZeroIdx = (() => {
+    for (let idx = dailySeries.length - 1; idx >= 0; idx--) {
+      if (dailySeries[idx].tss > 0) return idx;
+    }
+    return -1;
+  })();
+  const latestNonZeroDay = latestNonZeroIdx >= 0 ? dailySeries[latestNonZeroIdx] : null;
   const latestSessionTss = latestNonZeroDay ? latestNonZeroDay.tss : 0;
   const latestRec = estimateRecoveryFromTss(latestSessionTss);
+  const daysSinceLatestSession = latestNonZeroIdx >= 0 ? Math.max(0, dailySeries.length - 1 - latestNonZeroIdx) : 0;
+  const remainingRecoveryHours = Math.max(0, Math.round(latestRec.estimatedHours - daysSinceLatestSession * 24));
   const recoveryStatus: LongitudinalFitnessMetrics['recovery'] =
-    latestSessionTss <= 10
-      ? { estimatedHours: 0, latestSessionTss: 0, readinessLabel: 'fresh' }
+    latestSessionTss <= 10 || remainingRecoveryHours <= 0
+      ? {
+          estimatedHours: 0,
+          latestSessionTss: remainingRecoveryHours <= 0 && latestSessionTss > 10 ? latestSessionTss : 0,
+          readinessLabel: 'fresh'
+        }
       : {
-          estimatedHours: latestRec.estimatedHours,
+          estimatedHours: remainingRecoveryHours,
           latestSessionTss,
-          readinessLabel: latestRec.readinessLabel
+          readinessLabel:
+            remainingRecoveryHours >= 40
+              ? 'very_hard'
+              : remainingRecoveryHours >= 24
+              ? 'hard'
+              : remainingRecoveryHours >= 12
+              ? 'moderate'
+              : 'light'
         };
 
   // 5. Longitudinal Efficiency Factor Trend
@@ -1315,7 +1376,9 @@ export function computeLongitudinalFitnessMetrics(
   for (const act of sortedActs) {
     maxDurationHr = Math.max(maxDurationHr, act.durationSec / 3600);
     if (act.ascentM && act.durationSec >= 900) {
-      const estVam = (act.ascentM / (act.durationSec / 3600)) * 2.2; // Climbing fraction proxy
+      const climbDensity = act.distanceKm > 0 ? act.ascentM / act.distanceKm : 25;
+      const climbFracFactor = climbDensity >= 25 ? 1.15 : climbDensity >= 12 ? 1.55 : 2.1;
+      const estVam = (act.ascentM / (act.durationSec / 3600)) * climbFracFactor;
       maxAscentRate = Math.max(maxAscentRate, Math.min(1800, estVam));
     }
 

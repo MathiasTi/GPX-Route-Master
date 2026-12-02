@@ -1,4 +1,4 @@
-import { isCyclingType, calculateDistance } from './gpxUtils';
+import { isCyclingType, isEBikeType, isRunningType, isStopWatchType, calculateDistance, stripGermanRoundTokens } from './gpxUtils';
 import { estimateCriticalPowerFromBests } from './wbalEngine';
 
 export type FtpMethodId = 'mmp_60m' | 'critical_power' | 'mmp_20m' | 'mmp_8m' | 'climbing_physics';
@@ -84,29 +84,36 @@ export function calculateFtpFromFieldTest(
 }
 
 function isLikelyCyclingActivity(type?: string, name?: string): boolean {
-  const raw = `${type || ''} ${name || ''}`.toLowerCase();
-  if (!raw.trim()) return false;
-  if (
-    raw.includes('run') ||
-    raw.includes('lauf') ||
-    raw.includes('jog') ||
-    raw.includes('trail') ||
-    raw.includes('walk') ||
-    raw.includes('hike') ||
-    raw.includes('wand') ||
-    raw.includes('swim') ||
-    raw.includes('strength') ||
-    raw.includes('kraft') ||
-    raw.includes('yoga') ||
-    raw.includes('e_bik') ||
-    raw.includes('ebike') ||
-    raw.includes('e-bike') ||
-    raw.includes('pedelec') ||
-    raw.includes('chrono')
-  ) {
+  if (!type && !name) return false;
+  if (isEBikeType(type, name) || isStopWatchType(type)) return false;
+
+  const t = (type || '').toLowerCase().trim();
+  if (t && t !== 'other' && t !== 'unknown' && t !== 'uncategorized') {
+    if (
+      t.includes('run') ||
+      t.includes('lauf') ||
+      t.includes('jog') ||
+      t.includes('walk') ||
+      t.includes('hik') ||
+      t.includes('wand') ||
+      t.includes('swim') ||
+      t.includes('strength') ||
+      t.includes('kraft') ||
+      t.includes('yoga')
+    ) {
+      return false;
+    }
+    return isCyclingType(type);
+  }
+
+  const cleanedName = stripGermanRoundTokens(name || '');
+  if (isCyclingType(type, name)) return true;
+  if (/\b(chrono|zeitfahren|enduro|singletrail)\b/i.test(cleanedName)) return true;
+  if (isRunningType(type, name)) return false;
+  if (/\b(run|running|lauf|laufen|jog|jogging|walk|hike|hiking|wander|swim|strength|kraft|yoga)\b/i.test(cleanedName)) {
     return false;
   }
-  return isCyclingType(type, name);
+  return false;
 }
 
 function parsePointsFromActivity(act: FtpActivityInput): FtpActivityPoint[] {
@@ -349,7 +356,10 @@ function estimateClimbingPhysicsFtp(
       }
 
       const stepDur = rawStepDur;
-      if (!Number.isFinite(stepDistKm) || stepDistKm > 0.5 || !Number.isFinite(eleDiff)) continue;
+      if (!Number.isFinite(stepDistKm) || stepDistKm > 0.5 || !Number.isFinite(eleDiff)) {
+        if (segStart >= 0) finalizeSegment();
+        continue;
+      }
 
       const stepGrade = stepDistKm > 0.002 ? eleDiff / (stepDistKm * 1000) : 0;
       if (stepGrade >= 0.03) {

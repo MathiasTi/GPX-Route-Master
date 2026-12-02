@@ -3544,6 +3544,8 @@ const App: React.FC = () => {
                   workspaceTracks={tracks}
                   ftp={ftp}
                   userWeight={userWeight}
+                  userAge={userAge}
+                  userMaxHr={userMaxHr}
                   estimatedSpeed={estimatedSpeed}
                   onLoadTracksToMap={handleLoadCatalogTracksToMap}
                   onOpenActivitiesArchive={() => navigateWorkspace('activities')}
@@ -3610,12 +3612,16 @@ const App: React.FC = () => {
                     ftp,
                     age: userAge,
                     maxHr: userMaxHr,
+                    rhr: appPrefs.rhrBaseline ?? 55,
                   }}
                   onUpdateUserProfile={(patch) => {
                     if (patch.ftp !== undefined) setFtp(patch.ftp);
                     if (patch.age !== undefined) setUserAge(patch.age);
                     if (patch.maxHr !== undefined) handleMaxHrChange(patch.maxHr);
                     if (patch.weight !== undefined) setUserWeight(patch.weight);
+                    if (patch.rhr !== undefined) {
+                      setAppPrefs((prev) => saveAppPreferences({ ...prev, rhrBaseline: patch.rhr }));
+                    }
                   }}
                 />
               </Suspense>

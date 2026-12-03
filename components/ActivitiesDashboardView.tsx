@@ -2520,14 +2520,16 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                     title: 'Längste Aktivität im Zeitraum',
                     act: periodStats.longestActivity,
                     metric: periodStats.longestActivity ? formatDistance(periodStats.longestActivity.distanceKm, unitSystem, lang, 1) : '—',
-                    badgeClass: 'bg-blue-50/70 dark:bg-blue-950/25 border-blue-200/70 dark:border-blue-900/40',
+                    badgeClass: 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800',
+                    iconWrapClass: 'bg-blue-50 dark:bg-blue-950/50 border-blue-200/70 dark:border-blue-900/50',
                     icon: <Award className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                   },
                   {
                     title: 'Meiste Höhenmeter im Zeitraum',
                     act: periodStats.mostAscentActivity,
                     metric: periodStats.mostAscentActivity ? formatElevation(periodStats.mostAscentActivity.ascentM, unitSystem, lang, true) : '—',
-                    badgeClass: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200/70 dark:border-emerald-900/40',
+                    badgeClass: 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800',
+                    iconWrapClass: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/70 dark:border-emerald-900/50',
                     icon: <Mountain className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   },
                   {
@@ -2537,38 +2539,39 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
                       periodStats.fastestActivity && periodStats.fastestActivity.durationSec > 0
                         ? formatSpeed(periodStats.fastestActivity.distanceKm / (periodStats.fastestActivity.durationSec / 3600), unitSystem, 1)
                         : '—',
-                    badgeClass: 'bg-orange-50/70 dark:bg-orange-950/25 border-orange-200/70 dark:border-orange-900/40',
+                    badgeClass: 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800',
+                    iconWrapClass: 'bg-orange-50 dark:bg-orange-950/50 border-orange-200/70 dark:border-orange-900/50',
                     icon: <Zap className="w-4 h-4 text-orange-600 dark:text-orange-400" />
                   }
                 ].map((card) => (
-                  <div key={card.title} className={`p-4 rounded-2xl border shadow-xs flex flex-col justify-between gap-2 ${card.badgeClass}`}>
+                  <div key={card.title} className={`p-4 rounded-2xl border shadow-2xs flex flex-col justify-between gap-2 ${card.badgeClass}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                           {card.title}
                         </span>
                         <div className="text-xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
                           {card.metric}
                         </div>
                       </div>
-                      <div className="p-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/60 dark:border-slate-700/60">
+                      <div className={`p-2 rounded-xl border ${card.iconWrapClass}`}>
                         {card.icon}
                       </div>
                     </div>
                     {card.act ? (
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/50 text-xs">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                         <div className="min-w-0">
                           <p className="font-bold text-slate-800 dark:text-slate-100 truncate" title={card.act.name}>
                             {card.act.name}
                           </p>
-                          <p className="text-[11px] font-mono text-slate-500">
+                          <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {formatDeFullDate(extractYmd(card.act.timestampIso) || '')} · {formatDistance(card.act.distanceKm, unitSystem, lang, 1)} · {formatDurationHoursMin(card.act.durationSec)}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => handleLoadItemsToMap([card.act!], card.act!.key)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           <span>Auf Karte</span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -2643,7 +2646,7 @@ export const ActivitiesDashboardView: React.FC<ActivitiesDashboardViewProps> = (
               ) : (
                 <div className="overflow-x-auto max-h-[420px]">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                    <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <tr>
                         <th className="py-2.5 px-4">Aktivität</th>
                         <th className="py-2.5 px-3">Datum</th>

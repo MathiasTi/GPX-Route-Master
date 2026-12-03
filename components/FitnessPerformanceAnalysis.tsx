@@ -2212,20 +2212,20 @@ export default function FitnessPerformanceAnalysis({
               {activeTab === 'zones' && (
                 <div className="space-y-6">
                   {/* Polarization classification */}
-                  <div className="bg-indigo-500/5 border border-indigo-150 rounded-2xl p-4 flex items-center justify-between">
+                  <div className="bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 rounded-2xl p-4 flex items-center justify-between gap-3">
                     <div>
-                      <span className="text-[9px] font-extrabold text-indigo-500 uppercase tracking-wider block">Verteilung & Struktur</span>
-                      <h4 className="text-sm font-black text-slate-800 dark:text-white mt-1">
+                      <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider block">Verteilung &amp; Struktur</span>
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white mt-1">
                         Klassifizierung: <span className="text-indigo-600 dark:text-indigo-400">{trainingZonesAggr.classification}</span>
                       </h4>
                     </div>
-                    <Layers className="w-8 h-8 text-indigo-500 opacity-60" />
+                    <Layers className="w-7 h-7 text-indigo-500/70 shrink-0" />
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* Heart Rate Zones Chart */}
-                    <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4">
-                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider mb-4 flex items-center gap-1.5">
+                    <div className="bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4">
+                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-4 flex items-center gap-1.5">
                         <Heart className="w-4 h-4 text-rose-500" />
                         Pulsbereiche (HF) - Gesamtverteilung
                       </h3>
@@ -2246,11 +2246,11 @@ export default function FitnessPerformanceAnalysis({
                         </ResponsiveContainer>
                       </div>
 
-                      <div className="mt-4 space-y-2">
+                      <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800/70">
                         {trainingZonesAggr.hrData.map((item, idx) => (
-                          <div key={idx} className="flex justify-between items-center text-xs">
-                            <span className="text-slate-500 font-semibold">{item.name.split(' (')[0]}</span>
-                            <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                          <div key={idx} className="flex justify-between items-center py-1.5 text-xs gap-2">
+                            <span className="text-slate-600 dark:text-slate-400 font-medium truncate">{item.name.split(' (')[0]}</span>
+                            <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 shrink-0">
                               {item.percent}% ({item.hours}h)
                             </span>
                           </div>
@@ -2259,8 +2259,8 @@ export default function FitnessPerformanceAnalysis({
                     </div>
 
                     {/* Power Zones Chart */}
-                    <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4">
-                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider mb-4 flex items-center gap-1.5">
+                    <div className="bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4">
+                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-4 flex items-center gap-1.5">
                         <Zap className="w-4 h-4 text-amber-500" />
                         {filterType === 'running' 
                           ? 'Lauf-Power (5 Vance-Zonen) - Verteilung' 
@@ -2283,11 +2283,11 @@ export default function FitnessPerformanceAnalysis({
                         </ResponsiveContainer>
                       </div>
 
-                      <div className="mt-4 space-y-2">
+                      <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800/70">
                         {trainingZonesAggr.pwrData.map((item, idx) => (
-                          <div key={idx} className="flex justify-between items-center text-xs">
-                            <span className="text-slate-500 font-semibold">{item.name.split(/\s+[<>\d]/)[0]}</span>
-                            <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                          <div key={idx} className="flex justify-between items-center py-1.5 text-xs gap-2">
+                            <span className="text-slate-600 dark:text-slate-400 font-medium truncate">{item.name.split(/\s+[<>\d]/)[0]}</span>
+                            <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200 shrink-0">
                               {item.percent}% ({item.hours}h)
                             </span>
                           </div>
@@ -2397,7 +2397,71 @@ export default function FitnessPerformanceAnalysis({
               )}
 
               {/* TAB 4-B: Detailed Activity Deep-Dive Inspector */}
-              {activeTab === 'activities' && selectedActivity && (
+              {activeTab === 'activities' && selectedActivity && (() => {
+                const isRide = isCyclingType(selectedActivity.type, selectedActivity.name);
+                const avgSpdKmh =
+                  selectedActivity.duration > 0 && selectedActivity.distance > 0
+                    ? Number((selectedActivity.distance / (selectedActivity.duration / 3600)).toFixed(1))
+                    : 0;
+                const runPaceStr =
+                  !isRide && selectedActivity.duration > 0 && selectedActivity.distance > 0
+                    ? (() => {
+                        const secKm = Math.round(selectedActivity.duration / selectedActivity.distance);
+                        const m = Math.floor(secKm / 60);
+                        const s = secKm % 60;
+                        return `${m}:${String(s).padStart(2, '0')} /km`;
+                      })()
+                    : null;
+                const avgPwrVal =
+                  Number((selectedActivity as any).avg_power) ||
+                  Number(selectedActivity.powerTelemetry?.avgPower) ||
+                  0;
+                const npVal =
+                  Number((selectedActivity as any).np) ||
+                  Number(selectedActivity.powerTelemetry?.np) ||
+                  avgPwrVal;
+                const avgHrVal = Number(selectedActivity.avg_hr) || 0;
+                const efVal =
+                  avgHrVal > 45
+                    ? npVal > 0
+                      ? Number((npVal / avgHrVal).toFixed(2))
+                      : avgSpdKmh > 0
+                      ? Number(((avgSpdKmh / avgHrVal) * 10).toFixed(2))
+                      : null
+                    : null;
+                const workKj =
+                  avgPwrVal > 0 && selectedActivity.duration > 0
+                    ? Math.round((avgPwrVal * selectedActivity.duration) / 1000)
+                    : npVal > 0 && selectedActivity.duration > 0
+                    ? Math.round((npVal * 0.92 * selectedActivity.duration) / 1000)
+                    : null;
+
+                // Compute live peaks & H1->H2 cardiac drift from loaded telemetry points
+                const hrs = activityPoints
+                  .map((p: any) => Number(p.hr))
+                  .filter((v: number) => Number.isFinite(v) && v > 40 && v < 235);
+                const pwrs = activityPoints
+                  .map((p: any) => Number(p.power))
+                  .filter((v: number) => Number.isFinite(v) && v > 0 && v < 2500);
+                const eles = activityPoints
+                  .map((p: any) => Number(p.ele))
+                  .filter((v: number) => Number.isFinite(v));
+                const maxHrPt = hrs.length > 0 ? Math.round(Math.max(...hrs)) : (selectedActivity as any).max_hr || null;
+                const maxPwrPt = pwrs.length > 0 ? Math.round(Math.max(...pwrs)) : null;
+                const minElePt = eles.length > 0 ? Math.round(Math.min(...eles)) : null;
+                const maxElePt = eles.length > 0 ? Math.round(Math.max(...eles)) : null;
+
+                let hrDriftPct: number | null = null;
+                if (hrs.length >= 16) {
+                  const mid = Math.floor(hrs.length / 2);
+                  const h1 = hrs.slice(0, mid).reduce((a, b) => a + b, 0) / mid;
+                  const h2 = hrs.slice(mid).reduce((a, b) => a + b, 0) / (hrs.length - mid);
+                  if (h1 > 50) {
+                    hrDriftPct = Number((((h2 - h1) / h1) * 100).toFixed(1));
+                  }
+                }
+
+                return (
                 <div className="space-y-6">
                   {/* Back button */}
                   <button 
@@ -2407,16 +2471,16 @@ export default function FitnessPerformanceAnalysis({
                     ← Zurück zur Übersicht
                   </button>
 
-                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-5 space-y-6">
+                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-2xl p-5 space-y-5">
                     {/* Activity metadata */}
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-200/40">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-200/40 dark:border-slate-800">
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-mono text-slate-400 font-bold">
                             {new Date(selectedActivity.date).toLocaleDateString('de-DE')}
                           </span>
-                          <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-md uppercase border ${isCyclingType(selectedActivity.type, selectedActivity.name) ? 'bg-amber-500/5 text-amber-500 border-amber-500/10' : 'bg-emerald-500/5 text-emerald-500 border-emerald-500/10'}`}>
-                            {isCyclingType(selectedActivity.type, selectedActivity.name) ? '🚴 Radsport' : '🏃 Laufen'}
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase border ${isRide ? 'bg-amber-500/5 text-amber-600 dark:text-amber-400 border-amber-500/20' : 'bg-emerald-500/5 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'}`}>
+                            {isRide ? 'Radsport' : 'Laufen'}
                           </span>
                         </div>
                         <h2 className="text-base font-black text-slate-800 dark:text-white mt-1">
@@ -2424,71 +2488,108 @@ export default function FitnessPerformanceAnalysis({
                         </h2>
                         {selectedActivity.location && (
                           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            📍 {selectedActivity.location}
+                            {selectedActivity.location}
                           </p>
                         )}
                       </div>
 
                       {/* Advanced sports metrics */}
                       <div className="flex flex-wrap gap-2">
-                        <div className="bg-amber-500/5 text-amber-500 border border-amber-500/10 rounded-2xl px-3.5 py-2 text-center shadow-2xs">
-                          <span className="block text-[8px] font-extrabold uppercase tracking-wider text-amber-600">Normalized Power</span>
-                          <span className="text-lg font-black font-mono">
-                            {(selectedActivity as any).np > 0 ? `${(selectedActivity as any).np} W` : 'Keine Daten'}
+                        <div className="bg-amber-500/5 text-amber-600 dark:text-amber-400 border border-amber-500/15 rounded-xl px-3.5 py-2 text-center">
+                          <span className="block text-[9px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">Normalized Power</span>
+                          <span className="text-lg font-black font-mono tabular-nums">
+                            {npVal > 0 ? `${npVal} W` : 'Keine Daten'}
                           </span>
                         </div>
                         
-                        <div className="bg-indigo-500/5 text-indigo-500 border border-indigo-500/10 rounded-2xl px-3.5 py-2 text-center shadow-2xs">
-                          <span className="block text-[8px] font-extrabold uppercase tracking-wider text-indigo-600">Intensitätsfaktor (IF)</span>
-                          <span className="text-lg font-black font-mono">
+                        <div className="bg-indigo-500/5 text-indigo-600 dark:text-indigo-400 border border-indigo-500/15 rounded-xl px-3.5 py-2 text-center">
+                          <span className="block text-[9px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Intensitätsfaktor (IF)</span>
+                          <span className="text-lg font-black font-mono tabular-nums">
                             {(selectedActivity as any).intensityFactor ? (selectedActivity as any).intensityFactor.toFixed(2) : '0.00'}
                           </span>
                         </div>
 
-                        <div className="bg-emerald-500/5 text-emerald-500 border border-emerald-500/10 rounded-2xl px-3.5 py-2 text-center shadow-2xs">
-                          <span className="block text-[8px] font-extrabold uppercase tracking-wider text-emerald-600">Stress-Score (TSS)</span>
-                          <span className="text-lg font-black font-mono">
+                        <div className="bg-emerald-500/5 text-emerald-600 dark:text-emerald-400 border border-emerald-500/15 rounded-xl px-3.5 py-2 text-center">
+                          <span className="block text-[9px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Stress-Score (TSS)</span>
+                          <span className="text-lg font-black font-mono tabular-nums">
                             {(selectedActivity as any).tss} TSS
                           </span>
                         </div>
 
-                        <div className="bg-rose-500/5 text-rose-500 border border-rose-500/10 rounded-2xl px-3.5 py-2 text-center shadow-2xs">
-                          <span className="block text-[8px] font-extrabold uppercase tracking-wider text-rose-600">Variabilitätsindex (VI)</span>
-                          <span className="text-lg font-black font-mono">
+                        <div className="bg-rose-500/5 text-rose-600 dark:text-rose-400 border border-rose-500/15 rounded-xl px-3.5 py-2 text-center">
+                          <span className="block text-[9px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">Variabilitätsindex (VI)</span>
+                          <span className="text-lg font-black font-mono tabular-nums">
                             {(selectedActivity as any).variabilityIndex ? (selectedActivity as any).variabilityIndex.toFixed(2) : '1.00'}
                           </span>
                         </div>
+
+                        {efVal !== null && (
+                          <div className="bg-sky-500/5 text-sky-600 dark:text-sky-400 border border-sky-500/15 rounded-xl px-3.5 py-2 text-center">
+                            <span className="block text-[9px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">Efficiency Factor</span>
+                            <span className="text-lg font-black font-mono tabular-nums">
+                              {efVal}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {/* Simple summary cards */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
-                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/50">
-                        <span className="text-[9px] text-slate-400 font-extrabold uppercase block mb-0.5">Distanz</span>
-                        <span className="text-lg font-black font-mono text-slate-800 dark:text-white">{selectedActivity.distance.toFixed(2)} km</span>
+                    {/* Primary & Physiological Summary Cards */}
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
+                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block mb-0.5">Distanz &amp; Tempo</span>
+                        <span className="text-lg font-black font-mono tabular-nums text-slate-800 dark:text-white block">
+                          {selectedActivity.distance.toFixed(2)} km
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-indigo-600 dark:text-indigo-400 font-semibold">
+                          {runPaceStr ? `${runPaceStr} (${avgSpdKmh} km/h)` : `Ø ${avgSpdKmh} km/h`}
+                        </span>
                       </div>
                       
-                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/50">
-                        <span className="text-[9px] text-slate-400 font-extrabold uppercase block mb-0.5">Dauer</span>
-                        <span className="text-lg font-black font-mono text-slate-800 dark:text-white">
+                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block mb-0.5">Bewegungszeit</span>
+                        <span className="text-lg font-black font-mono tabular-nums text-slate-800 dark:text-white block">
                           {Math.floor(selectedActivity.duration / 3600)}h {Math.floor((selectedActivity.duration % 3600) / 60)}m {Math.floor(selectedActivity.duration % 60)}s
                         </span>
-                      </div>
-
-                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/50">
-                        <span className="text-[9px] text-slate-400 font-extrabold uppercase block mb-0.5">Höhenmeter</span>
-                        <span className="text-lg font-black font-mono text-slate-800 dark:text-white">
-                          ▲ {Math.round(selectedActivity.ascent || 0)} m | ▼ {Math.round(selectedActivity.descent || 0)} m
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                          {workKj ? `${workKj} kJ Arbeit` : `${selectedActivity.calories || 0} kcal`}
                         </span>
                       </div>
 
-                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/50">
-                        <span className="text-[9px] text-slate-400 font-extrabold uppercase block mb-0.5">Kalorien & Herzfrequenz</span>
-                        <span className="text-sm font-black font-mono text-slate-800 dark:text-white block mt-0.5">
-                          🔥 {selectedActivity.calories || 0} kcal
+                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block mb-0.5">Höhenprofil</span>
+                        <span className="text-lg font-black font-mono tabular-nums text-slate-800 dark:text-white block">
+                          +{Math.round(selectedActivity.ascent || 0)} m / -{Math.round(selectedActivity.descent || 0)} m
                         </span>
-                        <span className="text-[9px] font-bold text-slate-400 font-mono block mt-0.5">
-                          Ø Puls: {selectedActivity.avg_hr || 'N/A'} bpm
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                          {minElePt !== null && maxElePt !== null
+                            ? `${minElePt}–${maxElePt} m ü.NN`
+                            : selectedActivity.distance > 0
+                            ? `${Math.round(((selectedActivity.ascent || 0) / selectedActivity.distance))} Hm/km`
+                            : '–'}
+                        </span>
+                      </div>
+
+                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block mb-0.5">Herzfrequenz</span>
+                        <span className="text-lg font-black font-mono tabular-nums text-rose-600 dark:text-rose-400 block">
+                          {selectedActivity.avg_hr ? `Ø ${selectedActivity.avg_hr} bpm` : 'Kein HF-Sensor'}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                          {maxHrPt ? `Max ${maxHrPt} bpm` : '–'}
+                          {hrDriftPct !== null ? ` · Drift ${hrDriftPct > 0 ? '+' : ''}${hrDriftPct}%` : ''}
+                        </span>
+                      </div>
+
+                      <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70 col-span-2 md:col-span-1">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block mb-0.5">Energie &amp; Spitzenlast</span>
+                        <span className="text-lg font-black font-mono tabular-nums text-amber-600 dark:text-amber-400 block">
+                          {maxPwrPt ? `Peak ${maxPwrPt} W` : `${selectedActivity.calories || 0} kcal`}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                          {npVal > 0 && userWeight > 0
+                            ? `${(npVal / userWeight).toFixed(2)} W/kg (NP)`
+                            : `${selectedActivity.calories || 0} kcal Gesamt`}
                         </span>
                       </div>
                     </div>
@@ -2500,10 +2601,17 @@ export default function FitnessPerformanceAnalysis({
                         <span>Lade detaillierte Telemetrie-Punkte aus SQLite…</span>
                       </div>
                     ) : activityPoints.length > 5 ? (
-                      <div className="bg-white dark:bg-slate-800 border border-slate-250/50 rounded-2xl p-4">
-                        <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-4">
-                          Detailliertes Telemetrie-Diagramm
-                        </h3>
+                      <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                            Synchronisiertes Telemetrie-Diagramm ({activityPoints.length} Messpunkte)
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {hrs.length > 0 && <span className="text-rose-500">● Puls (Ø {selectedActivity.avg_hr || Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)} bpm)</span>}
+                            {pwrs.length > 0 && <span className="text-amber-500">● Leistung (Max {maxPwrPt} W)</span>}
+                            {eles.length > 0 && <span className="text-blue-500">● Höhe ({minElePt}–{maxElePt} m)</span>}
+                          </div>
+                        </div>
 
                         <div className="h-72 w-full">
                           <ResponsiveContainer width="100%" height="100%">
@@ -2556,13 +2664,14 @@ export default function FitnessPerformanceAnalysis({
                         </div>
                       </div>
                     ) : (
-                      <div className="bg-white dark:bg-slate-800 border border-slate-250/50 rounded-2xl p-6 text-center text-xs text-slate-500">
+                      <div className="bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 text-center text-xs text-slate-500">
                         Keine detaillierten GPX/FIT-Verlaufspunkte vorhanden (Aktivität hat eventuell nur Zusammenfassungsdaten).
                       </div>
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
             </div>
           </div>

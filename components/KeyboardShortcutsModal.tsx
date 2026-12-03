@@ -187,7 +187,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
 
   return (
     <div 
-      className="fixed inset-0 z-[1200] flex items-center justify-center p-2 sm:p-4 md:p-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-slate-950/70 backdrop-blur-md animate-fade-in cursor-pointer"
+      className="fixed inset-0 z-[1200] flex items-center justify-center p-2 sm:p-4 md:p-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-slate-950/60 backdrop-blur-xs animate-fade-in cursor-pointer"
       onClick={() => {
         triggerHaptic('light');
         onClose();
@@ -197,17 +197,17 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
       aria-labelledby="shortcuts-modal-title"
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 15 }}
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ duration: 0.2, ease: 'easeOut' }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 flex flex-col overflow-hidden text-slate-800 dark:text-slate-100 cursor-default"
+        className="w-full max-w-2xl max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl shadow-xl ring-1 ring-slate-900/10 dark:ring-white/10 border border-slate-200/80 dark:border-slate-800 flex flex-col overflow-hidden text-slate-800 dark:text-slate-100 cursor-default"
       >
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between bg-slate-50/60 dark:bg-slate-950/40 gap-2 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="p-2 sm:p-2.5 rounded-2xl bg-gradient-to-br from-indigo-500 to-blue-600 text-white shadow-md shadow-indigo-500/20 shrink-0">
+            <div className="p-2 sm:p-2.5 rounded-xl bg-indigo-600 text-white shadow-xs shrink-0">
               <Keyboard className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
@@ -215,9 +215,6 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
                 <h2 id="shortcuts-modal-title" className="text-sm sm:text-lg font-black tracking-tight text-slate-900 dark:text-white truncate">
                   Tastaturkürzel &amp; Navigation
                 </h2>
-                <span className="hidden sm:inline-flex px-2 py-0.5 text-[10px] font-extrabold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 border border-indigo-200/50 dark:border-indigo-800/50 rounded-full shrink-0">
-                  Quick Access
-                </span>
               </div>
               <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
                 Steuern Sie GPX-Tracks, Kartenansicht und Analysetools blitzschnell per Tastatur

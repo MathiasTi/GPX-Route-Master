@@ -157,6 +157,17 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   Ø {formatDurationCompact(intervalResult.totalWorkSec / intervalResult.intervals.length)} / Rep
+                  {(() => {
+                    const totalRecSec = intervalResult.intervals.reduce(
+                      (sum, r) => sum + (r.recoveryDurationSec || 0),
+                      0
+                    );
+                    if (totalRecSec > 0 && intervalResult.totalWorkSec > 0) {
+                      const ratio = (intervalResult.totalWorkSec / totalRecSec).toFixed(1);
+                      return ` · Ratio ${ratio}:1`;
+                    }
+                    return '';
+                  })()}
                 </div>
               </div>
 
@@ -435,42 +446,80 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
             {/* Cycling Peak Power Table (if available) */}
             {powerEfforts.length > 0 && (
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 overflow-x-auto">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>Spitzenleistungen (Power)</span>
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>Spitzenleistungen (Power)</span>
+                  </span>
+                  {ftp > 0 && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                      Referenz: {ftp} W FTP
+                    </span>
+                  )}
                 </div>
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
                       <th className="py-1.5 text-left font-medium">Fenster</th>
                       <th className="py-1.5 text-right font-medium">Watt</th>
+                      <th className="py-1.5 text-right font-medium">% FTP</th>
                       <th className="py-1.5 text-right font-medium">W/kg</th>
                       <th className="py-1.5 text-right font-medium">Ø HF</th>
                       <th className="py-1.5 text-right font-medium">Abschnitt</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                    {powerEfforts.map((eff) => (
-                      <tr key={eff.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="py-2 font-sans font-medium text-slate-800 dark:text-slate-200">
-                          {eff.label}
-                        </td>
-                        <td className="py-2 text-right font-bold text-indigo-600 dark:text-indigo-400">
-                          {eff.watts !== null ? `${eff.watts} W` : '–'}
-                        </td>
-                        <td className="py-2 text-right text-slate-700 dark:text-slate-300">
-                          {eff.wkg !== null ? eff.wkg.toFixed(2) : '–'}
-                        </td>
-                        <td className="py-2 text-right text-slate-600 dark:text-slate-300">
-                          {eff.avgHr !== null ? `${eff.avgHr}` : '–'}
-                        </td>
-                        <td className="py-2 text-right text-slate-500 dark:text-slate-400">
-                          {eff.startKm !== null && eff.endKm !== null
-                            ? `km ${eff.startKm.toFixed(1)}–${eff.endKm.toFixed(1)}`
-                            : '–'}
-                        </td>
-                      </tr>
-                    ))}
+                    {powerEfforts.map((eff) => {
+                      const pctFtp = eff.watts !== null && ftp > 0 ? Math.round((eff.watts / ftp) * 100) : null;
+                      return (
+                        <tr
+                          key={eff.id}
+                          onClick={() => {
+                            if (onSelectTrackPoint && eff.startKm !== null && track.points.length > 0) {
+                              const ratio = track.distance > 0 ? Math.min(1, Math.max(0, eff.startKm / track.distance)) : 0;
+                              const idx = Math.min(track.points.length - 1, Math.floor(ratio * track.points.length));
+                              const pt = track.points[idx];
+                              if (pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lng)) {
+                                triggerHaptic('light');
+                                onSelectTrackPoint(pt.lat, pt.lng);
+                              }
+                            }
+                          }}
+                          className={
+                            onSelectTrackPoint
+                              ? 'hover:bg-indigo-50/60 dark:hover:bg-indigo-950/30 cursor-pointer transition-colors'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }
+                        >
+                          <td className="py-2 font-sans font-medium text-slate-800 dark:text-slate-200">
+                            {eff.label}
+                          </td>
+                          <td className="py-2 text-right font-bold text-indigo-600 dark:text-indigo-400">
+                            {eff.watts !== null ? `${eff.watts} W` : '–'}
+                          </td>
+                          <td
+                            className={`py-2 text-right font-semibold ${
+                              pctFtp !== null && pctFtp >= 105
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {pctFtp !== null ? `${pctFtp}%` : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {eff.wkg !== null ? eff.wkg.toFixed(2) : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-600 dark:text-slate-300">
+                            {eff.avgHr !== null ? `${eff.avgHr}` : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-500 dark:text-slate-400">
+                            {eff.startKm !== null && eff.endKm !== null
+                              ? `km ${eff.startKm.toFixed(1)}–${eff.endKm.toFixed(1)}`
+                              : '–'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -503,7 +552,25 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
                     {distanceEfforts.map((eff) => (
-                      <tr key={eff.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <tr
+                        key={eff.id}
+                        onClick={() => {
+                          if (onSelectTrackPoint && eff.startKm !== null && track.points.length > 0) {
+                            const ratio = track.distance > 0 ? Math.min(1, Math.max(0, eff.startKm / track.distance)) : 0;
+                            const idx = Math.min(track.points.length - 1, Math.floor(ratio * track.points.length));
+                            const pt = track.points[idx];
+                            if (pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lng)) {
+                              triggerHaptic('light');
+                              onSelectTrackPoint(pt.lat, pt.lng);
+                            }
+                          }
+                        }}
+                        className={
+                          onSelectTrackPoint
+                            ? 'hover:bg-indigo-50/60 dark:hover:bg-indigo-950/30 cursor-pointer transition-colors'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }
+                      >
                         <td className="py-2 font-sans font-medium text-slate-800 dark:text-slate-200">
                           {eff.label}
                         </td>

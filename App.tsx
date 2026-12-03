@@ -3029,6 +3029,7 @@ const App: React.FC = () => {
         >
           <button
             type="button"
+            aria-current={activeWorkspaceView === 'map' ? 'page' : undefined}
             onClick={() => navigateWorkspace('map')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'map'
@@ -3039,7 +3040,7 @@ const App: React.FC = () => {
             <MapIcon size={14} />
             <span>{tr(appPrefs.language, 'Karte', 'Map')}</span>
             {tracks.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {tracks.length}
               </span>
             )}
@@ -3048,17 +3049,18 @@ const App: React.FC = () => {
           <button
             type="button"
             id="nav-tab-planned-tours"
+            aria-current={activeWorkspaceView === 'planned' ? 'page' : undefined}
             onClick={() => navigateWorkspace('planned')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'planned'
-                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
             }`}
           >
             <Compass size={14} />
             <span>{tr(appPrefs.language, 'Touren', 'Tours')}</span>
             {plannedToursCount !== null && (
-              <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {plannedToursCount.toLocaleString(getLocale(appPrefs.language))}
               </span>
             )}
@@ -3067,6 +3069,7 @@ const App: React.FC = () => {
           <button
             type="button"
             id="nav-tab-activities-manager"
+            aria-current={activeWorkspaceView === 'activities' ? 'page' : undefined}
             onClick={() => navigateWorkspace('activities')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'activities'
@@ -3077,7 +3080,7 @@ const App: React.FC = () => {
             <ListFilter size={14} />
             <span>{tr(appPrefs.language, 'Aktivitäten', 'Activities')}</span>
             {catalogTotalCount !== null && (
-              <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {catalogTotalCount.toLocaleString(getLocale(appPrefs.language))}
               </span>
             )}
@@ -3086,6 +3089,7 @@ const App: React.FC = () => {
           <button
             type="button"
             id="nav-tab-activities-dashboard"
+            aria-current={activeWorkspaceView === 'dashboard' ? 'page' : undefined}
             onClick={() => navigateWorkspace('dashboard')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'dashboard'
@@ -3100,10 +3104,11 @@ const App: React.FC = () => {
           <button
             type="button"
             id="nav-tab-fitness-health"
+            aria-current={activeWorkspaceView === 'fitness' ? 'page' : undefined}
             onClick={() => openFitnessPage('overview')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'fitness'
-                ? 'bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
             }`}
           >
@@ -3114,6 +3119,7 @@ const App: React.FC = () => {
           <button
             type="button"
             id="nav-tab-training-studio"
+            aria-current={activeWorkspaceView === 'training' ? 'page' : undefined}
             onClick={() => navigateWorkspace('training')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeWorkspaceView === 'training'
@@ -3170,7 +3176,7 @@ const App: React.FC = () => {
                 />
                 <div
                   role="menu"
-                  className="absolute right-0 top-full mt-1.5 w-60 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 p-1.5 z-[1200] space-y-0.5 text-xs"
+                  className="absolute right-0 top-full mt-1.5 w-60 bg-white dark:bg-slate-900 rounded-xl shadow-lg ring-1 ring-slate-900/5 dark:ring-white/10 border border-slate-200 dark:border-slate-700 p-1.5 z-[1200] space-y-0.5 text-xs"
                 >
                   <button
                     type="button"

@@ -2173,8 +2173,8 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
   // Library API: Rename a custom tour group atomically across all matching tracks
   app.put("/api/library/groups/rename", (req, res) => {
     try {
-      const oldName = typeof req.body?.oldName === "string" ? req.body.oldName.trim().slice(0, 120) : "";
-      const newName = typeof req.body?.newName === "string" ? req.body.newName.trim().slice(0, 120) : "";
+      const oldName = typeof req.body?.oldName === "string" ? sanitizePlainText(req.body.oldName, 120) : "";
+      const newName = typeof req.body?.newName === "string" ? sanitizePlainText(req.body.newName, 120) : "";
       if (!oldName || !newName) {
         return res.status(400).json({ success: false, error: "Alter und neuer Gruppenname sind erforderlich." });
       }
@@ -2189,8 +2189,18 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
   // Library API: Batch assign or unassign multiple tracks to a custom tour group
   app.post("/api/library/groups/assign", (req, res) => {
     try {
-      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((v: any) => String(v)) : [];
-      const tourGroup = typeof req.body?.tourGroup === "string" ? req.body.tourGroup.trim().slice(0, 120) : "";
+      const MAX_GROUP_ASSIGN_IDS = 500;
+      const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      if (rawIds.length > MAX_GROUP_ASSIGN_IDS) {
+        return res.status(400).json({
+          success: false,
+          error: `Maximal ${MAX_GROUP_ASSIGN_IDS} Touren pro Gruppenzuweisung erlaubt.`
+        });
+      }
+      const ids = rawIds
+        .map((v: any) => (typeof v === "string" ? v.trim() : String(v ?? "").trim()))
+        .filter((v: string) => v.length > 0 && v.length <= 128);
+      const tourGroup = typeof req.body?.tourGroup === "string" ? sanitizePlainText(req.body.tourGroup, 120) : "";
       if (ids.length === 0) {
         return res.status(400).json({ success: false, error: "Keine Touren für Gruppenzuweisung ausgewählt." });
       }
@@ -2216,18 +2226,29 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         return res.status(400).json({ success: false, error: "Name is a required field." });
       }
 
-      const safeName = name.trim().slice(0, 500);
-      const tagsStr = Array.isArray(tags) ? tags.slice(0, 50).join(",").slice(0, 1000) : String(tags || "").slice(0, 1000);
-      const safeDesc = String(description || "").slice(0, 5000);
-      const safeActivityType = String(activityType || "cycling").slice(0, 50);
+      const safeName = sanitizePlainText(name, 500);
+      if (!safeName) {
+        return res.status(400).json({ success: false, error: "Name is a required field." });
+      }
+      const tagsStr = Array.isArray(tags)
+        ? tags.slice(0, 50).map((t: any) => sanitizePlainText(t, 64)).filter(Boolean).join(",").slice(0, 1000)
+        : String(tags || "")
+            .split(",")
+            .slice(0, 50)
+            .map((t: string) => sanitizePlainText(t, 64))
+            .filter(Boolean)
+            .join(",")
+            .slice(0, 1000);
+      const safeDesc = sanitizePlainText(description || "", 5000);
+      const safeActivityType = sanitizePlainText(activityType || "cycling", 50) || "cycling";
 
       updateTrackMetadata(id, {
         name: safeName,
         description: safeDesc,
         tags: tagsStr,
         activityType: safeActivityType,
-        dateCreated: dateCreated ? String(dateCreated).slice(0, 30) : undefined,
-        ...(tourGroup !== undefined ? { tourGroup: String(tourGroup || "").trim().slice(0, 120) } : {})
+        dateCreated: dateCreated ? sanitizePlainText(dateCreated, 30) : undefined,
+        ...(tourGroup !== undefined ? { tourGroup: sanitizePlainText(tourGroup || "", 120) } : {})
       });
 
       res.json({ success: true });
@@ -2794,18 +2815,29 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         return res.status(400).json({ success: false, error: "Name darf nicht leer sein." });
       }
 
+      const safeName = sanitizePlainText(name, 500);
+      if (!safeName) {
+        return res.status(400).json({ success: false, error: "Name darf nicht leer sein." });
+      }
+
       const tagsStr = Array.isArray(tags)
-        ? tags.slice(0, 50).map((t) => String(t).trim()).filter(Boolean).join(",").slice(0, 1000)
-        : String(tags || "").slice(0, 1000);
+        ? tags.slice(0, 50).map((t: any) => sanitizePlainText(t, 64)).filter(Boolean).join(",").slice(0, 1000)
+        : String(tags || "")
+            .split(",")
+            .slice(0, 50)
+            .map((t: string) => sanitizePlainText(t, 64))
+            .filter(Boolean)
+            .join(",")
+            .slice(0, 1000);
 
       const updated = updateCatalogActivityMetadata(source as CatalogSource, id, {
-        name: name.trim().slice(0, 500),
-        description: String(description || "").slice(0, 5000),
+        name: safeName,
+        description: sanitizePlainText(description || "", 5000),
         tags: tagsStr,
-        activityType: String(activityType || "cycling").slice(0, 50),
-        date: typeof date === "string" && date.trim().length > 0 ? date.trim().slice(0, 32) : undefined,
-        location: typeof location === "string" ? location.trim().slice(0, 300) : undefined,
-        country: typeof country === "string" ? country.trim().slice(0, 80) : undefined
+        activityType: sanitizePlainText(activityType || "cycling", 50) || "cycling",
+        date: typeof date === "string" && date.trim().length > 0 ? sanitizePlainText(date, 32) : undefined,
+        location: typeof location === "string" ? sanitizePlainText(location, 300) : undefined,
+        country: typeof country === "string" ? sanitizePlainText(country, 80) : undefined
       });
 
       if (!updated) {
@@ -2822,6 +2854,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
   // POST /api/activities/bulk-delete: Transactional bulk delete across mixed sources
   app.post("/api/activities/bulk-delete", (req, res) => {
     try {
+      const MAX_BULK_DELETE_ITEMS = 500;
       const { items, selectAllFiltered, filters } = req.body || {};
 
       let refs: CatalogActivityRef[] = [];
@@ -2829,6 +2862,12 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         const filterOpts = parseCatalogQueryOptions(filters || {});
         refs = getFilteredActivityRefs(filterOpts, 20000);
       } else if (Array.isArray(items)) {
+        if (items.length > MAX_BULK_DELETE_ITEMS) {
+          return res.status(400).json({
+            success: false,
+            error: `Maximal ${MAX_BULK_DELETE_ITEMS} Aktivitäten pro Einzelauswahl-Löschung erlaubt.`
+          });
+        }
         refs = items
           .filter(
             (i: any) =>
@@ -3983,7 +4022,12 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
       if (version.length > 32 || changelog.length > 50000) {
         return res.status(400).json({ success: false, error: "Version or changelog exceeds maximum allowed length." });
       }
-      const success = addAppVersion(version.trim(), changelog.trim());
+      const safeVersion = sanitizePlainText(version, 32);
+      const safeChangelog = sanitizePlainText(changelog, 50000);
+      if (!safeVersion || !safeChangelog) {
+        return res.status(400).json({ success: false, error: "Missing or invalid required parameters: version and changelog." });
+      }
+      const success = addAppVersion(safeVersion, safeChangelog);
       if (success) {
         res.json({ success: true, message: "Version persisted successfully." });
       } else {
@@ -4025,6 +4069,8 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
   // POST /api/settings: Persist settings to SQLite (supports single key-value or bulk update)
   app.post("/api/settings", (req, res) => {
     try {
+      const MAX_BULK_SETTINGS_KEYS = 100;
+      const SAFE_SETTING_KEY_RE = /^[a-zA-Z0-9_.:-]{1,128}$/;
       const { key, value, settings } = req.body;
       const forbiddenKeys = [
         "__proto__",
@@ -4038,15 +4084,22 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
       ];
 
       if (settings && typeof settings === "object" && !Array.isArray(settings)) {
-        for (const [k, v] of Object.entries(settings)) {
-          if (!forbiddenKeys.includes(k) && typeof k === "string" && k.length <= 128) {
+        const entries = Object.entries(settings);
+        if (entries.length > MAX_BULK_SETTINGS_KEYS) {
+          return res.status(400).json({
+            success: false,
+            error: `Maximal ${MAX_BULK_SETTINGS_KEYS} Einstellungen pro Anfrage erlaubt.`
+          });
+        }
+        for (const [k, v] of entries) {
+          if (!forbiddenKeys.includes(k) && typeof k === "string" && SAFE_SETTING_KEY_RE.test(k)) {
             saveSetting(k, sanitizeSettingValue(k, v));
           }
         }
         return res.json({ success: true, message: "Settings saved successfully." });
       }
 
-      if (key !== undefined && typeof key === "string" && !forbiddenKeys.includes(key) && key.length <= 128) {
+      if (key !== undefined && typeof key === "string" && !forbiddenKeys.includes(key) && SAFE_SETTING_KEY_RE.test(key)) {
         saveSetting(key, sanitizeSettingValue(key, value));
         return res.json({ success: true, message: `Setting '${key}' saved successfully.` });
       }
@@ -4123,9 +4176,20 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         const safeProto = getTrustedRequestProto(req);
         const rawHost = getTrustedRequestHost(req).split(",")[0].trim();
         const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : "";
-        const envAppUrl = process.env.APP_URL && !process.env.APP_URL.includes("ais-dev-") ? process.env.APP_URL.trim() : "";
-        const origin = envAppUrl
-          ? envAppUrl
+        const rawEnvAppUrl = process.env.APP_URL && !process.env.APP_URL.includes("ais-dev-") ? process.env.APP_URL.trim() : "";
+        let safeEnvOrigin = "";
+        if (rawEnvAppUrl) {
+          try {
+            const parsedUrl = new URL(rawEnvAppUrl);
+            if (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") {
+              safeEnvOrigin = parsedUrl.origin;
+            }
+          } catch {
+            safeEnvOrigin = "";
+          }
+        }
+        const origin = safeEnvOrigin
+          ? safeEnvOrigin
           : safeHost && !safeHost.includes("0.0.0.0") && !safeHost.includes("localhost")
             ? `${safeProto}://${safeHost}`
             : "";
@@ -4136,7 +4200,12 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
           !origin.includes("ai.studio") &&
           !origin.includes("usercontent.com")
         ) {
-          const serializedOrigin = JSON.stringify(origin).replace(/</g, "\\u003c");
+          const serializedOrigin = JSON.stringify(origin)
+            .replace(/</g, "\\u003c")
+            .replace(/>/g, "\\u003e")
+            .replace(/\//g, "\\u002f")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029");
           html = html.replace(
             "<head>",
             `<head>\n    <script>window.__APP_ORIGIN__ = ${serializedOrigin};</script>`

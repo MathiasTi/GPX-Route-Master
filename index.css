@@ -33,8 +33,19 @@ button,
 a,
 select,
 input,
+textarea,
 [role="button"] {
   touch-action: manipulation;
+}
+
+/* Crisp keyboard focus rings across all interactive controls (never intrusive on mouse click) */
+:where(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--color-indigo-500, #6366f1);
+  outline-offset: 2px;
+}
+
+:where(h1, h2) {
+  text-wrap: balance;
 }
 
 .mobile-contain {
@@ -169,6 +180,17 @@ html[data-animations="false"] *::after {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ============================================================================

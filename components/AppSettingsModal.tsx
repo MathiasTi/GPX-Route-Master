@@ -526,29 +526,32 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[1300] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[1300] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="app-settings-modal-title"
       data-no-translate="true"
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 12 }}
+        initial={{ opacity: 0, scale: 0.97, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 12 }}
+        exit={{ opacity: 0, scale: 0.97, y: 10 }}
         transition={{ duration: 0.18 }}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-slate-900 w-full max-w-3xl max-h-[90vh] rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700/80 flex flex-col overflow-hidden"
+        className="bg-white dark:bg-slate-900 w-full max-w-3xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[90vh] rounded-2xl shadow-xl ring-1 ring-slate-900/10 dark:ring-white/10 border border-slate-200 dark:border-slate-700/80 flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/90 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/90 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
               <SlidersHorizontal size={18} />
             </div>
-            <div>
-              <h2 className="text-base font-black tracking-tight text-slate-900 dark:text-slate-100">
+            <div className="min-w-0">
+              <h2 id="app-settings-modal-title" className="text-base font-black tracking-tight text-slate-900 dark:text-slate-100 truncate">
                 {t('Einstellungen & Anpassung', 'Settings & Customization')}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {t(
                   'Sprache (DE/EN), UI-Stile, Farben, Maßeinheiten & Athleten-Parameter',
                   'Language (EN/DE), UI Styles, Colors, Units & Athlete Physiology'
@@ -560,14 +563,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t('Schließen', 'Close')}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-3 pb-2 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap gap-1.5 bg-white dark:bg-slate-900 shrink-0">
+        <div className="px-4 sm:px-5 pt-3 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 flex flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5 bg-white dark:bg-slate-900 shrink-0">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -575,9 +578,9 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                     : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >

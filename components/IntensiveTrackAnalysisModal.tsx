@@ -69,12 +69,20 @@ import {
 } from '../utils/climbHistoryMatcher';
 import { buildPostActivityNextStepAdvice } from '../utils/dualSportTrainingAdvice';
 
+type TelemetryOverlayMode = 'none' | 'hr' | 'power' | 'speed' | 'cadence';
+
 interface IntensiveElevationChartProps {
   data: Array<{
     dist: number;
     ele: number;
     lat: number;
     lng: number;
+    hr?: number | null;
+    power?: number | null;
+    speedKmh?: number | null;
+    paceFormatted?: string | null;
+    cadence?: number | null;
+    gradePct?: number | null;
     isClimb: boolean;
     climbIndex: number | null;
     climbLabel: string | null;
@@ -90,6 +98,7 @@ interface IntensiveElevationChartProps {
   maxElevation: number;
   highlightedClimbIndex: number | null;
   onSelectClimb: (climbIndex: number | null) => void;
+  onSelectTrackPoint?: (lat: number, lng: number) => void;
   highlightedSplit?: RealTrackSplit | null;
   onClearSplit?: () => void;
   showClimbHighlights: boolean;
@@ -104,12 +113,55 @@ const CustomElevationTooltip = ({ active, payload, climbs }: any) => {
       ? climbs[point.climbIndex]
       : null;
 
+    const hasTelemetryRow =
+      (point.hr !== null && point.hr !== undefined) ||
+      (point.power !== null && point.power !== undefined) ||
+      (point.speedKmh !== null && point.speedKmh !== undefined) ||
+      (point.cadence !== null && point.cadence !== undefined) ||
+      (point.gradePct !== null && point.gradePct !== undefined);
+
     return (
-      <div className="p-3 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700/80 text-xs backdrop-blur-md min-w-[210px] space-y-2 pointer-events-none z-50">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-1.5">
-          <span className="font-bold text-slate-300">Distanz: {point.dist} km</span>
-          <span className="font-black text-indigo-400">{point.ele !== undefined ? `${Math.round(point.ele)} m ü.NN` : '-'}</span>
+      <div className="p-3 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700/80 text-xs backdrop-blur-md min-w-[225px] space-y-2 pointer-events-none z-50">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-1.5 font-mono tabular-nums">
+          <span className="font-bold text-slate-300">km {point.dist}</span>
+          <span className="font-black text-indigo-400">
+            {point.ele !== undefined ? `${Math.round(point.ele)} m ü.NN` : '-'}
+            {point.gradePct !== null && point.gradePct !== undefined
+              ? ` (${point.gradePct >= 0 ? '+' : ''}${point.gradePct}%)`
+              : ''}
+          </span>
         </div>
+
+        {hasTelemetryRow && (
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums bg-slate-800/70 px-2.5 py-1.5 rounded-lg border border-slate-700/60">
+            {point.speedKmh !== null && point.speedKmh !== undefined && (
+              <div>
+                <span className="text-slate-400 font-sans text-[9px] block">Tempo / Pace</span>
+                <span className="font-bold text-sky-300">
+                  {point.speedKmh} km/h{point.paceFormatted ? ` (${point.paceFormatted})` : ''}
+                </span>
+              </div>
+            )}
+            {point.hr !== null && point.hr !== undefined && (
+              <div>
+                <span className="text-slate-400 font-sans text-[9px] block">Herzfrequenz</span>
+                <span className="font-bold text-rose-400">{point.hr} bpm</span>
+              </div>
+            )}
+            {point.power !== null && point.power !== undefined && (
+              <div>
+                <span className="text-slate-400 font-sans text-[9px] block">Leistung</span>
+                <span className="font-bold text-amber-400">{point.power} W</span>
+              </div>
+            )}
+            {point.cadence !== null && point.cadence !== undefined && (
+              <div>
+                <span className="text-slate-400 font-sans text-[9px] block">Kadenz</span>
+                <span className="font-bold text-emerald-400">{point.cadence} rpm/spm</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {climb ? (
           <div className="space-y-1.5 pt-0.5">
@@ -168,12 +220,39 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
   maxElevation,
   highlightedClimbIndex,
   onSelectClimb,
+  onSelectTrackPoint,
   highlightedSplit = null,
   onClearSplit,
   showClimbHighlights,
   onToggleClimbHighlights,
   title = "Höhenprofil & Streckencharakteristik"
 }) => {
+  const [overlayMode, setOverlayMode] = useState<TelemetryOverlayMode>('none');
+
+  const availableOverlays = useMemo(() => {
+    const hasHr = data.some((d) => typeof d.hr === 'number' && d.hr > 35);
+    const hasPower = data.some((d) => typeof d.power === 'number' && d.power > 0);
+    const hasSpeed = data.some((d) => typeof d.speedKmh === 'number' && d.speedKmh > 0);
+    const hasCadence = data.some((d) => typeof d.cadence === 'number' && d.cadence > 0);
+    return { hasHr, hasPower, hasSpeed, hasCadence };
+  }, [data]);
+
+  const activeOverlayConfig = useMemo(() => {
+    if (overlayMode === 'hr' && availableOverlays.hasHr) {
+      return { key: 'hr', label: 'Puls', unit: ' bpm', color: '#e11d48' };
+    }
+    if (overlayMode === 'power' && availableOverlays.hasPower) {
+      return { key: 'power', label: 'Leistung', unit: ' W', color: '#d97706' };
+    }
+    if (overlayMode === 'speed' && availableOverlays.hasSpeed) {
+      return { key: 'speedKmh', label: 'Tempo', unit: ' km/h', color: '#0284c7' };
+    }
+    if (overlayMode === 'cadence' && availableOverlays.hasCadence) {
+      return { key: 'cadence', label: 'Kadenz', unit: ' rpm', color: '#059669' };
+    }
+    return null;
+  }, [overlayMode, availableOverlays]);
+
   return (
     <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-3">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -191,8 +270,91 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
           </div>
         </div>
 
-        {/* Legend & Toggle Controls */}
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Telemetry Overlay Switcher & Climb Highlight Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {(availableOverlays.hasHr || availableOverlays.hasPower || availableOverlays.hasSpeed || availableOverlays.hasCadence) && (
+            <div className="inline-flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setOverlayMode('none');
+                }}
+                className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                  !activeOverlayConfig
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                Nur Höhe
+              </button>
+              {availableOverlays.hasHr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOverlayMode(overlayMode === 'hr' ? 'none' : 'hr');
+                  }}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                    overlayMode === 'hr'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  + Puls
+                </button>
+              )}
+              {availableOverlays.hasPower && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOverlayMode(overlayMode === 'power' ? 'none' : 'power');
+                  }}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                    overlayMode === 'power'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  + Watt
+                </button>
+              )}
+              {availableOverlays.hasSpeed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOverlayMode(overlayMode === 'speed' ? 'none' : 'speed');
+                  }}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                    overlayMode === 'speed'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  + Tempo
+                </button>
+              )}
+              {availableOverlays.hasCadence && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOverlayMode(overlayMode === 'cadence' ? 'none' : 'cadence');
+                  }}
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                    overlayMode === 'cadence'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  + Kadenz
+                </button>
+              )}
+            </div>
+          )}
+
           {climbs.length > 0 && (
             <button
               onClick={onToggleClimbHighlights}
@@ -207,39 +369,23 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
               <span>{showClimbHighlights ? 'Anstiege aktiv' : 'Anstiege ausblenden'}</span>
             </button>
           )}
-
-          {/* Category color badges */}
-          <div className="hidden lg:flex items-center gap-2 text-[10px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-purple-600"></span> HC
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-600"></span> Kat 1
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-orange-500"></span> Kat 2
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-amber-500"></span> Kat 3
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-blue-500"></span> Kat 4
-            </span>
-          </div>
         </div>
       </div>
 
-      <div className="h-48 w-full">
+      <div className="h-52 w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
+          <ComposedChart
             data={data}
-            margin={{ top: 12, right: 12, left: -20, bottom: 0 }}
+            margin={{ top: 12, right: activeOverlayConfig ? 4 : 12, left: -20, bottom: 0 }}
             onClick={(e: any) => {
               if (e && e.activePayload && e.activePayload.length) {
                 const pt = e.activePayload[0].payload;
                 if (pt.climbIndex !== null && pt.climbIndex !== undefined) {
                   triggerHaptic();
                   onSelectClimb(pt.climbIndex === highlightedClimbIndex ? null : pt.climbIndex);
+                } else if (onSelectTrackPoint && Number.isFinite(pt.lat) && Number.isFinite(pt.lng)) {
+                  triggerHaptic('light');
+                  onSelectTrackPoint(pt.lat, pt.lng);
                 }
               }
             }}
@@ -253,7 +399,17 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
 
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94a3b8" opacity={0.2} />
             <XAxis dataKey="dist" unit="km" tick={{ fontSize: 10 }} />
-            <YAxis domain={['auto', 'auto']} unit="m" tick={{ fontSize: 10 }} />
+            <YAxis yAxisId="ele" domain={['auto', 'auto']} unit="m" tick={{ fontSize: 10 }} />
+            {activeOverlayConfig && (
+              <YAxis
+                yAxisId="telemetry"
+                orientation="right"
+                domain={['auto', 'auto']}
+                unit={activeOverlayConfig.unit}
+                tick={{ fontSize: 10, fill: activeOverlayConfig.color }}
+                width={48}
+              />
+            )}
 
             <Tooltip content={<CustomElevationTooltip climbs={climbs} />} />
 
@@ -264,6 +420,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
               return (
                 <ReferenceArea
                   key={`climb-ref-${climb.index}`}
+                  yAxisId="ele"
                   x1={climb.startKm}
                   x2={climb.endKm}
                   y1={minElevation}
@@ -284,6 +441,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
               return (
                 <React.Fragment key={`climb-lines-${climb.index}`}>
                   <ReferenceLine
+                    yAxisId="ele"
                     x={climb.startKm}
                     stroke={color}
                     strokeWidth={isSelected ? 1.5 : 1}
@@ -291,6 +449,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
                     strokeOpacity={0.7}
                   />
                   <ReferenceLine
+                    yAxisId="ele"
                     x={climb.endKm}
                     stroke={color}
                     strokeWidth={isSelected ? 2 : 1.5}
@@ -310,6 +469,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
             {highlightedSplit && (
               <>
                 <ReferenceArea
+                  yAxisId="ele"
                   x1={highlightedSplit.startKm}
                   x2={highlightedSplit.endKm}
                   y1={minElevation}
@@ -319,6 +479,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
                   strokeWidth={2}
                 />
                 <ReferenceLine
+                  yAxisId="ele"
                   x={highlightedSplit.startKm}
                   stroke="#0284c7"
                   strokeWidth={1.5}
@@ -335,6 +496,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
 
             {/* Base Track Elevation Area */}
             <Area
+              yAxisId="ele"
               type="monotone"
               dataKey="ele"
               stroke="#6366f1"
@@ -347,6 +509,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
             {/* Climb specific highlighted stroke */}
             {showClimbHighlights && (
               <Area
+                yAxisId="ele"
                 type="monotone"
                 dataKey="climbEle"
                 stroke="#f43f5e"
@@ -356,7 +519,22 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
                 isAnimationActive={false}
               />
             )}
-          </AreaChart>
+
+            {/* Active Multi-Sensor Telemetry Overlay Line */}
+            {activeOverlayConfig && (
+              <Line
+                yAxisId="telemetry"
+                type="monotone"
+                dataKey={activeOverlayConfig.key}
+                name={activeOverlayConfig.label}
+                stroke={activeOverlayConfig.color}
+                strokeWidth={2}
+                dot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            )}
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
 
@@ -1125,21 +1303,70 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     };
   }, [track.points, customMaxHr, capabilities.hasHeartRate]);
 
-  // Downsample profile data for elevation & grade chart with exact cumulative distance
+  // Downsample profile data for elevation, grade & multi-sensor telemetry chart with exact cumulative distance
   const elevationData = useMemo(() => {
-    if (!track.points || track.points.length === 0) return [];
+    const pts = track.points || [];
+    if (pts.length === 0) return [];
     let accumDist = 0;
     const sampled = [];
-    const step = Math.max(1, Math.floor(track.points.length / 150));
+    const step = Math.max(1, Math.floor(pts.length / 160));
+    const cumDistsKm = new Float64Array(pts.length);
+    for (let i = 1; i < pts.length; i++) {
+      const d = calculateDistance(pts[i - 1], pts[i]);
+      cumDistsKm[i] = cumDistsKm[i - 1] + (Number.isFinite(d) && d > 0 ? d : 0);
+    }
 
-    for (let i = 0; i < track.points.length; i++) {
-      const p = track.points[i];
-      if (i > 0) {
-        accumDist += calculateDistance(track.points[i - 1], p);
-      }
-      if (i !== 0 && i % step !== 0 && i !== track.points.length - 1) continue;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      accumDist = cumDistsKm[i];
+      if (i !== 0 && i % step !== 0 && i !== pts.length - 1) continue;
       const distKm = Number(accumDist.toFixed(2));
       const ele = p.ele !== undefined ? Math.round(p.ele) : 0;
+
+      // Smooth telemetry in window [i - step, i + step] for clean multi-sensor profile
+      const winLo = Math.max(0, i - Math.max(1, Math.floor(step / 2)));
+      const winHi = Math.min(pts.length - 1, i + Math.max(1, Math.floor(step / 2)));
+      let hrSum = 0, hrCnt = 0;
+      let pwrSum = 0, pwrCnt = 0;
+      let cadSum = 0, cadCnt = 0;
+      for (let j = winLo; j <= winHi; j++) {
+        if (capabilities.hasHeartRate) {
+          const h = Number(pts[j].hr);
+          if (Number.isFinite(h) && h >= 40 && h <= 235) { hrSum += h; hrCnt++; }
+        }
+        if (capabilities.hasNativePower) {
+          const pw = Number(pts[j].power);
+          if (Number.isFinite(pw) && pw >= 0 && pw <= 2500) { pwrSum += pw; pwrCnt++; }
+        }
+        if (capabilities.hasCadence) {
+          const cd = Number(pts[j].cadence);
+          if (Number.isFinite(cd) && cd >= 20 && cd <= 240) { cadSum += cd; cadCnt++; }
+        }
+      }
+
+      // Compute local speed and grade over window
+      let speedKmh: number | null = null;
+      let paceFormatted: string | null = null;
+      let gradePct: number | null = null;
+      const spanKm = cumDistsKm[winHi] - cumDistsKm[winLo];
+      if (capabilities.hasRealElevation && spanKm >= 0.015 && pts[winHi].ele !== undefined && pts[winLo].ele !== undefined) {
+        const rawG = (((pts[winHi].ele as number) - (pts[winLo].ele as number)) / (spanKm * 1000)) * 100;
+        gradePct = Number(Math.max(-30, Math.min(30, rawG)).toFixed(1));
+      }
+      if (capabilities.hasTimestamps && pts[winHi].time && pts[winLo].time && spanKm > 0.002) {
+        const t0 = new Date(pts[winLo].time as any).getTime();
+        const t1 = new Date(pts[winHi].time as any).getTime();
+        const dtSec = (t1 - t0) / 1000;
+        if (Number.isFinite(dtSec) && dtSec > 0 && dtSec < 300) {
+          const rawSpd = (spanKm / dtSec) * 3600;
+          if (rawSpd >= 2 && rawSpd <= (activityType === 'running' ? 32 : 95)) {
+            speedKmh = Number(rawSpd.toFixed(1));
+            if (activityType === 'running') {
+              paceFormatted = getPaceString(speedKmh).replace(' min/km', '/km');
+            }
+          }
+        }
+      }
 
       // Find matching climb segment
       const climb = analysis.climbs.find(c => distKm >= c.startKm && distKm <= c.endKm);
@@ -1149,6 +1376,12 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
         ele: ele,
         lat: p.lat,
         lng: p.lng,
+        hr: hrCnt > 0 ? Math.round(hrSum / hrCnt) : null,
+        power: pwrCnt > 0 ? Math.round(pwrSum / pwrCnt) : null,
+        speedKmh,
+        paceFormatted,
+        cadence: cadCnt > 0 ? Math.round(cadSum / cadCnt) : null,
+        gradePct,
         isClimb: !!climb,
         climbIndex: climb ? climb.index : null,
         climbLabel: climb ? climb.categoryLabel : null,
@@ -1161,7 +1394,7 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       });
     }
     return sampled;
-  }, [track.points, analysis.climbs]);
+  }, [track.points, analysis.climbs, capabilities.hasHeartRate, capabilities.hasNativePower, capabilities.hasCadence, capabilities.hasRealElevation, capabilities.hasTimestamps, activityType]);
 
   // 3D Climb Profile visibility per climb index (first climb open by default)
   const [open3DClimbMap, setOpen3DClimbMap] = useState<Record<number, boolean>>({ 0: true });
@@ -1424,7 +1657,7 @@ GPX Route Master Pro`;
             <button
               type="button"
               onClick={onClose}
-              className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+              className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
               aria-label="Schließen"
               title="Schließen (Esc)"
             >
@@ -2058,7 +2291,7 @@ GPX Route Master Pro`;
                 </div>
               )}
 
-              {/* Elevation & Grade Chart with Colored Climb Segments */}
+              {/* Elevation & Grade Chart with Colored Climb Segments & Multi-Sensor Telemetry Overlay */}
               <IntensiveElevationChart
                 data={elevationData}
                 climbs={analysis.climbs}
@@ -2066,11 +2299,12 @@ GPX Route Master Pro`;
                 maxElevation={analysis.maxElevation}
                 highlightedClimbIndex={highlightedClimbIndex}
                 onSelectClimb={setHighlightedClimbIndex}
+                onSelectTrackPoint={onSelectTrackPoint}
                 highlightedSplit={highlightedSplit}
                 onClearSplit={() => setHighlightedSplitIndex(null)}
                 showClimbHighlights={showClimbHighlights}
                 onToggleClimbHighlights={() => setShowClimbHighlights(prev => !prev)}
-                title="Höhenprofil & Streckencharakteristik"
+                title="Höhenprofil & Synchronisierte Sensor-Telemetrie"
               />
 
               {/* Post-Activity Next-Step Coach Card */}
@@ -2597,6 +2831,7 @@ GPX Route Master Pro`;
                   maxElevation={analysis.maxElevation}
                   highlightedClimbIndex={highlightedClimbIndex}
                   onSelectClimb={setHighlightedClimbIndex}
+                  onSelectTrackPoint={onSelectTrackPoint}
                   showClimbHighlights={showClimbHighlights}
                   onToggleClimbHighlights={() => setShowClimbHighlights(prev => !prev)}
                   title="Höhenprofil & Bergwertungen"
@@ -3110,65 +3345,120 @@ GPX Route Master Pro`;
                 </div>
 
                 {/* Split KPI Summary Strip */}
-                {realSplits.length > 0 && (
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono tabular-nums">
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-                      <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
-                        Schnellster Split
-                      </span>
-                      <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                        {fastestSplit
-                          ? isRunningMode
-                            ? `${fastestSplit.paceFormatted} /km (${fastestSplit.avgSpeedKmh} km/h)`
-                            : `${fastestSplit.avgSpeedKmh} km/h (${fastestSplit.paceFormatted} /km)`
-                          : '-'}
-                      </div>
-                      <span className="text-[10px] font-sans text-slate-500">
-                        {fastestSplit ? `Abschnitt #${fastestSplit.splitIndex} (km ${fastestSplit.startKm}–${fastestSplit.endKm})` : ''}
-                      </span>
-                    </div>
+                {realSplits.length > 0 && (() => {
+                  const validSpeedSplits = poolForBest.filter((s) => s.avgSpeedKmh > 0);
+                  const meanSpd =
+                    validSpeedSplits.length > 0
+                      ? validSpeedSplits.reduce((sum, s) => sum + s.avgSpeedKmh, 0) / validSpeedSplits.length
+                      : 0;
+                  const variance =
+                    validSpeedSplits.length > 1 && meanSpd > 0
+                      ? validSpeedSplits.reduce((sum, s) => sum + Math.pow(s.avgSpeedKmh - meanSpd, 2), 0) /
+                        validSpeedSplits.length
+                      : 0;
+                  const splitCvPct = meanSpd > 0 ? Number(((Math.sqrt(variance) / meanSpd) * 100).toFixed(1)) : 0;
 
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-                      <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
-                        Ø Strecken-Tempo / Pace
-                      </span>
-                      <div className="text-sm font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-                        {isRunningMode
-                          ? (analysis.estimatedMovingTimeSeconds > 0 && analysis.totalDistanceKm > 0
-                              ? formatPace(analysis.estimatedMovingTimeSeconds, analysis.totalDistanceKm).replace(' min/km', ' /km')
-                              : getPaceString(analysis.estimatedAverageSpeedKmh).replace(' min/km', ' /km'))
-                          : `${analysis.estimatedAverageSpeedKmh} km/h`}
-                      </div>
-                      <span className="text-[10px] font-sans text-slate-500">
-                        {isRunningMode ? `Ø ${analysis.estimatedAverageSpeedKmh} km/h` : `${realSplits.length} Intervalle à ${splitIntervalKm} km`}
-                      </span>
-                    </div>
+                  const halfIdx = Math.floor(validSpeedSplits.length / 2);
+                  const firstHalfMean =
+                    halfIdx > 0
+                      ? validSpeedSplits.slice(0, halfIdx).reduce((sum, s) => sum + s.avgSpeedKmh, 0) / halfIdx
+                      : 0;
+                  const secondHalfMean =
+                    halfIdx > 0 && validSpeedSplits.length - halfIdx > 0
+                      ? validSpeedSplits.slice(halfIdx).reduce((sum, s) => sum + s.avgSpeedKmh, 0) /
+                        (validSpeedSplits.length - halfIdx)
+                      : 0;
+                  const halfDeltaPct =
+                    firstHalfMean > 0
+                      ? Number((((secondHalfMean - firstHalfMean) / firstHalfMean) * 100).toFixed(1))
+                      : 0;
+                  const splitStrategyLabel =
+                    halfDeltaPct >= 1.5
+                      ? `Negativ-Split (+${halfDeltaPct}%)`
+                      : halfDeltaPct <= -3
+                      ? `Positiv-Split (${halfDeltaPct}%)`
+                      : `Even-Pacing (${halfDeltaPct > 0 ? '+' : ''}${halfDeltaPct}%)`;
 
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-                      <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
-                        Härtestes Berg-Intervall
-                      </span>
-                      <div className="text-sm font-black text-amber-600 dark:text-amber-400 mt-0.5">
-                        {steepestClimbSplit ? `+${steepestClimbSplit.ascentMeters} Hm (${steepestClimbSplit.avgGradePercent}%)` : '-'}
+                  return (
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3 font-mono tabular-nums">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
+                          Schnellster Split
+                        </span>
+                        <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                          {fastestSplit
+                            ? isRunningMode
+                              ? `${fastestSplit.paceFormatted} /km (${fastestSplit.avgSpeedKmh} km/h)`
+                              : `${fastestSplit.avgSpeedKmh} km/h (${fastestSplit.paceFormatted} /km)`
+                            : '-'}
+                        </div>
+                        <span className="text-[10px] font-sans text-slate-500">
+                          {fastestSplit ? `Abschnitt #${fastestSplit.splitIndex} (km ${fastestSplit.startKm}–${fastestSplit.endKm})` : ''}
+                        </span>
                       </div>
-                      <span className="text-[10px] font-sans text-slate-500">
-                        {steepestClimbSplit ? `km ${steepestClimbSplit.startKm}–${steepestClimbSplit.endKm}` : ''}
-                      </span>
-                    </div>
 
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-                      <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
-                        Intervalle Gesamt
-                      </span>
-                      <div className="text-sm font-black text-slate-800 dark:text-slate-100 mt-0.5">
-                        {realSplits.length} Splits
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
+                          Ø Strecken-Tempo / Pace
+                        </span>
+                        <div className="text-sm font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
+                          {isRunningMode
+                            ? (analysis.estimatedMovingTimeSeconds > 0 && analysis.totalDistanceKm > 0
+                                ? formatPace(analysis.estimatedMovingTimeSeconds, analysis.totalDistanceKm).replace(' min/km', ' /km')
+                                : getPaceString(analysis.estimatedAverageSpeedKmh).replace(' min/km', ' /km'))
+                            : `${analysis.estimatedAverageSpeedKmh} km/h`}
+                        </div>
+                        <span className="text-[10px] font-sans text-slate-500">
+                          {isRunningMode ? `Ø ${analysis.estimatedAverageSpeedKmh} km/h` : `${realSplits.length} Intervalle à ${splitIntervalKm} km`}
+                        </span>
                       </div>
-                      <span className="text-[10px] font-sans text-slate-500">
-                        Gesamtzeit {formatSecondsToTime(realSplits[realSplits.length - 1]?.cumulativeSeconds || 0)}
-                      </span>
+
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
+                          Pacing-Konsistenz &amp; Split
+                        </span>
+                        <div
+                          className={`text-sm font-black mt-0.5 ${
+                            halfDeltaPct >= -1.5
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : halfDeltaPct <= -4
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {splitStrategyLabel}
+                        </div>
+                        <span className="text-[10px] font-sans text-slate-500">
+                          Varianz CV {splitCvPct}% ({splitCvPct <= 6 ? 'sehr gleichmäßig' : splitCvPct <= 14 ? 'moderat variabel' : 'coupiert / variabel'})
+                        </span>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
+                          Härtestes Berg-Intervall
+                        </span>
+                        <div className="text-sm font-black text-amber-600 dark:text-amber-400 mt-0.5">
+                          {steepestClimbSplit ? `+${steepestClimbSplit.ascentMeters} Hm (${steepestClimbSplit.avgGradePercent}%)` : '-'}
+                        </div>
+                        <span className="text-[10px] font-sans text-slate-500">
+                          {steepestClimbSplit ? `km ${steepestClimbSplit.startKm}–${steepestClimbSplit.endKm}` : ''}
+                        </span>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 block">
+                          Intervalle Gesamt
+                        </span>
+                        <div className="text-sm font-black text-slate-800 dark:text-slate-100 mt-0.5">
+                          {realSplits.length} Splits
+                        </div>
+                        <span className="text-[10px] font-sans text-slate-500">
+                          Gesamtzeit {formatSecondsToTime(realSplits[realSplits.length - 1]?.cumulativeSeconds || 0)}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Interactive Linked Elevation Chart in Splits Tab */}
                 {elevationData.length > 1 && (
@@ -3179,6 +3469,7 @@ GPX Route Master Pro`;
                     maxElevation={analysis.maxElevation}
                     highlightedClimbIndex={highlightedClimbIndex}
                     onSelectClimb={setHighlightedClimbIndex}
+                    onSelectTrackPoint={onSelectTrackPoint}
                     highlightedSplit={highlightedSplit}
                     onClearSplit={() => setHighlightedSplitIndex(null)}
                     showClimbHighlights={showClimbHighlights}

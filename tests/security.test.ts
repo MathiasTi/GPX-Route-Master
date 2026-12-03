@@ -782,7 +782,35 @@ export function runSecurityTests(): boolean {
     assert(explicitOverride.includeXFrameOptionsSameOrigin === false, 'Explicit non-self override omits X-Frame-Options SAMEORIGIN');
   });
 
+  // 24. Consistent Metadata Sanitization, Batch Bounds & SPA Origin Escaping
+  test('Server Input Bounds & Escaping: Enforces sanitization, batch limits, safe settings keys, and script-safe SPA origin', () => {
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf-8');
+    assert(serverSrc.includes('const MAX_GROUP_ASSIGN_IDS = 500;'), 'Tour group batch assignment must cap ID count');
+    assert(serverSrc.includes('const MAX_BULK_DELETE_ITEMS = 500;'), 'Bulk activity delete must cap explicit item count');
+    assert(serverSrc.includes('const MAX_BULK_SETTINGS_KEYS = 100;'), 'Bulk settings update must cap key count');
+    assert(serverSrc.includes('const SAFE_SETTING_KEY_RE = /^[a-zA-Z0-9_.:-]{1,128}$/;'), 'Settings API must enforce safe key format');
+    assert(
+      serverSrc.includes('.replace(/</g, "\\\\u003c")') &&
+        serverSrc.includes('.replace(/>/g, "\\\\u003e")') &&
+        serverSrc.includes('.replace(/\\//g, "\\\\u002f")'),
+      'SPA origin serialization must escape <, >, and / against script breakouts'
+    );
+    assert(
+      serverSrc.includes('new URL(rawEnvAppUrl)') &&
+        serverSrc.includes('parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:"'),
+      'APP_URL origin injection must validate HTTP(S) URL syntax'
+    );
+  });
+
+  // 25. Accessibility & Reduced-Motion Baseline
+  test('UI Accessibility Baseline: index.css defines global focus-visible rings and prefers-reduced-motion', () => {
+    const cssSrc = fs.readFileSync(path.join(process.cwd(), 'index.css'), 'utf-8');
+    assert(cssSrc.includes(':focus-visible'), 'Global :focus-visible ring styling must be present');
+    assert(cssSrc.includes('@media (prefers-reduced-motion: reduce)'), 'OS reduced-motion media query must be respected');
+  });
+
   console.log(`\n🔒 Security Test Results: ${passed} passed, ${failed} failed.\n`);
   return failed === 0;
 }
+
 

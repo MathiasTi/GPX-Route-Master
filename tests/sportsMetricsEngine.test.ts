@@ -11,6 +11,7 @@ import {
   type LongitudinalActivityInput,
   type LongitudinalDailyPoint
 } from '../utils/sportsMetricsEngine';
+import { computeCyclingDeepMechanics } from '../utils/cyclingDeepMechanicsEngine';
 
 function buildCyclingClimbTrack(options: {
   durationMin: number;
@@ -447,6 +448,52 @@ export function runSportsMetricsEngineTests(): boolean {
   assert(
     easyMetrics.performance.vdotIsSubmaximal === true,
     'Low-HR submaximal easy run flags vdotIsSubmaximal as true'
+  );
+
+  // 12. Cycling Deep Mechanics (Q1-Q4 Fatigue Matrix, NP/VI, Cadence Profile & Sensor Gating)
+  const steadyClimbWithCadence: GPXTrack = {
+    ...steadyClimb,
+    points: steadyClimb.points.map((pt, idx) => ({
+      ...pt,
+      cadence: idx % 10 === 0 ? 0 : idx < steadyClimb.points.length / 2 ? 86 : 66
+    }))
+  };
+  const cycDeep = computeCyclingDeepMechanics(steadyClimbWithCadence, {
+    riderWeightKg: 72,
+    ftpWatts: 270
+  });
+  assert(
+    cycDeep.hasData === true &&
+      cycDeep.hasPower === true &&
+      cycDeep.hasCadence === true &&
+      cycDeep.quarters.length === 4 &&
+      cycDeep.normalizedPowerW !== null &&
+      cycDeep.normalizedPowerW >= 250 &&
+      cycDeep.variabilityIndex !== null &&
+      cycDeep.variabilityIndex >= 1.0 &&
+      cycDeep.totalWorkKj !== null &&
+      cycDeep.totalWorkKj > 500,
+    'computeCyclingDeepMechanics calculates Q1-Q4 quarters, Normalized Power, VI, and total mechanical work (kJ)'
+  );
+  assert(
+    cycDeep.cadenceProfile.coastingPct > 0 &&
+      cycDeep.cadenceProfile.grindingPct > 0 &&
+      cycDeep.cadenceProfile.optimalPct > 0 &&
+      cycDeep.terrainBands.some((b) => b.id === 'climb' && b.avgPowerW !== null),
+    'computeCyclingDeepMechanics classifies coasting/grinding/optimal cadence bands and terrain bands'
+  );
+
+  const noSensorCycDeep = computeCyclingDeepMechanics(noPowerRide, {
+    riderWeightKg: 72,
+    ftpWatts: 260
+  });
+  assert(
+    noSensorCycDeep.hasData === true &&
+      noSensorCycDeep.hasPower === false &&
+      noSensorCycDeep.avgPowerW === null &&
+      noSensorCycDeep.normalizedPowerW === null &&
+      noSensorCycDeep.quarters.every((q) => q.avgPowerW === null),
+    'computeCyclingDeepMechanics strictly gates power and NP to null when no native power sensor exists'
   );
 
   console.log(`\n📊 Sports & Fitness Metrics Results: ${passed} passed, ${failed} failed\n`);

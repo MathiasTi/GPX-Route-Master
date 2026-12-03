@@ -34,6 +34,7 @@ import {
   formatRaceTime
 } from '../../utils/sportsMetricsEngine';
 import { computeRunningDeepMechanics } from '../../utils/runningDeepMechanicsEngine';
+import { computeCyclingDeepMechanics } from '../../utils/cyclingDeepMechanicsEngine';
 import { triggerHaptic } from '../../utils/haptics';
 
 export interface SportsMetricsTabProps {
@@ -94,6 +95,14 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
   const runningDeep = useMemo(
     () => (metrics.sport === 'running' ? computeRunningDeepMechanics(track) : null),
     [track, metrics.sport]
+  );
+
+  const cyclingDeep = useMemo(
+    () =>
+      metrics.sport === 'cycling'
+        ? computeCyclingDeepMechanics(track, { riderWeightKg: weightKg, ftpWatts: ftp })
+        : null,
+    [track, metrics.sport, weightKg, ftp]
   );
 
   const decouplingTone =
@@ -895,6 +904,388 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
                               </td>
                               <td className="py-1 text-right text-slate-700 dark:text-slate-300">
                                 {band.avgCadenceSpm !== null ? `${band.avgCadenceSpm}` : '–'}
+                              </td>
+                              <td className="py-1 text-right text-slate-700 dark:text-slate-300">
+                                {band.avgHr !== null ? `${band.avgHr}` : '–'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Section 4B: Cycling Deep Mechanics (Q1-Q4 Power/Speed/EF Matrix, Cadence Profile & Terrain Bands) */}
+      {metrics.sport === 'cycling' && cyclingDeep && (
+        <section id="cockpit-cycling-deep-mechanics" className="space-y-3 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-indigo-500" />
+              <span>Radsport-Tiefenanalyse: Quartals-Ermüdung (Q1–Q4), Trittökonomie &amp; Gelände-Matrix</span>
+            </h4>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {cyclingDeep.hasPower
+                ? `NP ${cyclingDeep.normalizedPowerW ?? '–'} W · VI ${cyclingDeep.variabilityIndex?.toFixed(2) ?? '–'} · ${cyclingDeep.totalWorkKj ?? 0} kJ`
+                : `Ø ${cyclingDeep.avgSpeedKmh} km/h${cyclingDeep.avgHr ? ` · Ø ${cyclingDeep.avgHr} bpm` : ''}`}
+            </span>
+          </div>
+
+          {!cyclingDeep.hasData ? (
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
+              {cyclingDeep.diagnosisDetail}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {/* Automated Cycling Mechanics Diagnosis Banner */}
+              <div
+                className={`p-3.5 rounded-xl border flex items-start gap-3 ${
+                  cyclingDeep.diagnosisTone === 'emerald'
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25'
+                    : cyclingDeep.diagnosisTone === 'amber'
+                    ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/25'
+                    : cyclingDeep.diagnosisTone === 'rose'
+                    ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/25'
+                    : 'border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/25'
+                }`}
+              >
+                <Activity
+                  className={`w-4 h-4 mt-0.5 shrink-0 ${
+                    cyclingDeep.diagnosisTone === 'emerald'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : cyclingDeep.diagnosisTone === 'amber'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : cyclingDeep.diagnosisTone === 'rose'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-indigo-600 dark:text-indigo-400'
+                  }`}
+                />
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    {cyclingDeep.diagnosisTitle}
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {cyclingDeep.diagnosisDetail}
+                  </p>
+                </div>
+              </div>
+
+              {/* 4 KPI Summary Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {cyclingDeep.hasPower ? 'Normalized Power & VI' : 'Ø Fahrgeschwindigkeit'}
+                  </span>
+                  <div className="text-xl font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                    {cyclingDeep.hasPower && cyclingDeep.normalizedPowerW !== null
+                      ? `${cyclingDeep.normalizedPowerW} W`
+                      : `${cyclingDeep.avgSpeedKmh} km/h`}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {cyclingDeep.hasPower
+                      ? `Ø ${cyclingDeep.avgPowerW ?? '–'} W · VI ${cyclingDeep.variabilityIndex?.toFixed(2) ?? '1.00'}${cyclingDeep.intensityFactor ? ` · IF ${cyclingDeep.intensityFactor}` : ''}`
+                      : 'Kein nativer Watt-Sensor'}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Trittfrequenz &amp; Rollanteil
+                  </span>
+                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {cyclingDeep.avgCadenceRpm !== null ? `${cyclingDeep.avgCadenceRpm} rpm` : 'Kein Sensor'}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {cyclingDeep.hasCadence || cyclingDeep.hasPower
+                      ? `Coasting: ${cyclingDeep.cadenceProfile.coastingPct}% · Optimal: ${cyclingDeep.cadenceProfile.optimalPct}%`
+                      : 'Kadenzsensor nicht vorhanden'}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Physiologische Arbeit &amp; EF
+                  </span>
+                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {cyclingDeep.totalWorkKj !== null
+                      ? `${cyclingDeep.totalWorkKj} kJ`
+                      : cyclingDeep.efficiencyFactor !== null
+                      ? `EF ${cyclingDeep.efficiencyFactor}`
+                      : '–'}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {cyclingDeep.efficiencyFactor !== null
+                      ? `EF ${cyclingDeep.efficiencyFactor} (${cyclingDeep.hasPower ? 'NP/HF' : 'Tempo/HF'})`
+                      : 'HF-Sensor für EF benötigt'}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Q4 vs. Q1 Ermüdungs-Drift
+                  </span>
+                  <div
+                    className={`text-xl font-bold font-mono tabular-nums ${
+                      (cyclingDeep.drift.powerDriftPct ?? cyclingDeep.drift.speedDriftPct ?? 0) < -6
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : (cyclingDeep.drift.powerDriftPct ?? cyclingDeep.drift.speedDriftPct ?? 0) >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {cyclingDeep.drift.powerDriftPct !== null
+                      ? `${cyclingDeep.drift.powerDriftPct > 0 ? '+' : ''}${cyclingDeep.drift.powerDriftPct}% W`
+                      : cyclingDeep.drift.speedDriftPct !== null
+                      ? `${cyclingDeep.drift.speedDriftPct > 0 ? '+' : ''}${cyclingDeep.drift.speedDriftPct}% km/h`
+                      : '–'}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {cyclingDeep.drift.efDriftPct !== null
+                      ? `EF-Drift: ${cyclingDeep.drift.efDriftPct > 0 ? '+' : ''}${cyclingDeep.drift.efDriftPct}%`
+                      : cyclingDeep.drift.cadenceDriftRpm !== null
+                      ? `Kadenz-Drift: ${cyclingDeep.drift.cadenceDriftRpm > 0 ? '+' : ''}${cyclingDeep.drift.cadenceDriftRpm} rpm`
+                      : 'Viertel-Vergleich Q4 zu Q1'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Cadence & Pedaling Style Breakdown Bar (when cadence or power sensor is present) */}
+              {(cyclingDeep.hasCadence || cyclingDeep.hasPower) && (
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      Trittstil- &amp; Kadenz-Verteilung (Zeitanteile in Bewegung)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+                      <span className="text-slate-500">
+                        Rollphase (Coasting): <strong className="text-slate-800 dark:text-slate-200">{cyclingDeep.cadenceProfile.coastingPct}%</strong>
+                      </span>
+                      {cyclingDeep.hasCadence && (
+                        <>
+                          <span className="text-amber-600 dark:text-amber-400">
+                            Kraft (&lt;70 rpm): <strong>{cyclingDeep.cadenceProfile.grindingPct}%</strong>
+                          </span>
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            Optimal (70–95 rpm): <strong>{cyclingDeep.cadenceProfile.optimalPct}%</strong>
+                          </span>
+                          <span className="text-indigo-600 dark:text-indigo-400">
+                            Frequenz (&gt;95 rpm): <strong>{cyclingDeep.cadenceProfile.spinningPct}%</strong>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 flex">
+                    {cyclingDeep.cadenceProfile.coastingPct > 0 && (
+                      <div
+                        className="bg-slate-400 dark:bg-slate-600 h-full"
+                        style={{ width: `${cyclingDeep.cadenceProfile.coastingPct}%` }}
+                        title={`Coasting / Freilauf: ${cyclingDeep.cadenceProfile.coastingPct}%`}
+                      />
+                    )}
+                    {cyclingDeep.cadenceProfile.grindingPct > 0 && (
+                      <div
+                        className="bg-amber-500 h-full"
+                        style={{ width: `${cyclingDeep.cadenceProfile.grindingPct}%` }}
+                        title={`Kraftbetont (<70 rpm): ${cyclingDeep.cadenceProfile.grindingPct}%`}
+                      />
+                    )}
+                    {cyclingDeep.cadenceProfile.optimalPct > 0 && (
+                      <div
+                        className="bg-emerald-500 h-full"
+                        style={{ width: `${cyclingDeep.cadenceProfile.optimalPct}%` }}
+                        title={`Optimal (70–95 rpm): ${cyclingDeep.cadenceProfile.optimalPct}%`}
+                      />
+                    )}
+                    {cyclingDeep.cadenceProfile.spinningPct > 0 && (
+                      <div
+                        className="bg-indigo-500 h-full"
+                        style={{ width: `${cyclingDeep.cadenceProfile.spinningPct}%` }}
+                        title={`Hohe Kadenz (>95 rpm): ${cyclingDeep.cadenceProfile.spinningPct}%`}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Q1-Q4 Quarter Matrix Table + Progression Chart */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5 overflow-x-auto">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Quartals-Progression (Q1 → Q4 Ermüdungs-Matrix)
+                  </div>
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-1.5 text-left font-medium">Viertel</th>
+                        <th className="py-1.5 text-right font-medium">Ø Tempo</th>
+                        {cyclingDeep.hasPower && (
+                          <>
+                            <th className="py-1.5 text-right font-medium">Ø / NP W</th>
+                            <th className="py-1.5 text-right font-medium">kJ</th>
+                          </>
+                        )}
+                        <th className="py-1.5 text-right font-medium">Ø HF</th>
+                        <th className="py-1.5 text-right font-medium">Kadenz</th>
+                        <th className="py-1.5 text-right font-medium">EF</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                      {cyclingDeep.quarters.map((q) => (
+                        <tr key={q.quarter} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                            {q.label}
+                            <span className="ml-1 text-[10px] font-mono font-normal text-slate-400">
+                              {q.distanceKm} km (+{q.elevationGainM}m)
+                            </span>
+                          </td>
+                          <td className="py-2 text-right text-slate-800 dark:text-slate-200">
+                            {q.avgSpeedKmh} km/h
+                          </td>
+                          {cyclingDeep.hasPower && (
+                            <>
+                              <td className="py-2 text-right font-semibold text-indigo-600 dark:text-indigo-400">
+                                {q.avgPowerW ?? '–'} / {q.normalizedPowerW ?? '–'} W
+                              </td>
+                              <td className="py-2 text-right text-slate-600 dark:text-slate-300">
+                                {q.workKj ?? '–'}
+                              </td>
+                            </>
+                          )}
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {q.avgHr !== null ? q.avgHr : '–'}
+                          </td>
+                          <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                            {q.avgCadenceRpm !== null ? `${q.avgCadenceRpm}` : '–'}
+                          </td>
+                          <td className="py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                            {q.efficiencyFactor !== null ? q.efficiencyFactor.toFixed(2) : '–'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Q1-Q4 Chart + Terrain Band Breakdown */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Q1 → Q4 Verlauf ({cyclingDeep.hasPower ? 'Normalized Power & Herzfrequenz' : 'Geschwindigkeit & Herzfrequenz'})
+                  </div>
+                  <div className="h-40 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart
+                        data={cyclingDeep.quarters.map((q) => ({
+                          label: q.label,
+                          primaryVal: cyclingDeep.hasPower ? q.normalizedPowerW : q.avgSpeedKmh,
+                          avgPowerW: q.avgPowerW,
+                          hr: q.avgHr,
+                          ef: q.efficiencyFactor
+                        }))}
+                        margin={{ top: 6, right: 10, left: 0, bottom: 2 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 11, fill: '#64748b' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          yAxisId="left"
+                          tick={{ fontSize: 10, fill: '#4f46e5' }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={42}
+                        />
+                        {cyclingDeep.hasHr && (
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            tick={{ fontSize: 10, fill: '#e11d48' }}
+                            axisLine={false}
+                            tickLine={false}
+                            width={40}
+                          />
+                        )}
+                        <Tooltip
+                          contentStyle={{
+                            borderRadius: '0.75rem',
+                            border: '1px solid #334155',
+                            backgroundColor: '#0f172a',
+                            color: '#f8fafc',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Line
+                          yAxisId="left"
+                          type="monotone"
+                          dataKey="primaryVal"
+                          name={cyclingDeep.hasPower ? 'NP (W)' : 'Ø Tempo (km/h)'}
+                          stroke="#4f46e5"
+                          strokeWidth={2}
+                          dot={{ r: 3.5 }}
+                          connectNulls
+                        />
+                        {cyclingDeep.hasHr && (
+                          <Line
+                            yAxisId="right"
+                            type="monotone"
+                            dataKey="hr"
+                            name="Ø Puls (bpm)"
+                            stroke="#e11d48"
+                            strokeWidth={2}
+                            dot={{ r: 3.5 }}
+                            connectNulls
+                          />
+                        )}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Cycling Terrain Band Breakdown Table */}
+                  {cyclingDeep.terrainBands.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
+                      <table className="w-full text-[11px]">
+                        <thead>
+                          <tr className="text-slate-500 dark:text-slate-400">
+                            <th className="py-1 text-left font-medium">Gelände</th>
+                            <th className="py-1 text-right font-medium">Zeit / Dist</th>
+                            <th className="py-1 text-right font-medium">Ø Tempo</th>
+                            {cyclingDeep.hasPower && (
+                              <th className="py-1 text-right font-medium">Ø Watt (W/kg)</th>
+                            )}
+                            <th className="py-1 text-right font-medium">Kadenz</th>
+                            <th className="py-1 text-right font-medium">Ø HF</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                          {cyclingDeep.terrainBands.map((band) => (
+                            <tr key={band.id}>
+                              <td className="py-1 font-sans text-slate-700 dark:text-slate-300">
+                                {band.label}
+                              </td>
+                              <td className="py-1 text-right text-slate-500 dark:text-slate-400">
+                                {band.timeSharePct}% ({band.distanceKm} km)
+                              </td>
+                              <td className="py-1 text-right text-slate-800 dark:text-slate-200">
+                                {band.avgSpeedKmh} km/h
+                              </td>
+                              {cyclingDeep.hasPower && (
+                                <td className="py-1 text-right font-semibold text-indigo-600 dark:text-indigo-400">
+                                  {band.avgPowerW !== null
+                                    ? `${band.avgPowerW} W${band.avgWkg ? ` (${band.avgWkg})` : ''}`
+                                    : '–'}
+                                </td>
+                              )}
+                              <td className="py-1 text-right text-slate-700 dark:text-slate-300">
+                                {band.avgCadenceRpm !== null ? `${band.avgCadenceRpm}` : '–'}
                               </td>
                               <td className="py-1 text-right text-slate-700 dark:text-slate-300">
                                 {band.avgHr !== null ? `${band.avgHr}` : '–'}

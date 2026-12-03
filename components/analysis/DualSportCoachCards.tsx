@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   Bike,
   CheckCircle2,
+  ClipboardCopy,
   Compass,
   Download,
+  FileJson,
   FileText,
   Gauge,
   Heart,
@@ -27,6 +29,8 @@ interface DualSportCoachCardsProps {
   onExportFit: (workout: PlannedWorkout, sport: 'running' | 'cycling') => void;
   onExportTcx: (workout: PlannedWorkout, sport: 'running' | 'cycling') => void;
   onExportZwo: (workout: PlannedWorkout, sport: 'running' | 'cycling') => void;
+  onCopyGarminConnect?: (workout: PlannedWorkout, sport: 'running' | 'cycling') => void;
+  onExportGarminJson?: (workout: PlannedWorkout, sport: 'running' | 'cycling') => void;
 }
 
 function getReadinessColorClass(status: SportCoachAdvice['readinessStatus']): string {
@@ -64,7 +68,9 @@ export const DualSportCoachCards: React.FC<DualSportCoachCardsProps> = ({
   onSelectSportWorkout,
   onExportFit,
   onExportTcx,
-  onExportZwo
+  onExportZwo,
+  onCopyGarminConnect,
+  onExportGarminJson
 }) => {
   const sportCards: SportCoachAdvice[] = [advice.running, advice.cycling];
 
@@ -384,7 +390,29 @@ export const DualSportCoachCards: React.FC<DualSportCoachCardsProps> = ({
                     <span>{isActiveSelected ? 'Als Tages-Training aktiv' : 'Als Tages-Training wählen'}</span>
                   </button>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onCopyGarminConnect && (
+                      <button
+                        type="button"
+                        onClick={() => onCopyGarminConnect(card.nextWorkout, card.sport)}
+                        className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+                        title="Für Garmin Connect Paste-Kit kopieren"
+                      >
+                        <ClipboardCopy className="w-3.5 h-3.5" />
+                        <span>Garmin</span>
+                      </button>
+                    )}
+                    {onExportGarminJson && (
+                      <button
+                        type="button"
+                        onClick={() => onExportGarminJson(card.nextWorkout, card.sport)}
+                        className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                        title="Als natives Garmin Connect .JSON Workout herunterladen"
+                      >
+                        <FileJson className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>.JSON</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onExportFit(card.nextWorkout, card.sport)}

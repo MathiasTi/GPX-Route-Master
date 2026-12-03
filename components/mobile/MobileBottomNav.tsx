@@ -37,8 +37,8 @@ const NAV_ITEMS: NavItemConfig[] = [
     domId: 'mobile-nav-tab-planned',
     labelDe: 'Touren',
     labelEn: 'Tours',
-    accentActiveClass: 'text-emerald-600 dark:text-emerald-400',
-    indicatorClass: 'bg-emerald-600 dark:bg-emerald-400',
+    accentActiveClass: 'text-indigo-600 dark:text-indigo-400',
+    indicatorClass: 'bg-indigo-600 dark:bg-indigo-400',
     Icon: Compass
   },
   {
@@ -64,8 +64,8 @@ const NAV_ITEMS: NavItemConfig[] = [
     domId: 'mobile-nav-tab-fitness',
     labelDe: 'Fitness',
     labelEn: 'Fitness',
-    accentActiveClass: 'text-orange-600 dark:text-orange-400',
-    indicatorClass: 'bg-orange-500 dark:bg-orange-400',
+    accentActiveClass: 'text-indigo-600 dark:text-indigo-400',
+    indicatorClass: 'bg-indigo-600 dark:bg-indigo-400',
     Icon: Activity
   },
   {

@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Bookmark,
   Calendar,
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
   Download,
+  FileJson,
   Flame,
   RefreshCw,
   SlidersHorizontal,
@@ -46,9 +49,27 @@ import {
   downloadWorkoutAsTcx,
   downloadWorkoutAsZwo,
 } from '../utils/garminWorkoutExporter';
+import {
+  GarminConnectPasteBundle,
+  addDaysToIsoDate,
+  buildGarminConnectSingleBundle,
+  buildGarminConnectWeekBundle,
+  copyTextToClipboard,
+  downloadGarminConnectWeekJson,
+  downloadGarminConnectWorkoutJson,
+  formatGermanShortDate,
+  generateGarminConnectConsoleSnippet,
+  getMondayIsoForWeekOffset,
+  getTodayIsoDate,
+  resolveWeekdayDateFromMonday,
+} from '../utils/garminConnectPasteKit';
 import { detectActivityType, isCyclingType, isEBikeType, isRunningType, parseGPX } from '../utils/gpxUtils';
 import { apiFetch, getApiUrl } from '../utils/api';
 import { WorkoutBuilderPanel } from './training/WorkoutBuilderPanel';
+import {
+  ActiveGarminPasteNotice,
+  GarminConnectPasteDrawer,
+} from './training/GarminConnectPasteDrawer';
 import { DualSportCoachCards } from './analysis/DualSportCoachCards';
 import { analyzeDualSportTrainingAdvice } from '../utils/dualSportTrainingAdvice';
 import { NumericProfileInput } from './NumericProfileInput';
@@ -112,6 +133,12 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
   const [exportTargetMode, setExportTargetMode] = useState<GarminExportTargetMode>('auto');
   const [showParamsDrawer, setShowParamsDrawer] = useState(false);
   const [showFactorsDrawer, setShowFactorsDrawer] = useState(false);
+  const [showGarminPasteDrawer, setShowGarminPasteDrawer] = useState(false);
+  const [activeGarminNotice, setActiveGarminNotice] = useState<ActiveGarminPasteNotice | null>(null);
+  const [dailyScheduleDate, setDailyScheduleDate] = useState<string>(() => getTodayIsoDate());
+  const [planWeek1MondayDate, setPlanWeek1MondayDate] = useState<string>(() =>
+    getMondayIsoForWeekOffset(0)
+  );
 
   // Health & Activity Data
   const [healthData, setHealthData] = useState<HealthMetricsApiData>({
@@ -427,6 +454,66 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
   }, [selectedWeekIndex, weeklyPlan.weeks.length]);
 
   const activeWeek = weeklyPlan.weeks[selectedWeekIndex] || weeklyPlan.weeks[0];
+  const activeWeekMondayIso = useMemo(
+    () => addDaysToIsoDate(planWeek1MondayDate, selectedWeekIndex * 7),
+    [planWeek1MondayDate, selectedWeekIndex]
+  );
+
+  const buildGarminExportOpts = useCallback(
+    (sport: 'cycling' | 'running') => ({
+      sport,
+      targetMode: exportTargetMode,
+      ftp: studioContext.effectiveFtp,
+      maxHr: localMaxHr,
+      rhr: studioContext.vitals.rhrBaseline || localRhr,
+    }),
+    [exportTargetMode, studioContext.effectiveFtp, localMaxHr, studioContext.vitals.rhrBaseline, localRhr]
+  );
+
+  const handleCopyJsonBundle = useCallback(
+    async (bundle: GarminConnectPasteBundle, label: string) => {
+      await copyTextToClipboard(JSON.stringify(bundle, null, 2));
+      setActiveGarminNotice({
+        id: Date.now(),
+        label,
+        bundle,
+        copiedMode: 'json',
+      });
+    },
+    []
+  );
+
+  const handleCopyConsoleSnippet = useCallback(
+    async (bundle: GarminConnectPasteBundle, label: string) => {
+      const snippet = generateGarminConnectConsoleSnippet(bundle);
+      await copyTextToClipboard(snippet);
+      setActiveGarminNotice({
+        id: Date.now(),
+        label,
+        bundle,
+        copiedMode: 'console',
+      });
+    },
+    []
+  );
+
+  const handleCopyWorkoutForGarmin = useCallback(
+    async (workout: PlannedWorkout, sport: 'cycling' | 'running', dateIso: string) => {
+      const bundle = buildGarminConnectSingleBundle(workout, dateIso, buildGarminExportOpts(sport));
+      await handleCopyJsonBundle(bundle, workout.title);
+    },
+    [buildGarminExportOpts, handleCopyJsonBundle]
+  );
+
+  const handleCopyWeekForGarmin = useCallback(async () => {
+    if (!activeWeek) return;
+    const bundle = buildGarminConnectWeekBundle(
+      activeWeek,
+      activeWeekMondayIso,
+      buildGarminExportOpts(goalSport)
+    );
+    await handleCopyJsonBundle(bundle, `Woche ${activeWeek.weekNumber}: ${activeWeek.phase}`);
+  }, [activeWeek, activeWeekMondayIso, buildGarminExportOpts, goalSport, handleCopyJsonBundle]);
 
   const primaryVisuals = useMemo(
     () =>
@@ -818,33 +905,60 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
             ))}
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500 dark:text-slate-400">Export-Ziel:</span>
-            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
-              {(
-                [
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'power', label: 'Watt' },
-                  { id: 'hr', label: 'Puls' },
-                  { id: 'pace', label: 'Pace' },
-                ] as Array<{ id: GarminExportTargetMode; label: string }>
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setExportTargetMode(opt.id)}
-                  className={`px-2.5 py-1 font-medium rounded-md transition-colors ${
-                    exportTargetMode === opt.id
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowGarminPasteDrawer((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg border transition-colors ${
+                showGarminPasteDrawer
+                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+              title="Trainings ohne Intervals.icu direkt auf connect.garmin.com einfügen"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              Garmin Paste-Kit
+              {showGarminPasteDrawer ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+
+            <div className="flex items-center gap-2">
+              <span className="text-slate-500 dark:text-slate-400">Export-Ziel:</span>
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'power', label: 'Watt' },
+                    { id: 'hr', label: 'Puls' },
+                    { id: 'pace', label: 'Pace' },
+                  ] as Array<{ id: GarminExportTargetMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setExportTargetMode(opt.id)}
+                    className={`px-2.5 py-1 font-medium rounded-md transition-colors ${
+                      exportTargetMode === opt.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
+
+        {/* Garmin Connect Paste-Kit Drawer & Copy Confirmation Strip */}
+        <GarminConnectPasteDrawer
+          isOpen={showGarminPasteDrawer}
+          onClose={() => setShowGarminPasteDrawer(false)}
+          activeNotice={activeGarminNotice}
+          onDismissNotice={() => setActiveGarminNotice(null)}
+          onCopyConsoleSnippet={handleCopyConsoleSnippet}
+          onCopyJsonBundle={handleCopyJsonBundle}
+        />
 
         {/* 3. MODE: HEUTE (Adaptive Daily Workout) */}
         {mode === 'today' && (
@@ -1058,42 +1172,71 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
               {/* Action Row */}
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={dailyScheduleDate}
+                    onChange={(e) => setDailyScheduleDate(e.target.value)}
+                    aria-label="Zieldatum im Garmin Kalender"
+                    className="h-9 px-2.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyWorkoutForGarmin(
+                        dailyRec.primaryWorkout,
+                        dailyRec.resolvedSport,
+                        dailyScheduleDate
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" />
+                    Für Garmin kopieren
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadGarminConnectWorkoutJson(
+                        dailyRec.primaryWorkout,
+                        buildGarminExportOpts(dailyRec.resolvedSport)
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Natives Garmin Connect Workout .json herunterladen"
+                  >
+                    <FileJson className="w-3.5 h-3.5 text-indigo-500" />
+                    Garmin JSON
+                  </button>
                   <button
                     type="button"
                     onClick={() => openInBuilder(dailyRec.primaryWorkout, dailyRec.resolvedSport)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Wrench className="w-3.5 h-3.5" />
-                    Im Baukasten anpassen
+                    Baukasten
                   </button>
                   <button
                     type="button"
                     onClick={() =>
-                      downloadWorkoutAsFit(dailyRec.primaryWorkout, {
-                        sport: dailyRec.resolvedSport,
-                        targetMode: exportTargetMode,
-                        ftp: studioContext.effectiveFtp,
-                        maxHr: localMaxHr,
-                        rhr: studioContext.vitals.rhrBaseline || localRhr,
-                      })
+                      downloadWorkoutAsFit(
+                        dailyRec.primaryWorkout,
+                        buildGarminExportOpts(dailyRec.resolvedSport)
+                      )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Garmin FIT
+                    FIT
                   </button>
                   <button
                     type="button"
                     onClick={() =>
-                      downloadWorkoutAsTcx(dailyRec.primaryWorkout, {
-                        sport: dailyRec.resolvedSport,
-                        targetMode: exportTargetMode,
-                        ftp: studioContext.effectiveFtp,
-                        maxHr: localMaxHr,
-                        rhr: studioContext.vitals.rhrBaseline || localRhr,
-                      })
+                      downloadWorkoutAsTcx(
+                        dailyRec.primaryWorkout,
+                        buildGarminExportOpts(dailyRec.resolvedSport)
+                      )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     TCX
@@ -1102,15 +1245,12 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                     <button
                       type="button"
                       onClick={() =>
-                        downloadWorkoutAsZwo(dailyRec.primaryWorkout, {
-                          sport: 'cycling',
-                          targetMode: exportTargetMode,
-                          ftp: studioContext.effectiveFtp,
-                          maxHr: localMaxHr,
-                          rhr: studioContext.vitals.rhrBaseline || localRhr,
-                        })
+                        downloadWorkoutAsZwo(
+                          dailyRec.primaryWorkout,
+                          buildGarminExportOpts('cycling')
+                        )
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       ZWO
@@ -1121,7 +1261,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                 <button
                   type="button"
                   onClick={() => setShowFactorsDrawer((v) => !v)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap cursor-pointer"
                 >
                   <Activity className="w-3.5 h-3.5" />
                   Steuerungs-Signale ({dailyRec.factors.length})
@@ -1185,6 +1325,28 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
+                          onClick={() =>
+                            handleCopyWorkoutForGarmin(alt.workout, alt.sport, dailyScheduleDate)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"
+                        >
+                          <ClipboardCopy className="w-3 h-3" />
+                          Garmin
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadGarminConnectWorkoutJson(
+                              alt.workout,
+                              buildGarminExportOpts(alt.sport)
+                            )
+                          }
+                          className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          JSON
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openInBuilder(alt.workout, alt.sport)}
                           className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
@@ -1193,13 +1355,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                         <button
                           type="button"
                           onClick={() =>
-                            downloadWorkoutAsFit(alt.workout, {
-                              sport: alt.sport,
-                              targetMode: exportTargetMode,
-                              ftp: studioContext.effectiveFtp,
-                              maxHr: localMaxHr,
-                              rhr: studioContext.vitals.rhrBaseline || localRhr,
-                            })
+                            downloadWorkoutAsFit(alt.workout, buildGarminExportOpts(alt.sport))
                           }
                           className="px-2.5 py-1.5 font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
@@ -1216,32 +1372,20 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
               advice={dualSportAdvice}
               activeSportChoice={dailySport}
               onSelectSportWorkout={(sport, workout) => openInBuilder(workout, sport)}
+              onCopyGarminConnect={(workout, sport) =>
+                handleCopyWorkoutForGarmin(workout, sport, dailyScheduleDate)
+              }
+              onExportGarminJson={(workout, sport) =>
+                downloadGarminConnectWorkoutJson(workout, buildGarminExportOpts(sport))
+              }
               onExportFit={(workout, sport) =>
-                downloadWorkoutAsFit(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsFit(workout, buildGarminExportOpts(sport))
               }
               onExportTcx={(workout, sport) =>
-                downloadWorkoutAsTcx(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsTcx(workout, buildGarminExportOpts(sport))
               }
               onExportZwo={(workout, sport) =>
-                downloadWorkoutAsZwo(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsZwo(workout, buildGarminExportOpts(sport))
               }
             />
           </div>
@@ -1439,17 +1583,59 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
             {/* Selected Week Tabular Workout List */}
             {activeWeek && (
               <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Woche {activeWeek.weekNumber}: {activeWeek.phase}
                     </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{activeWeek.phaseDesc}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {activeWeek.phaseDesc} ·{' '}
+                      <span className="font-mono tabular-nums">
+                        {activeWeek.targetTss} TSS · ~{activeWeek.estimatedHours.toFixed(1)} h ·{' '}
+                        {activeWeek.workouts.length} Einheiten
+                        {activeWeek.vitalsAdapted ? ' · Vitaldaten-angepasst' : ''}
+                      </span>
+                    </p>
                   </div>
-                  <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    {activeWeek.targetTss} TSS · ~{activeWeek.estimatedHours.toFixed(1)} h ·{' '}
-                    {activeWeek.workouts.length} Einheiten
-                    {activeWeek.vitalsAdapted ? ' · Vitaldaten-angepasst' : ''}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                      <span>Montag:</span>
+                      <input
+                        type="date"
+                        value={activeWeekMondayIso}
+                        onChange={(e) => {
+                          if (!e.target.value) return;
+                          setPlanWeek1MondayDate(
+                            addDaysToIsoDate(e.target.value, -selectedWeekIndex * 7)
+                          );
+                        }}
+                        aria-label="Start-Montag für Woche"
+                        className="h-9 px-2.5 font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleCopyWeekForGarmin}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ClipboardCopy className="w-3.5 h-3.5" />
+                      Woche für Garmin kopieren ({activeWeek.workouts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadGarminConnectWeekJson(
+                          activeWeek,
+                          activeWeekMondayIso,
+                          buildGarminExportOpts(goalSport)
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 h-9 px-3 font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Wochenpaket als Garmin Connect JSON herunterladen"
+                    >
+                      <FileJson className="w-3.5 h-3.5 text-indigo-500" />
+                      Woche JSON
+                    </button>
                   </div>
                 </div>
 
@@ -1459,6 +1645,11 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                       Math.max(0.25, wkt.tss / Math.max(15, (wkt.estimatedDurationMin / 60) * 100))
                     );
                     const fueling = computeWorkoutFuelingGuidance(wkt.estimatedDurationMin, estIf, goalSport);
+                    const scheduledDateIso = resolveWeekdayDateFromMonday(
+                      activeWeekMondayIso,
+                      wkt.dayLabel,
+                      idx
+                    );
                     return (
                       <div
                         key={`${wkt.dayLabel}-${idx}`}
@@ -1466,8 +1657,8 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                       >
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono font-semibold text-slate-500 dark:text-slate-400 w-7">
-                              {wkt.dayLabel}
+                            <span className="font-mono font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                              {wkt.dayLabel} {formatGermanShortDate(scheduledDateIso).slice(0, 6)}
                             </span>
                             <span className="font-semibold text-slate-900 dark:text-slate-100">
                               {wkt.title}
@@ -1477,16 +1668,36 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                               {CATEGORY_LABEL_DE[wkt.category]}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-400 pl-9">
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
                             {wkt.description}
                           </p>
-                          <div className="pl-9 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {wkt.estimatedDurationMin} Min · {wkt.tss} TSS
                             {wkt.targetDistanceKm ? ` · ~${wkt.targetDistanceKm} km` : ''} · {fueling.summary}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0 pl-9 sm:pl-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyWorkoutForGarmin(wkt, goalSport, scheduledDateIso)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                            title={`Für ${formatGermanShortDate(scheduledDateIso)} in Garmin Connect kopieren`}
+                          >
+                            <ClipboardCopy className="w-3 h-3" />
+                            Garmin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadGarminConnectWorkoutJson(wkt, buildGarminExportOpts(goalSport))
+                            }
+                            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            JSON
+                          </button>
                           <button
                             type="button"
                             onClick={() => openInBuilder(wkt, goalSport)}
@@ -1497,13 +1708,7 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
                           <button
                             type="button"
                             onClick={() =>
-                              downloadWorkoutAsFit(wkt, {
-                                sport: goalSport,
-                                targetMode: exportTargetMode,
-                                ftp: studioContext.effectiveFtp,
-                                maxHr: localMaxHr,
-                                rhr: studioContext.vitals.rhrBaseline || localRhr,
-                              })
+                              downloadWorkoutAsFit(wkt, buildGarminExportOpts(goalSport))
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
@@ -1522,32 +1727,20 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
               advice={dualSportAdvice}
               activeSportChoice={dailySport}
               onSelectSportWorkout={(sport, workout) => openInBuilder(workout, sport)}
+              onCopyGarminConnect={(workout, sport) =>
+                handleCopyWorkoutForGarmin(workout, sport, dailyScheduleDate)
+              }
+              onExportGarminJson={(workout, sport) =>
+                downloadGarminConnectWorkoutJson(workout, buildGarminExportOpts(sport))
+              }
               onExportFit={(workout, sport) =>
-                downloadWorkoutAsFit(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsFit(workout, buildGarminExportOpts(sport))
               }
               onExportTcx={(workout, sport) =>
-                downloadWorkoutAsTcx(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsTcx(workout, buildGarminExportOpts(sport))
               }
               onExportZwo={(workout, sport) =>
-                downloadWorkoutAsZwo(workout, {
-                  sport,
-                  targetMode: exportTargetMode,
-                  ftp: studioContext.effectiveFtp,
-                  maxHr: localMaxHr,
-                  rhr: studioContext.vitals.rhrBaseline || localRhr,
-                })
+                downloadWorkoutAsZwo(workout, buildGarminExportOpts(sport))
               }
             />
           </div>
@@ -1559,6 +1752,8 @@ export const TrainingStudioWorkspace: React.FC<TrainingStudioWorkspaceProps> = (
             draft={builderDraft}
             onChangeDraft={setBuilderDraft}
             exportTargetMode={exportTargetMode}
+            defaultScheduleDate={dailyScheduleDate}
+            onCopyGarminConnect={handleCopyWorkoutForGarmin}
             athlete={{
               ftp: studioContext.effectiveFtp,
               maxHr: localMaxHr,

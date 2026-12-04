@@ -92,6 +92,9 @@ interface TrackItemProps {
   onCloseMenu?: () => void;
   autoColorBySurface?: boolean;
   onSelection?: (bounds: {minLat: number, maxLat: number, minLng: number, maxLng: number} | null) => void;
+  isMobileRoutingDevice?: boolean;
+  hasOfflinePack?: boolean;
+  onOpenOfflinePack?: (id: string) => void;
 }
 
 const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({ 
@@ -130,7 +133,10 @@ const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({
   onToggleMenu,
   onCloseMenu,
   autoColorBySurface = true,
-  onSelection
+  onSelection,
+  isMobileRoutingDevice = false,
+  hasOfflinePack = false,
+  onOpenOfflinePack
 }) => {
   const appPrefs = useAppPreferences();
   const unitSystem = appPrefs.unitSystem;
@@ -377,6 +383,25 @@ const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({
                       >
                         <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                         <span>Analyse-Cockpit öffnen</span>
+                      </button>
+                    )}
+
+                    {isMobileRoutingDevice && onOpenOfflinePack && !track.isVirtual && track.points.length >= 2 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onCloseMenu?.();
+                          onOpenOfflinePack(track.id);
+                        }}
+                        className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {hasOfflinePack ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        ) : (
+                          <WifiOff className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        )}
+                        <span>{hasOfflinePack ? 'Offline-Paket bereit' : 'Offline-Routing laden'}</span>
                       </button>
                     )}
 
@@ -774,6 +799,29 @@ const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({
                   <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 </button>
               </div>
+
+              {isMobileRoutingDevice && onOpenOfflinePack && !track.isVirtual && track.points.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic('light');
+                    onOpenOfflinePack(track.id);
+                  }}
+                  className={`w-full min-h-[40px] py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    hasOfflinePack
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {hasOfflinePack ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  )}
+                  <span>{hasOfflinePack ? 'Offline-Routing bereit' : 'Für Offline-Routing laden'}</span>
+                </button>
+              )}
               
               <div className="flex flex-col gap-1.5">
                 {/* Bento Grid Row 1: Strecke, Dauer, Pace */}
@@ -1217,6 +1265,9 @@ interface SidebarProps {
   bulkKomootRefreshProgress?: { active: boolean; current: number; total: number } | null;
   autoColorBySurface?: boolean;
   onToggleAutoColorBySurface?: () => void;
+  isMobileRoutingDevice?: boolean;
+  offlinePackTrackIds?: Record<string, boolean>;
+  onOpenOfflinePack?: (id: string) => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({ 
@@ -1309,7 +1360,10 @@ const Sidebar: React.FC<SidebarProps> = ({
   onRefreshAllKomootTracks,
   bulkKomootRefreshProgress,
   autoColorBySurface = true,
-  onToggleAutoColorBySurface
+  onToggleAutoColorBySurface,
+  isMobileRoutingDevice = false,
+  offlinePackTrackIds,
+  onOpenOfflinePack
 }) => {
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
   const [activeTab, setActiveTab] = useState<'active' | 'library'>('active');
@@ -2054,6 +2108,9 @@ const Sidebar: React.FC<SidebarProps> = ({
                             onCloseMenu={() => setOpenMenuId(null)}
                             autoColorBySurface={autoColorBySurface}
                             onSelection={onSelection}
+                            isMobileRoutingDevice={isMobileRoutingDevice}
+                            hasOfflinePack={Boolean(offlinePackTrackIds?.[track.id])}
+                            onOpenOfflinePack={onOpenOfflinePack}
                           />
                         ))}
                       </div>

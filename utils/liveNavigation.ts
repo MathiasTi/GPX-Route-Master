@@ -1,5 +1,6 @@
 import type { GPXPoint, GPXTrack, RouteTurnCue, RouteTurnDirection } from '../types';
 import { haversineDistanceKm } from './routePlanner';
+import type { ValhallaRouteProfile } from './valhallaRouting';
 
 export interface LiveGpsFix {
   lat: number;
@@ -30,8 +31,158 @@ export interface LiveTrackProgress {
   nextTurn: LiveNextTurn | null;
 }
 
+export type LiveDetourMode = 'approach-start' | 'approach-nearest' | 'auto-reroute';
+export type LiveDetourSource = 'valhalla' | 'offline-graph' | 'direct-fallback';
+
+export interface LiveDetourRoute {
+  mode: LiveDetourMode;
+  profile: ValhallaRouteProfile;
+  source: LiveDetourSource;
+  points: GPXPoint[];
+  maneuvers: RouteTurnCue[];
+  targetLat: number;
+  targetLng: number;
+  targetTrackIndex: number;
+  totalDistanceKm: number;
+  estimatedDurationSec: number;
+  createdAtMs: number;
+  originLat: number;
+  originLng: number;
+}
+
+export interface LiveDetourProgress {
+  distanceRemainingM: number;
+  distanceOffDetourM: number;
+  isOffDetour: boolean;
+  nextTurn: LiveNextTurn | null;
+}
+
 export const OFF_ROUTE_ENTER_METERS = 45;
 export const OFF_ROUTE_EXIT_METERS = 30;
+export const AUTO_REROUTE_COOLDOWN_MS = 15000;
+export const AUTO_REROUTE_MIN_MOVE_METERS = 35;
+export const APPROACH_PROMPT_THRESHOLD_METERS = 120;
+
+/**
+ * Pure check enforcing mobile-only live GPS routing and offline pack downloads.
+ * Returns true on phone/tablet viewports (< 1024px) or touch-primary devices (< 1280px).
+ */
+export function isMobileRoutingViewport(
+  viewportWidth: number,
+  isCoarsePointer: boolean
+): boolean {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return false;
+  if (viewportWidth < 1024) return true;
+  return Boolean(isCoarsePointer && viewportWidth < 1280);
+}
+
+/**
+ * Automatically selects the best Valhalla / offline A* routing profile for a GPX track
+ * based on its activityType, sport metadata, surface breakdown, and title/tags.
+ */
+export function resolveTrackRoutingProfile(
+  track: GPXTrack | null | undefined
+): ValhallaRouteProfile {
+  if (!track) return 'road';
+
+  const haystack = [
+    track.name || '',
+    track.description || '',
+    track.tourGroup || '',
+    track.rawFileDetails?.metadata?.sportName || '',
+    ...(Array.isArray(track.tags) ? track.tags : [])
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  if (track.activityType === 'running') {
+    return 'running';
+  }
+
+  if (
+    track.activityType !== 'cycling' &&
+    /\b(run|running|lauf|laufen|jog|jogging|marathon|trailrun|trail running|hiking|hike|wander|wandern)\b/.test(
+      haystack
+    )
+  ) {
+    return 'running';
+  }
+
+  if (
+    /\b(mtb|mountain\s?bike|mountainbike|enduro|downhill|singletrail|singletrack|all\s?mountain|xc)\b/.test(
+      haystack
+    )
+  ) {
+    return 'mtb';
+  }
+
+  if (
+    /\b(gravel|bikepacking|cyclocross|cx|allroad|all-road|schotter|trekking|touring)\b/.test(
+      haystack
+    )
+  ) {
+    return 'gravel';
+  }
+
+  if (
+    /\b(road|rennrad|aero|tt|time\s?trial|krit|criterium|asphalt)\b/.test(haystack)
+  ) {
+    return 'road';
+  }
+
+  // Fallback to surface analysis statistics when available
+  if (Array.isArray(track.surfaceStats) && track.surfaceStats.length > 0) {
+    let totalDist = 0;
+    let trailDist = 0;
+    let gravelDist = 0;
+
+    for (const seg of track.surfaceStats) {
+      const dist = Number(seg?.distance) || 0;
+      if (dist <= 0) continue;
+      totalDist += dist;
+      const t = (seg.type || '').toLowerCase();
+      if (
+        t.includes('trail') ||
+        t.includes('singletrack') ||
+        t.includes('dirt') ||
+        t.includes('path') ||
+        t.includes('wald') ||
+        t.includes('pfad')
+      ) {
+        trailDist += dist;
+      } else if (
+        t.includes('gravel') ||
+        t.includes('schotter') ||
+        t.includes('unpaved') ||
+        t.includes('compacted') ||
+        t.includes('kies') ||
+        t.includes('track')
+      ) {
+        gravelDist += dist;
+      }
+    }
+
+    if (totalDist > 0) {
+      const trailShare = trailDist / totalDist;
+      const unpavedShare = (trailDist + gravelDist) / totalDist;
+      if (trailShare >= 0.45) return 'mtb';
+      if (unpavedShare >= 0.3) return 'gravel';
+    }
+  }
+
+  return 'road';
+}
+
+export function formatCompassDirection(
+  bearingDeg: number,
+  language: 'de' | 'en' = 'de'
+): string {
+  const dirsDe = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'];
+  const dirsEn = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const normalized = ((bearingDeg % 360) + 360) % 360;
+  const idx = Math.round(normalized / 45) % 8;
+  return language === 'en' ? dirsEn[idx] : dirsDe[idx];
+}
 
 export function computeBearingDeg(
   a: { lat: number; lng: number },
@@ -205,6 +356,238 @@ export function resolveTrackTurnCues(
 }
 
 /**
+ * Selects a forward rejoin target point along the remaining GPX track (default ~220m ahead)
+ * so off-route riders rejoin smoothly in the direction of travel rather than backtracking.
+ */
+export function selectRejoinTargetPoint(
+  track: GPXTrack,
+  nearestPointIndex: number,
+  distanceCompletedKm: number,
+  lookaheadMeters = 220
+): { lat: number; lng: number; index: number; distFromStartKm: number } {
+  const points = track.points;
+  if (!points || points.length === 0) {
+    return { lat: 0, lng: 0, index: 0, distFromStartKm: 0 };
+  }
+  const cumKm = buildCumulativeKmArray(points);
+  const clampedStartIdx = Math.max(0, Math.min(points.length - 1, nearestPointIndex));
+  const clampedLookaheadKm = Math.max(0.15, Math.min(0.35, lookaheadMeters / 1000));
+  const targetKm = Math.min(
+    cumKm[cumKm.length - 1],
+    Math.max(0, distanceCompletedKm) + clampedLookaheadKm
+  );
+
+  for (let i = clampedStartIdx; i < points.length; i++) {
+    if (cumKm[i] >= targetKm) {
+      return {
+        lat: points[i].lat,
+        lng: points[i].lng,
+        index: i,
+        distFromStartKm: Number(cumKm[i].toFixed(3))
+      };
+    }
+  }
+
+  const lastIdx = points.length - 1;
+  return {
+    lat: points[lastIdx].lat,
+    lng: points[lastIdx].lng,
+    index: lastIdx,
+    distFromStartKm: Number(cumKm[lastIdx].toFixed(3))
+  };
+}
+
+/**
+ * Guard determining whether an automatic off-route reroute should fire now,
+ * enforcing cooldown and minimum GPS displacement to prevent request thrashing.
+ */
+export function shouldTriggerAutoReroute(params: {
+  isOffRoute: boolean;
+  autoRerouteEnabled: boolean;
+  isCalculating: boolean;
+  nowMs: number;
+  lastAttemptMs: number;
+  currentFix: { lat: number; lng: number };
+  lastAttemptFix: { lat: number; lng: number } | null;
+  activeDetour: LiveDetourRoute | null;
+  detourProgress: LiveDetourProgress | null;
+  hasJoinedTrack?: boolean;
+  cooldownMs?: number;
+  minMoveMeters?: number;
+}): boolean {
+  const {
+    isOffRoute,
+    autoRerouteEnabled,
+    isCalculating,
+    nowMs,
+    lastAttemptMs,
+    currentFix,
+    lastAttemptFix,
+    activeDetour,
+    detourProgress,
+    hasJoinedTrack = true,
+    cooldownMs = AUTO_REROUTE_COOLDOWN_MS,
+    minMoveMeters = AUTO_REROUTE_MIN_MOVE_METERS
+  } = params;
+
+  if (!autoRerouteEnabled || !isOffRoute || isCalculating) {
+    return false;
+  }
+
+  // Before the rider has ever joined the track (and without an active detour),
+  // let them explicitly choose "Route to Start" vs "Nearest Point" instead of auto-hijacking.
+  if (!hasJoinedTrack && !activeDetour) {
+    return false;
+  }
+
+  // If the user is already actively following an approach or rejoin detour, don't thrash
+  if (activeDetour && (!detourProgress || !detourProgress.isOffDetour)) {
+    return false;
+  }
+
+  // First off-route event with no previous attempt -> trigger immediately
+  if (lastAttemptMs <= 0 || !lastAttemptFix) {
+    return true;
+  }
+
+  // Respect cooldown window
+  if (nowMs - lastAttemptMs < cooldownMs) {
+    return false;
+  }
+
+  // Respect minimum GPS movement guard so standing still off-track doesn't spam routing calls
+  const movedM = haversineDistanceKm(lastAttemptFix, currentFix) * 1000;
+  return movedM >= minMoveMeters;
+}
+
+/**
+ * Projects a live GPS position onto an active approach/rejoin detour polyline to compute
+ * remaining distance to rejoin, upcoming turn cue, and whether the rider drifted off the detour.
+ */
+export function computeLiveDetourProgress(
+  fix: LiveGpsFix,
+  detour: LiveDetourRoute
+): LiveDetourProgress | null {
+  const points = detour.points;
+  if (!points || points.length < 2) return null;
+
+  const cumKm = buildCumulativeKmArray(points);
+  const totalKm = cumKm[cumKm.length - 1];
+  const cosLat = Math.cos((fix.lat * Math.PI) / 180);
+  const metersPerDegLng = cosLat * 111320;
+
+  let bestDistSq = Infinity;
+  let bestCompletedKm = 0;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const bx = (b.lng - a.lng) * metersPerDegLng;
+    const by = (b.lat - a.lat) * 111320;
+    const px = (fix.lng - a.lng) * metersPerDegLng;
+    const py = (fix.lat - a.lat) * 111320;
+    const abLenSq = bx * bx + by * by;
+    const t = abLenSq > 1e-6 ? Math.max(0, Math.min(1, (px * bx + py * by) / abLenSq)) : 0;
+    const dx = px - bx * t;
+    const dy = py - by * t;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestCompletedKm = cumKm[i] + (cumKm[i + 1] - cumKm[i]) * t;
+    }
+  }
+
+  const distanceOffDetourM = Math.round(Math.sqrt(bestDistSq));
+  const distanceRemainingM = Math.max(0, Math.round((totalKm - bestCompletedKm) * 1000));
+
+  let nextTurn: LiveNextTurn | null = null;
+  for (const cue of detour.maneuvers) {
+    if (cue.direction === 'start') continue;
+    const distAheadM = (cue.distFromStartKm - bestCompletedKm) * 1000;
+    if (distAheadM >= 15) {
+      nextTurn = { cue, distanceToTurnM: Math.round(distAheadM) };
+      break;
+    }
+  }
+  if (!nextTurn && detour.maneuvers.length > 0) {
+    const lastCue = detour.maneuvers[detour.maneuvers.length - 1];
+    nextTurn = {
+      cue: lastCue,
+      distanceToTurnM: Math.max(0, Math.round((lastCue.distFromStartKm - bestCompletedKm) * 1000))
+    };
+  }
+
+  return {
+    distanceRemainingM,
+    distanceOffDetourM,
+    isOffDetour: distanceOffDetourM > OFF_ROUTE_ENTER_METERS,
+    nextTurn
+  };
+}
+
+/**
+ * Builds a clean direct compass-bearing fallback detour when offline without a downloaded
+ * corridor pack (or when GPS is outside the downloaded corridor).
+ */
+export function buildDirectBearingFallbackRoute(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  targetTrackIndex: number,
+  mode: LiveDetourMode,
+  profile: ValhallaRouteProfile,
+  language: 'de' | 'en' = 'de'
+): LiveDetourRoute {
+  const distKm = Number(haversineDistanceKm(from, to).toFixed(3));
+  const distM = Math.round(distKm * 1000);
+  const bearing = computeBearingDeg(from, to);
+  const compass = formatCompassDirection(bearing, language);
+  const speedKmh =
+    profile === 'running' ? 9.5 : profile === 'road' ? 24 : profile === 'gravel' ? 19 : 15;
+  const estSec = Math.max(10, Math.round((distKm / speedKmh) * 3600));
+
+  const instruction =
+    language === 'en'
+      ? `Direct bearing ${compass} (${formatTurnDistance(distM)}) to track`
+      : `Luftlinie Richtung ${compass} (${formatTurnDistance(distM)}) zum Track`;
+
+  return {
+    mode,
+    profile,
+    source: 'direct-fallback',
+    points: [
+      { lat: from.lat, lng: from.lng, ele: 0, dist: 0 },
+      { lat: to.lat, lng: to.lng, ele: 0, dist: distM }
+    ],
+    maneuvers: [
+      {
+        index: 0,
+        lat: from.lat,
+        lng: from.lng,
+        distFromStartKm: 0,
+        direction: 'straight',
+        instruction
+      },
+      {
+        index: 1,
+        lat: to.lat,
+        lng: to.lng,
+        distFromStartKm: distKm,
+        direction: 'arrive',
+        instruction: language === 'en' ? 'Rejoin GPS track' : 'GPS-Track erreicht'
+      }
+    ],
+    targetLat: to.lat,
+    targetLng: to.lng,
+    targetTrackIndex,
+    totalDistanceKm: distKm,
+    estimatedDurationSec: estSec,
+    createdAtMs: Date.now(),
+    originLat: from.lat,
+    originLng: from.lng
+  };
+}
+
+/**
  * Projects a live GPS position onto the nearest segment of a track and returns
  * remaining distance, remaining ascent, off-route status (with hysteresis), and next turn cue.
  */
@@ -330,3 +713,4 @@ export function computeLiveTrackProgress(
     nextTurn
   };
 }
+

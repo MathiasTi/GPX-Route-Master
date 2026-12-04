@@ -20,13 +20,27 @@ import {
   validateValhallaRouteRequest
 } from '../utils/valhallaRouting';
 import {
+  AUTO_REROUTE_COOLDOWN_MS,
   OFF_ROUTE_ENTER_METERS,
   OFF_ROUTE_EXIT_METERS,
+  buildDirectBearingFallbackRoute,
+  computeLiveDetourProgress,
   computeLiveTrackProgress,
   extractGeometricTurnCues,
   formatTurnDistance,
-  resolveTrackTurnCues
+  isMobileRoutingViewport,
+  resolveTrackRoutingProfile,
+  resolveTrackTurnCues,
+  selectRejoinTargetPoint,
+  shouldTriggerAutoReroute
 } from '../utils/liveNavigation';
+import {
+  compileOverpassToCorridorGraph,
+  computeCorridorTileCoords,
+  formatTileUrl,
+  routeOnOfflineCorridorGraph,
+  validateOfflineCorridorRequest
+} from '../utils/offlineCorridorRouting';
 import { resolveBottomSheetSnap } from '../utils/mobileSheet';
 import type { GPXTrack } from '../types';
 
@@ -459,6 +473,435 @@ export function runMobileAndRoutingTests(): boolean {
       dockSrc.includes('map-overlay-layer') &&
       hudSrc.includes('map-overlay-layer'),
     'Map overlays use CSS will-change, GPU translate3d transforms, and non-blocking interaction compositing'
+  );
+
+  // 8. Strictly Mobile-Only GPS Routing, Auto-Profile Matching & Auto-Rerouting Logic
+  assert(
+    isMobileRoutingViewport(390, true) === true &&
+      isMobileRoutingViewport(768, false) === true &&
+      isMobileRoutingViewport(1180, true) === true &&
+      isMobileRoutingViewport(1024, false) === false &&
+      isMobileRoutingViewport(1440, false) === false,
+    'isMobileRoutingViewport enables mobile/touch viewports and blocks desktop viewports (>= 1024px fine pointer)'
+  );
+
+  const runTrack: GPXTrack = {
+    id: 't-run',
+    name: 'Morgenlauf im Park',
+    points: [
+      { lat: 48.135, lng: 11.58, ele: 520 },
+      { lat: 48.138, lng: 11.58, ele: 522 }
+    ],
+    color: '#10b981',
+    distance: 0.33,
+    ascent: 2,
+    descent: 0,
+    maxSlope: 1,
+    visible: true,
+    activityType: 'running'
+  };
+  const gravelTrack: GPXTrack = {
+    ...runTrack,
+    id: 't-gravel',
+    name: 'Isar Gravel Tour',
+    activityType: 'cycling'
+  };
+  const mtbSurfaceTrack: GPXTrack = {
+    ...runTrack,
+    id: 't-mtb',
+    name: 'Hausrunde',
+    activityType: 'cycling',
+    surfaceStats: [
+      { type: 'Singletrail', distance: 6.2 },
+      { type: 'Asphalt', distance: 3.8 }
+    ]
+  };
+  const roadTrack: GPXTrack = {
+    ...runTrack,
+    id: 't-road',
+    name: 'Starnberger See Runde',
+    activityType: 'cycling',
+    surfaceStats: [{ type: 'Asphalt', distance: 45 }]
+  };
+
+  assert(
+    resolveTrackRoutingProfile(runTrack) === 'running' &&
+      resolveTrackRoutingProfile(gravelTrack) === 'gravel' &&
+      resolveTrackRoutingProfile(mtbSurfaceTrack) === 'mtb' &&
+      resolveTrackRoutingProfile(roadTrack) === 'road',
+    'resolveTrackRoutingProfile auto-matches Running, Gravel, MTB (by surfaceStats), and Road'
+  );
+
+  const straightLongTrack: GPXTrack = {
+    ...roadTrack,
+    id: 't-rejoin',
+    points: Array.from({ length: 12 }, (_, idx) => ({
+      lat: 48.13 + idx * 0.0008, // ~89m per point
+      lng: 11.58,
+      ele: 520
+    }))
+  };
+  const rejoinTarget = selectRejoinTargetPoint(straightLongTrack, 2, 0.178, 220);
+  assert(
+    rejoinTarget.index > 2 && rejoinTarget.index < straightLongTrack.points.length && rejoinTarget.distFromStartKm >= 0.35,
+    'selectRejoinTargetPoint picks a forward lookahead rejoin point along the remaining track'
+  );
+  const clampedRejoin = selectRejoinTargetPoint(straightLongTrack, 10, 0.95, 300);
+  assert(
+    clampedRejoin.index === straightLongTrack.points.length - 1,
+    'selectRejoinTargetPoint clamps cleanly to finish near end of track'
+  );
+
+  const nowMs = 1_700_000_000_000;
+  assert(
+    shouldTriggerAutoReroute({
+      isOffRoute: true,
+      autoRerouteEnabled: true,
+      isCalculating: false,
+      nowMs,
+      lastAttemptMs: 0,
+      currentFix: { lat: 48.135, lng: 11.585 },
+      lastAttemptFix: null,
+      activeDetour: null,
+      detourProgress: null
+    }) === true,
+    'shouldTriggerAutoReroute triggers immediately on first off-route excursion'
+  );
+  assert(
+    shouldTriggerAutoReroute({
+      isOffRoute: true,
+      autoRerouteEnabled: true,
+      isCalculating: false,
+      nowMs: nowMs + 5000,
+      lastAttemptMs: nowMs,
+      currentFix: { lat: 48.136, lng: 11.585 },
+      lastAttemptFix: { lat: 48.135, lng: 11.585 },
+      activeDetour: null,
+      detourProgress: null
+    }) === false,
+    'shouldTriggerAutoReroute respects 15s cooldown window'
+  );
+  assert(
+    shouldTriggerAutoReroute({
+      isOffRoute: true,
+      autoRerouteEnabled: true,
+      isCalculating: false,
+      nowMs: nowMs + AUTO_REROUTE_COOLDOWN_MS + 1000,
+      lastAttemptMs: nowMs,
+      currentFix: { lat: 48.13505, lng: 11.585 }, // ~5.5m moved (< 35m guard)
+      lastAttemptFix: { lat: 48.135, lng: 11.585 },
+      activeDetour: null,
+      detourProgress: null
+    }) === false,
+    'shouldTriggerAutoReroute blocks re-trigger when stationary (< 35m movement)'
+  );
+
+  const directFallback = buildDirectBearingFallbackRoute(
+    { lat: 48.13, lng: 11.58 },
+    { lat: 48.133, lng: 11.583 },
+    0,
+    'approach-start',
+    'gravel',
+    'de'
+  );
+  const directProgress = computeLiveDetourProgress(
+    { lat: 48.1315, lng: 11.5815, accuracyM: 8 },
+    directFallback
+  );
+  assert(
+    directFallback.source === 'direct-fallback' &&
+      directFallback.maneuvers.length >= 2 &&
+      directProgress !== null &&
+      directProgress.distanceRemainingM > 150 &&
+      directProgress.isOffDetour === false,
+    'buildDirectBearingFallbackRoute and computeLiveDetourProgress compute remaining distance & bearing'
+  );
+
+  // 9. Downloadable Offline Corridor Graph Compiler, Client-Side A* Router & Tile Calculator
+  assert(
+    validateOfflineCorridorRequest({
+      points: [
+        { lat: 48.135, lng: 11.58 },
+        { lat: 48.145, lng: 11.59 }
+      ],
+      bufferMeters: 1500
+    }).ok === true &&
+      validateOfflineCorridorRequest({ points: [{ lat: 48.135, lng: 11.58 }], bufferMeters: 1500 }).ok === false &&
+      validateOfflineCorridorRequest({
+        points: [
+          { lat: 48.135, lng: 11.58 },
+          { lat: 48.145, lng: 11.59 }
+        ],
+        bufferMeters: 9000
+      }).ok === false,
+    'validateOfflineCorridorRequest validates point bounds and corridor buffer range (500–3000 m)'
+  );
+
+  // Synthetic OSM street & trail network for deterministic offline A* testing:
+  // A(48.130, 11.580) -> B(48.130, 11.583) [Paved Road] -> C(48.133, 11.583) [Paved Road]
+  // A(48.130, 11.580) -> C(48.133, 11.583) [Direct Unpaved Singletrail]
+  // C(48.133, 11.583) -> D(48.133, 11.586) [One-way street forward only: C->D]
+  const syntheticGraph = compileOverpassToCorridorGraph(
+    [
+      {
+        type: 'way',
+        id: 101,
+        tags: { highway: 'residential', surface: 'asphalt', name: 'Hauptstraße' },
+        geometry: [
+          { lat: 48.13, lon: 11.58 },
+          { lat: 48.13, lon: 11.583 }
+        ]
+      },
+      {
+        type: 'way',
+        id: 102,
+        tags: { highway: 'residential', surface: 'asphalt', name: 'Bergstraße' },
+        geometry: [
+          { lat: 48.13, lon: 11.583 },
+          { lat: 48.133, lon: 11.583 }
+        ]
+      },
+      {
+        type: 'way',
+        id: 103,
+        tags: { highway: 'path', surface: 'dirt', name: 'Waldtrail' },
+        geometry: [
+          { lat: 48.13, lon: 11.58 },
+          { lat: 48.133, lon: 11.583 }
+        ]
+      },
+      {
+        type: 'way',
+        id: 104,
+        tags: { highway: 'residential', surface: 'asphalt', oneway: 'yes', name: 'Einbahnweg' },
+        geometry: [
+          { lat: 48.133, lon: 11.583 },
+          { lat: 48.133, lon: 11.586 }
+        ]
+      }
+    ],
+    1500
+  );
+
+  const roadOfflineSol = routeOnOfflineCorridorGraph(
+    syntheticGraph,
+    { lat: 48.13, lng: 11.58 },
+    { lat: 48.133, lng: 11.583 },
+    'road',
+    'de-DE'
+  );
+  const mtbOfflineSol = routeOnOfflineCorridorGraph(
+    syntheticGraph,
+    { lat: 48.13, lng: 11.58 },
+    { lat: 48.133, lng: 11.583 },
+    'mtb',
+    'de-DE'
+  );
+  const roadCounterOneWay = routeOnOfflineCorridorGraph(
+    syntheticGraph,
+    { lat: 48.133, lng: 11.586 },
+    { lat: 48.133, lng: 11.583 },
+    'road',
+    'de-DE'
+  );
+  const runCounterOneWay = routeOnOfflineCorridorGraph(
+    syntheticGraph,
+    { lat: 48.133, lng: 11.586 },
+    { lat: 48.133, lng: 11.583 },
+    'running',
+    'de-DE'
+  );
+  const outsideCorridorSol = routeOnOfflineCorridorGraph(
+    syntheticGraph,
+    { lat: 49.0, lng: 12.0 },
+    { lat: 48.133, lng: 11.583 },
+    'road',
+    'de-DE'
+  );
+
+  assert(
+    syntheticGraph.stats.nodeCount === 4 &&
+      syntheticGraph.stats.edgeCount === 4 &&
+      roadOfflineSol !== null &&
+      roadOfflineSol.points.length === 3 &&
+      roadOfflineSol.maneuvers.some((m) => m.streetName === 'Bergstraße'),
+    'Offline A* Road profile stays on paved streets (A->B->C) and emits street-named turn cues'
+  );
+  assert(
+    mtbOfflineSol !== null &&
+      mtbOfflineSol.points.length === 2 &&
+      mtbOfflineSol.totalDistanceKm < (roadOfflineSol?.totalDistanceKm ?? 99),
+    'Offline A* MTB profile prefers direct dirt singletrail shortcut (A->C)'
+  );
+  assert(
+    roadCounterOneWay === null && runCounterOneWay !== null && outsideCorridorSol === null,
+    'Offline A* enforces vehicular one-ways for cycling, allows counterflow for running, and rejects out-of-corridor origins'
+  );
+
+  const corridorTiles = computeCorridorTileCoords(
+    [
+      { lat: 48.13, lng: 11.58 },
+      { lat: 48.15, lng: 11.6 }
+    ],
+    [12, 13, 14, 15],
+    1500,
+    40
+  );
+  const sampleTileUrl = formatTileUrl('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', 14, 8719, 5690);
+  assert(
+    corridorTiles.tiles.length > 0 &&
+      corridorTiles.tiles.length <= 40 &&
+      corridorTiles.truncated === true &&
+      sampleTileUrl === 'https://a.tile.openstreetmap.org/14/8719/5690.png',
+    'computeCorridorTileCoords deduplicates, enforces tile cap, and formatTileUrl matches Leaflet subdomain selection'
+  );
+
+  // Structural checks for strictly mobile-only GPS routing & offline pack UI
+  const offlineSheetSrc = fs.readFileSync(
+    path.join(root, 'components/mobile/OfflineRoutingPackSheet.tsx'),
+    'utf8'
+  );
+  assert(
+    !mapSrc.includes('id="btn-map-live-nav"') &&
+      mapSrc.includes('useIsMobileRoutingDevice') &&
+      mapSrc.includes('effectiveLiveNavActive') &&
+      mapSrc.includes('routeOnOfflineCorridorGraph') &&
+      mapSrc.includes('hasJoinedTrackRef') &&
+      serverSrc.includes('app.post("/api/routing/offline-corridor"') &&
+      appSrc.includes('useIsMobileRoutingDevice') &&
+      appSrc.includes('<OfflineRoutingPackSheet') &&
+      hudSrc.includes('btn-live-nav-route-start') &&
+      hudSrc.includes('btn-live-nav-route-nearest') &&
+      hudSrc.includes('btn-live-nav-auto-reroute') &&
+      hudSrc.includes('btn-live-nav-offline-pack') &&
+      offlineSheetSrc.includes("apiFetch(getApiUrl('/api/routing/offline-corridor')") &&
+      !offlineSheetSrc.includes('lg:hidden') &&
+      offlineSheetSrc.includes('prefetchCorridorMapTiles'),
+    'Live GPS routing and Offline Routing Packs are strictly mobile-only, auth-aware, and wired end-to-end'
+  );
+
+  // 10. Regression tests for deep bug audit fixes
+  assert(
+    validateOfflineCorridorRequest({
+      points: [
+        { lat: null, lng: '' },
+        { lat: 48.145, lng: 11.59 }
+      ],
+      bufferMeters: 1500
+    }).ok === false &&
+      validateOfflineCorridorRequest({
+        points: [
+          { lat: true, lng: false },
+          { lat: 48.145, lng: 11.59 }
+        ],
+        bufferMeters: 1500
+      }).ok === false,
+    'validateOfflineCorridorRequest rejects null/empty/boolean coordinates instead of coercing to Null Island (0,0)'
+  );
+
+  const restrictedGraph = compileOverpassToCorridorGraph(
+    [
+      {
+        type: 'way',
+        id: 201,
+        tags: { highway: 'service', access: 'no', name: 'Sperrzone' },
+        geometry: [
+          { lat: 48.14, lon: 11.58 },
+          { lat: 48.143, lon: 11.58 }
+        ]
+      },
+      {
+        type: 'way',
+        id: 202,
+        tags: { highway: 'service', access: 'no', bicycle: 'yes', name: 'Rad-Durchfahrt' },
+        geometry: [
+          { lat: 48.14, lon: 11.61 },
+          { lat: 48.143, lon: 11.61 }
+        ]
+      }
+    ],
+    1500
+  );
+  assert(
+    restrictedGraph.stats.edgeCount === 1 &&
+      routeOnOfflineCorridorGraph(
+        restrictedGraph,
+        { lat: 48.14, lng: 11.58 },
+        { lat: 48.143, lng: 11.58 },
+        'road',
+        'de-DE'
+      ) === null &&
+      routeOnOfflineCorridorGraph(
+        restrictedGraph,
+        { lat: 48.14, lng: 11.61 },
+        { lat: 48.143, lng: 11.61 },
+        'running',
+        'de-DE'
+      ) === null &&
+      routeOnOfflineCorridorGraph(
+        restrictedGraph,
+        { lat: 48.14, lng: 11.61 },
+        { lat: 48.143, lng: 11.61 },
+        'road',
+        'de-DE'
+      ) !== null,
+    'Offline A* blocks access=no ways for cycling & running unless explicitly overridden (e.g. bicycle=yes)'
+  );
+
+  const radMarathonTrack: GPXTrack = {
+    ...roadTrack,
+    id: 't-rad-marathon',
+    name: 'Ötztaler Rad-Marathon',
+    activityType: 'cycling'
+  };
+  assert(
+    resolveTrackRoutingProfile(radMarathonTrack) === 'road',
+    'resolveTrackRoutingProfile keeps explicit cycling Rad-Marathon tracks on road profile (not running)'
+  );
+
+  assert(
+    shouldTriggerAutoReroute({
+      isOffRoute: true,
+      autoRerouteEnabled: true,
+      isCalculating: false,
+      nowMs,
+      lastAttemptMs: 0,
+      currentFix: { lat: 48.135, lng: 11.585 },
+      lastAttemptFix: null,
+      activeDetour: null,
+      detourProgress: null,
+      hasJoinedTrack: false
+    }) === false &&
+      shouldTriggerAutoReroute({
+        isOffRoute: true,
+        autoRerouteEnabled: true,
+        isCalculating: false,
+        nowMs,
+        lastAttemptMs: 0,
+        currentFix: { lat: 48.135, lng: 11.585 },
+        lastAttemptFix: null,
+        activeDetour: null,
+        detourProgress: null,
+        hasJoinedTrack: true
+      }) === true &&
+      shouldTriggerAutoReroute({
+        isOffRoute: true,
+        autoRerouteEnabled: true,
+        isCalculating: false,
+        nowMs,
+        lastAttemptMs: 0,
+        currentFix: { lat: 48.135, lng: 11.585 },
+        lastAttemptFix: null,
+        activeDetour: directFallback,
+        detourProgress: {
+          distanceOffDetourM: 75,
+          distanceRemainingM: 400,
+          isOffDetour: true,
+          nextTurn: null
+        },
+        hasJoinedTrack: false
+      }) === true,
+    'shouldTriggerAutoReroute waits for track join before hijacking approach buttons, while still rerouting off active detours'
   );
 
   console.log(`\n📊 Mobile UI, Routing & Live GPS Results: ${passed} passed, ${failed} failed\n`);

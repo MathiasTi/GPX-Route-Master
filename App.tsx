@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useCallback, useEffect, useRef } from 'react';
+import React, { Suspense, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { GPXTrack, GPXPoint, TextMarker, MapLayer, TimeGap } from './types';
 import Sidebar from './components/Sidebar';
@@ -55,6 +55,10 @@ import {
   resolveKeyboardZoomAction
 } from './utils/mapZoom';
 import { resolveRefreshedTrackName } from './utils/workspaceQoL';
+import { useIsMobileRoutingDevice } from './components/mobile/useIsMobileRoutingDevice';
+import { OfflineRoutingPackSheet } from './components/mobile/OfflineRoutingPackSheet';
+import { listOfflineTrackPackSummaries } from './utils/offlinePackDb';
+import type { OfflineTrackPackSummary } from './utils/offlineCorridorRouting';
 
 const Map3D = React.lazy(() => import('./components/Map3D'));
 const PlannedToursView = React.lazy(() => import('./components/PlannedToursView'));
@@ -272,6 +276,9 @@ const App: React.FC = () => {
   const [desktopSystemMenuOpen, setDesktopSystemMenuOpen] = useState(false);
   const [isRoutePlannerActive, setIsRoutePlannerActive] = useState(false);
   const [isLiveNavActive, setIsLiveNavActive] = useState(false);
+  const isMobileRoutingDevice = useIsMobileRoutingDevice();
+  const [offlinePackTrackId, setOfflinePackTrackId] = useState<string | null>(null);
+  const [offlinePackSummaries, setOfflinePackSummaries] = useState<Record<string, OfflineTrackPackSummary>>({});
   const mobileSheetContainerRef = useRef<HTMLDivElement | null>(null);
   const handleMobileSheetDragOffset = useCallback((offsetPx: number) => {
     const el = mobileSheetContainerRef.current;
@@ -1840,9 +1847,14 @@ const App: React.FC = () => {
   }, []);
 
   const handleToggleLiveNav = useCallback((forcedState?: boolean) => {
+    if (!isMobileRoutingDevice && forcedState !== false) {
+      setIsLiveNavActive(false);
+      return;
+    }
     setIsLiveNavActive((prev) => {
       const next = typeof forcedState === 'boolean' ? forcedState : !prev;
       if (next) {
+        if (!isMobileRoutingDevice) return false;
         setIsRoutePlannerActive(false);
         setIs3D(false);
         setIsMobileMenuOpen(false);
@@ -1852,13 +1864,75 @@ const App: React.FC = () => {
       }
       return next;
     });
-  }, []);
+  }, [isMobileRoutingDevice]);
 
   useEffect(() => {
-    if (isLiveNavActive && (activeWorkspaceView !== 'map' || tracks.length === 0)) {
+    if (!isMobileRoutingDevice) {
+      if (isLiveNavActive) setIsLiveNavActive(false);
+      if (offlinePackTrackId) setOfflinePackTrackId(null);
+      return;
+    }
+    let cancelled = false;
+    listOfflineTrackPackSummaries()
+      .then((summaries) => {
+        if (cancelled) return;
+        const map: Record<string, OfflineTrackPackSummary> = {};
+        for (const s of summaries) {
+          map[s.trackId] = s;
+        }
+        setOfflinePackSummaries(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isMobileRoutingDevice]);
+
+  useEffect(() => {
+    if (isLiveNavActive && (!isMobileRoutingDevice || activeWorkspaceView !== 'map' || tracks.length === 0)) {
       setIsLiveNavActive(false);
     }
-  }, [isLiveNavActive, activeWorkspaceView, tracks.length]);
+  }, [isLiveNavActive, isMobileRoutingDevice, activeWorkspaceView, tracks.length]);
+
+  const handleOpenOfflinePack = useCallback(
+    (trackId?: string) => {
+      if (!isMobileRoutingDevice) return;
+      const targetId = trackId || markedTrackId || tracks.find((t) => t.visible)?.id || null;
+      if (targetId) {
+        setIsMobileMenuOpen(false);
+        setOfflinePackTrackId(targetId);
+      }
+    },
+    [isMobileRoutingDevice, markedTrackId, tracks]
+  );
+
+  const handleOfflinePackChanged = useCallback(
+    (trackId: string, summary: OfflineTrackPackSummary | null) => {
+      setOfflinePackSummaries((prev) => {
+        const next = { ...prev };
+        if (summary) {
+          next[trackId] = summary;
+        } else {
+          delete next[trackId];
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const offlinePackTrackIds = useMemo(() => {
+    const ids: Record<string, boolean> = {};
+    for (const id of Object.keys(offlinePackSummaries)) {
+      ids[id] = true;
+    }
+    return ids;
+  }, [offlinePackSummaries]);
+
+  const offlinePackTrack = useMemo(
+    () => (offlinePackTrackId ? tracks.find((t) => t.id === offlinePackTrackId) || null : null),
+    [offlinePackTrackId, tracks]
+  );
 
   const handleOpenComparisonModal = useCallback(() => setComparisonOpen(true), []);
   const handleOpenShortcutsModal = useCallback(() => setShortcutsModalOpen(true), []);
@@ -3711,6 +3785,9 @@ const App: React.FC = () => {
               handleOpenTrackAnalysis(id, 'overview');
               setIsMobileMenuOpen(false);
             }}
+            isMobileRoutingDevice={isMobileRoutingDevice}
+            offlinePackTrackIds={offlinePackTrackIds}
+            onOpenOfflinePack={handleOpenOfflinePack}
             onOpenSportsMetrics={(id) => {
               handleOpenTrackAnalysis(id, 'metrics');
               setIsMobileMenuOpen(false);
@@ -3887,6 +3964,12 @@ const App: React.FC = () => {
                   onSavePlannedRoute={handleSavePlannedRoute}
                   isLiveNavActive={isLiveNavActive}
                   onToggleLiveNav={handleToggleLiveNav}
+                  isMobileRoutingDevice={isMobileRoutingDevice}
+                  hasActiveTrackOfflinePack={Boolean(
+                    (markedTrack?.id && offlinePackTrackIds[markedTrack.id]) ||
+                      (!markedTrack && tracks.find((t) => t.visible)?.id && offlinePackTrackIds[tracks.find((t) => t.visible)!.id])
+                  )}
+                  onOpenOfflinePack={handleOpenOfflinePack}
                   language={appPrefs.language}
                 />
               )}
@@ -3918,7 +4001,22 @@ const App: React.FC = () => {
                 isRoutePlannerActive={isRoutePlannerActive}
                 onToggleRoutePlanner={handleToggleRoutePlannerClick}
                 isLiveNavActive={isLiveNavActive}
-                onToggleLiveNav={handleToggleLiveNavClick}
+                onToggleLiveNav={isMobileRoutingDevice ? handleToggleLiveNavClick : undefined}
+                hasActiveTrackOfflinePack={Boolean(markedTrack?.id && offlinePackTrackIds[markedTrack.id])}
+                onOpenOfflinePack={isMobileRoutingDevice ? () => handleOpenOfflinePack(markedTrack?.id) : undefined}
+              />
+            )}
+
+            {/* Strictly Mobile-Only Per-Track Offline Routing Pack Sheet */}
+            {isMobileRoutingDevice && offlinePackTrack && (
+              <OfflineRoutingPackSheet
+                isOpen={Boolean(offlinePackTrack)}
+                track={offlinePackTrack}
+                activeLayer={activeLayer}
+                isDark={theme === 'dark'}
+                language={appPrefs.language}
+                onClose={() => setOfflinePackTrackId(null)}
+                onPackChanged={handleOfflinePackChanged}
               />
             )}
           </div>

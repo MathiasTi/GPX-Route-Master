@@ -40,12 +40,28 @@ import {
   reverseRouteWaypoints
 } from '../utils/routePlanner';
 import {
+  LiveDetourMode,
+  LiveDetourRoute,
   LiveGpsFix,
+  OFF_ROUTE_ENTER_METERS,
+  OFF_ROUTE_EXIT_METERS,
+  buildDirectBearingFallbackRoute,
+  computeLiveDetourProgress,
   computeLiveTrackProgress,
-  resolveTrackTurnCues
+  resolveTrackRoutingProfile,
+  resolveTrackTurnCues,
+  selectRejoinTargetPoint,
+  shouldTriggerAutoReroute
 } from '../utils/liveNavigation';
+import {
+  fastHaversineMeters,
+  routeOnOfflineCorridorGraph,
+  type OfflineTrackRoutingPack
+} from '../utils/offlineCorridorRouting';
+import { getOfflineTrackPack } from '../utils/offlinePackDb';
 import { RoutePlannerDock } from './RoutePlannerDock';
 import { LiveNavigationHUD } from './mobile/LiveNavigationHUD';
+import { useIsMobileRoutingDevice } from './mobile/useIsMobileRoutingDevice';
 import { Palette, Bike, Activity, Clock, TrendingUp, ChevronDown, ChevronUp, Target, Compass, Navigation, Maximize2, RefreshCw, Download, Sparkles, Layers, Box, GitCompare, ArrowLeftRight, X, BarChart2, Flame, Route } from 'lucide-react';
 
 // Fix for default marker icons in Leaflet + React
@@ -156,6 +172,9 @@ interface MapProps {
   onSavePlannedRoute?: (track: GPXTrack, options: { saveToPlannedLibrary: boolean }) => void;
   isLiveNavActive?: boolean;
   onToggleLiveNav?: (active?: boolean) => void;
+  isMobileRoutingDevice?: boolean;
+  hasActiveTrackOfflinePack?: boolean;
+  onOpenOfflinePack?: (trackId: string) => void;
   language?: 'de' | 'en';
 }
 
@@ -1111,8 +1130,14 @@ const Map: React.FC<MapProps> = ({
   onSavePlannedRoute,
   isLiveNavActive = false,
   onToggleLiveNav,
+  isMobileRoutingDevice,
+  hasActiveTrackOfflinePack = false,
+  onOpenOfflinePack,
   language = 'de'
 }) => {
+  const detectedMobileRoutingDevice = useIsMobileRoutingDevice();
+  const canUseMobileLiveRouting = isMobileRoutingDevice ?? detectedMobileRoutingDevice;
+  const effectiveLiveNavActive = Boolean(isLiveNavActive && canUseMobileLiveRouting);
   const layer = MAP_LAYERS[activeLayer];
   const [pendingMarker, setPendingMarker] = useState<{lat: number, lng: number} | null>(null);
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
@@ -1135,7 +1160,18 @@ const Map: React.FC<MapProps> = ({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [isAutoCenter, setIsAutoCenter] = useState<boolean>(true);
   const [isWakeLockActive, setIsWakeLockActive] = useState<boolean>(false);
+  const [activeDetour, setActiveDetour] = useState<LiveDetourRoute | null>(null);
+  const [isCalculatingDetour, setIsCalculatingDetour] = useState<boolean>(false);
+  const [detourError, setDetourError] = useState<string | null>(null);
+  const [autoRerouteEnabled, setAutoRerouteEnabled] = useState<boolean>(true);
+  const [isNetworkOffline, setIsNetworkOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
   const wasOffRouteRef = useRef<boolean>(false);
+  const hasJoinedTrackRef = useRef<boolean>(false);
+  const detourAbortRef = useRef<AbortController | null>(null);
+  const activeOfflinePackRef = useRef<OfflineTrackRoutingPack | null>(null);
+  const lastAutoRerouteAttemptRef = useRef<{ timeMs: number; lat: number; lng: number } | null>(null);
   const leafletMapRef = useRef<L.Map | null>(null);
   const pendingZoomRef = useRef<number | null>(null);
   const mapHostRef = useRef<HTMLDivElement | null>(null);
@@ -1613,22 +1649,35 @@ const Map: React.FC<MapProps> = ({
     return tracks.find(t => t.visible) || null;
   }, [tracks, markedTrackId]);
 
+  const activeTrackRoutingProfile = useMemo(
+    () => resolveTrackRoutingProfile(activeTrack),
+    [activeTrack]
+  );
+
   const activeTrackTurnCues = useMemo(
-    () => (isLiveNavActive && activeTrack ? resolveTrackTurnCues(activeTrack, language) : []),
-    [isLiveNavActive, activeTrack, language]
+    () => (effectiveLiveNavActive && activeTrack ? resolveTrackTurnCues(activeTrack, language) : []),
+    [effectiveLiveNavActive, activeTrack, language]
   );
 
   const liveTrackProgress = useMemo(() => {
-    if (!isLiveNavActive || !activeTrack || !gpsFix) return null;
+    if (!effectiveLiveNavActive || !activeTrack || !gpsFix) return null;
     return computeLiveTrackProgress(gpsFix, activeTrack, activeTrackTurnCues, {
       wasOffRoute: wasOffRouteRef.current
     });
-  }, [isLiveNavActive, activeTrack, gpsFix, activeTrackTurnCues]);
+  }, [effectiveLiveNavActive, activeTrack, gpsFix, activeTrackTurnCues]);
+
+  const liveDetourProgress = useMemo(() => {
+    if (!effectiveLiveNavActive || !gpsFix || !activeDetour) return null;
+    return computeLiveDetourProgress(gpsFix, activeDetour);
+  }, [effectiveLiveNavActive, gpsFix, activeDetour]);
 
   useEffect(() => {
     if (!liveTrackProgress) {
       wasOffRouteRef.current = false;
       return;
+    }
+    if (liveTrackProgress.distanceToTrackM <= OFF_ROUTE_ENTER_METERS) {
+      hasJoinedTrackRef.current = true;
     }
     if (!wasOffRouteRef.current && liveTrackProgress.isOffRoute) {
       triggerHaptic('heavy');
@@ -1638,9 +1687,278 @@ const Map: React.FC<MapProps> = ({
 
   const activeTrackId = activeTrack?.id ?? null;
 
-  // Live GPS watchPosition watcher for mobile Follow-Track guidance (keyed on track ID so metadata refreshes never drop GPS lock)
+  // Track browser online/offline state on mobile devices for instant offline-graph fallback
   useEffect(() => {
-    if (!isLiveNavActive || !activeTrackId) {
+    if (!canUseMobileLiveRouting || typeof window === 'undefined') return;
+    const handleOnline = () => setIsNetworkOffline(false);
+    const handleOffline = () => setIsNetworkOffline(true);
+    setIsNetworkOffline(navigator.onLine === false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [canUseMobileLiveRouting]);
+
+  // Preload downloaded offline corridor pack for active track into memory when mobile live navigation is running
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeTrackId) {
+      activeOfflinePackRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    getOfflineTrackPack(activeTrackId)
+      .then((pack) => {
+        if (!cancelled) {
+          activeOfflinePackRef.current = pack;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) activeOfflinePackRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveLiveNavActive, activeTrackId, hasActiveTrackOfflinePack]);
+
+  // Clear active detour & abort in-flight routing requests whenever live navigation stops or track switches
+  useEffect(() => {
+    detourAbortRef.current?.abort();
+    detourAbortRef.current = null;
+    setActiveDetour(null);
+    setIsCalculatingDetour(false);
+    setDetourError(null);
+    lastAutoRerouteAttemptRef.current = null;
+    hasJoinedTrackRef.current = false;
+
+    return () => {
+      detourAbortRef.current?.abort();
+      detourAbortRef.current = null;
+    };
+  }, [effectiveLiveNavActive, activeTrackId]);
+
+  const requestMobileDetourRoute = useCallback(
+    async (mode: LiveDetourMode) => {
+      if (!canUseMobileLiveRouting || !effectiveLiveNavActive || !activeTrack || !gpsFix) {
+        return;
+      }
+      if (!activeTrack.points || activeTrack.points.length < 2) return;
+
+      let targetLat = activeTrack.points[0].lat;
+      let targetLng = activeTrack.points[0].lng;
+      let targetTrackIndex = 0;
+
+      if (mode === 'approach-nearest' && liveTrackProgress) {
+        targetLat = liveTrackProgress.nearestLat;
+        targetLng = liveTrackProgress.nearestLng;
+        targetTrackIndex = liveTrackProgress.nearestPointIndex;
+      } else if (mode === 'auto-reroute' && liveTrackProgress) {
+        const rejoin = selectRejoinTargetPoint(
+          activeTrack,
+          liveTrackProgress.nearestPointIndex,
+          liveTrackProgress.distanceCompletedKm
+        );
+        targetLat = rejoin.lat;
+        targetLng = rejoin.lng;
+        targetTrackIndex = rejoin.index;
+      }
+
+      const profile = activeTrackRoutingProfile;
+      const valhallaLang: 'de-DE' | 'en-US' = language === 'en' ? 'en-US' : 'de-DE';
+
+      detourAbortRef.current?.abort();
+      const controller = new AbortController();
+      detourAbortRef.current = controller;
+
+      setIsCalculatingDetour(true);
+      setDetourError(null);
+      lastAutoRerouteAttemptRef.current = {
+        timeMs: Date.now(),
+        lat: gpsFix.lat,
+        lng: gpsFix.lng
+      };
+
+      const isCurrentlyOnline =
+        typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+
+      // Tier 1: Online OpenStreetMap Valhalla proxy (6s mobile timeout)
+      if (isCurrentlyOnline) {
+        const timeoutId = setTimeout(() => controller.abort(), 6500);
+        try {
+          const response = await apiFetch(getApiUrl('/api/routing/valhalla'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({
+              waypoints: [
+                { lat: gpsFix.lat, lng: gpsFix.lng },
+                { lat: targetLat, lng: targetLng }
+              ],
+              profile,
+              language: valhallaLang
+            }),
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+
+          if (response.ok) {
+            const data = await response.json();
+            if (detourAbortRef.current !== controller) return;
+            if (data?.success && Array.isArray(data.points) && data.points.length >= 2) {
+              setActiveDetour({
+                mode,
+                profile,
+                source: 'valhalla',
+                points: data.points,
+                maneuvers: Array.isArray(data.maneuvers) ? data.maneuvers : [],
+                targetLat,
+                targetLng,
+                targetTrackIndex,
+                totalDistanceKm: Number(data.totalDistanceKm || 0),
+                estimatedDurationSec: Number(data.estimatedDurationSec || 0),
+                createdAtMs: Date.now(),
+                originLat: gpsFix.lat,
+                originLng: gpsFix.lng
+              });
+              setIsCalculatingDetour(false);
+              return;
+            }
+          }
+        } catch {
+          clearTimeout(timeoutId);
+          // Fall through cleanly to Tier 2 (Offline Corridor A*) or Tier 3 (Direct Bearing)
+        }
+      }
+
+      // If a newer request superseded this controller (not just our own 6.5s timeout), stop quietly
+      if (detourAbortRef.current !== controller) {
+        return;
+      }
+
+      // Tier 2: Local Offline Corridor A* Routing Pack (zero-network street/trail turn-by-turn)
+      try {
+        const pack =
+          activeOfflinePackRef.current && activeOfflinePackRef.current.trackId === activeTrack.id
+            ? activeOfflinePackRef.current
+            : await getOfflineTrackPack(activeTrack.id);
+        if (detourAbortRef.current !== controller) return;
+        if (pack) {
+          activeOfflinePackRef.current = pack;
+          const offlineSolution = routeOnOfflineCorridorGraph(
+            pack.graph,
+            { lat: gpsFix.lat, lng: gpsFix.lng },
+            { lat: targetLat, lng: targetLng },
+            profile,
+            valhallaLang
+          );
+          if (offlineSolution && offlineSolution.points.length >= 2) {
+            setActiveDetour({
+              mode,
+              profile,
+              source: 'offline-graph',
+              points: offlineSolution.points,
+              maneuvers: offlineSolution.maneuvers,
+              targetLat,
+              targetLng,
+              targetTrackIndex,
+              totalDistanceKm: offlineSolution.totalDistanceKm,
+              estimatedDurationSec: offlineSolution.estimatedDurationSec,
+              createdAtMs: Date.now(),
+              originLat: gpsFix.lat,
+              originLng: gpsFix.lng
+            });
+            setIsCalculatingDetour(false);
+            return;
+          }
+        }
+      } catch {
+        // Proceed to Tier 3 direct bearing fallback
+      }
+
+      if (detourAbortRef.current !== controller) {
+        return;
+      }
+
+      // Tier 3: Direct compass-bearing fallback vector
+      const fallbackDetour = buildDirectBearingFallbackRoute(
+        { lat: gpsFix.lat, lng: gpsFix.lng },
+        { lat: targetLat, lng: targetLng },
+        targetTrackIndex,
+        mode,
+        profile,
+        language
+      );
+      setActiveDetour(fallbackDetour);
+      setIsCalculatingDetour(false);
+    },
+    [
+      canUseMobileLiveRouting,
+      effectiveLiveNavActive,
+      activeTrack,
+      gpsFix,
+      liveTrackProgress,
+      activeTrackRoutingProfile,
+      language
+    ]
+  );
+
+  // Seamless handoff: clear detour once back on track (<= 30 m), or for approach-start once at the start point (<= 35 m)
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeDetour || !liveTrackProgress || !gpsFix) return;
+    const arrivedAtTarget =
+      activeDetour.mode === 'approach-start'
+        ? fastHaversineMeters(gpsFix.lat, gpsFix.lng, activeDetour.targetLat, activeDetour.targetLng) <= 35
+        : !liveTrackProgress.isOffRoute && liveTrackProgress.distanceToTrackM <= OFF_ROUTE_EXIT_METERS;
+    if (arrivedAtTarget) {
+      hasJoinedTrackRef.current = true;
+      triggerHaptic('light');
+      setActiveDetour(null);
+      setDetourError(null);
+      lastAutoRerouteAttemptRef.current = null;
+    }
+  }, [effectiveLiveNavActive, activeDetour, liveTrackProgress, gpsFix]);
+
+  // Automatic off-route rerouting on mobile with cooldown & movement hysteresis
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeTrack || !gpsFix || !liveTrackProgress) return;
+    const shouldReroute = shouldTriggerAutoReroute({
+      isOffRoute: liveTrackProgress.isOffRoute,
+      autoRerouteEnabled,
+      isCalculating: isCalculatingDetour,
+      nowMs: Date.now(),
+      lastAttemptMs: lastAutoRerouteAttemptRef.current?.timeMs ?? 0,
+      currentFix: gpsFix,
+      lastAttemptFix: lastAutoRerouteAttemptRef.current,
+      activeDetour,
+      detourProgress: liveDetourProgress,
+      hasJoinedTrack: hasJoinedTrackRef.current
+    });
+    if (shouldReroute) {
+      void requestMobileDetourRoute('auto-reroute');
+    }
+  }, [
+    effectiveLiveNavActive,
+    activeTrack,
+    gpsFix,
+    liveTrackProgress,
+    autoRerouteEnabled,
+    isCalculatingDetour,
+    activeDetour,
+    liveDetourProgress,
+    requestMobileDetourRoute
+  ]);
+
+  const activeDetourPositions = useMemo<[number, number][]>(() => {
+    if (!effectiveLiveNavActive || !activeDetour || activeDetour.points.length < 2) return [];
+    return activeDetour.points.map((p) => [p.lat, p.lng]);
+  }, [effectiveLiveNavActive, activeDetour]);
+
+  // Live GPS watchPosition watcher for mobile Follow-Track guidance (strictly mobile-only; keyed on track ID so metadata refreshes never drop GPS lock)
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeTrackId) {
       setGpsFix(null);
       setGpsError(null);
       setGpsStatus('acquiring');
@@ -1706,11 +2024,11 @@ const Map: React.FC<MapProps> = ({
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [isLiveNavActive, activeTrackId, language]);
+  }, [effectiveLiveNavActive, activeTrackId, language]);
 
   // Screen Wake Lock during active mobile track navigation (re-acquired on visibility change)
   useEffect(() => {
-    if (!isLiveNavActive || !activeTrackId) {
+    if (!effectiveLiveNavActive || !activeTrackId) {
       setIsWakeLockActive(false);
       return;
     }
@@ -1754,7 +2072,7 @@ const Map: React.FC<MapProps> = ({
       }
       setIsWakeLockActive(false);
     };
-  }, [isLiveNavActive, activeTrackId]);
+  }, [effectiveLiveNavActive, activeTrackId]);
 
   const gpsUserMarkerIcon = useMemo(
     () =>
@@ -3049,15 +3367,47 @@ const Map: React.FC<MapProps> = ({
           onAddWaypoint={handleAddRouteWaypoint}
         />
 
-        {/* Live GPS Follow-Track Map Bridge & Position Marker */}
+        {/* Live GPS Follow-Track Map Bridge, Approach/Rejoin Detour & Position Marker (Mobile-Only) */}
         <LiveNavMapBridge
-          active={Boolean(isLiveNavActive && activeTrack)}
+          active={Boolean(effectiveLiveNavActive && activeTrack)}
           autoCenter={isAutoCenter}
           gpsFix={gpsFix}
           onUserPan={() => setIsAutoCenter(false)}
         />
 
-        {isLiveNavActive && activeTrack && gpsFix && (
+        {effectiveLiveNavActive && activeDetour && activeDetourPositions.length >= 2 && (
+          <>
+            <Polyline
+              positions={activeDetourPositions}
+              pathOptions={{
+                color: '#ffffff',
+                weight: 8,
+                opacity: 0.9
+              }}
+            />
+            <Polyline
+              positions={activeDetourPositions}
+              pathOptions={{
+                color: activeDetour.source === 'direct-fallback' ? '#f59e0b' : '#0891b2',
+                weight: 4.5,
+                opacity: 0.98,
+                dashArray: activeDetour.source === 'direct-fallback' ? '6 8' : '10 6'
+              }}
+            />
+            <LeafletCircle
+              center={[activeDetour.targetLat, activeDetour.targetLng]}
+              radius={14}
+              pathOptions={{
+                color: '#0891b2',
+                weight: 2.5,
+                fillColor: '#22d3ee',
+                fillOpacity: 0.45
+              }}
+            />
+          </>
+        )}
+
+        {effectiveLiveNavActive && activeTrack && gpsFix && (
           <>
             <LeafletCircle
               center={[gpsFix.lat, gpsFix.lng]}
@@ -3192,15 +3542,46 @@ const Map: React.FC<MapProps> = ({
         />
       )}
 
-      {/* Live Mobile GPS Follow-Track Navigation HUD */}
-      {isLiveNavActive && activeTrack && (
+      {/* Live Mobile GPS Follow-Track Navigation HUD (Strictly Mobile-Only) */}
+      {effectiveLiveNavActive && activeTrack && (
         <LiveNavigationHUD
           trackName={activeTrack.name}
           activityType={activeTrack.activityType}
+          routingProfile={activeTrackRoutingProfile}
           gpsStatus={gpsStatus}
           gpsError={gpsError}
           gpsFix={gpsFix}
           progress={liveTrackProgress}
+          activeDetour={activeDetour}
+          detourProgress={liveDetourProgress}
+          isCalculatingDetour={isCalculatingDetour}
+          detourError={detourError}
+          autoRerouteEnabled={autoRerouteEnabled}
+          onToggleAutoReroute={() => setAutoRerouteEnabled((prev) => !prev)}
+          onRouteToStart={() => {
+            void requestMobileDetourRoute('approach-start');
+          }}
+          onRouteToNearest={() => {
+            void requestMobileDetourRoute('approach-nearest');
+          }}
+          onRecalculateDetour={() => {
+            void requestMobileDetourRoute(activeDetour?.mode ?? 'auto-reroute');
+          }}
+          onCancelDetour={() => {
+            detourAbortRef.current?.abort();
+            detourAbortRef.current = null;
+            setActiveDetour(null);
+            setIsCalculatingDetour(false);
+            setDetourError(null);
+            lastAutoRerouteAttemptRef.current = gpsFix
+              ? { timeMs: Date.now(), lat: gpsFix.lat, lng: gpsFix.lng }
+              : null;
+          }}
+          hasOfflinePack={hasActiveTrackOfflinePack}
+          onOpenOfflinePack={
+            onOpenOfflinePack ? () => onOpenOfflinePack(activeTrack.id) : undefined
+          }
+          isNetworkOffline={isNetworkOffline}
           isAutoCenter={isAutoCenter}
           onToggleAutoCenter={() => {
             setIsAutoCenter((prev) => {
@@ -3216,14 +3597,14 @@ const Map: React.FC<MapProps> = ({
           language={language}
           bottomOffsetClass={
             isBottomBarObscuring
-              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4'
-              : 'bottom-2 lg:bottom-4'
+              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
+              : 'bottom-2'
           }
         />
       )}
 
       {/* Mobile & Touch Floating Action Toolbar + Fine-Grained Zoom Controls */}
-      <div className={`absolute ${isBottomBarObscuring ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4' : 'bottom-2 lg:bottom-4'} right-2 sm:right-4 z-[400] flex flex-col items-end gap-2 pointer-events-none map-overlay-layer ${isRoutePlannerActive || isLiveNavActive ? 'hidden sm:flex' : 'flex'}`}>
+      <div className={`absolute ${isBottomBarObscuring ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4' : 'bottom-2 lg:bottom-4'} right-2 sm:right-4 z-[400] flex flex-col items-end gap-2 pointer-events-none map-overlay-layer ${isRoutePlannerActive || effectiveLiveNavActive ? 'hidden sm:flex' : 'flex'}`}>
         <MapZoomControls
           currentZoom={liveZoom}
           minZoom={MAP_MIN_ZOOM}
@@ -3248,23 +3629,22 @@ const Map: React.FC<MapProps> = ({
       </div>
 
       {/* Strecken-Farbmodus, Routenplaner & Karten-Optionen (oben rechts) */}
-      {!isColorMenuOpen && !isLiveNavActive && (
+      {!isColorMenuOpen && !effectiveLiveNavActive && (
         <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-[450] flex items-center gap-1.5 sm:gap-2 pointer-events-auto map-overlay-layer">
-          {activeTrack && onToggleLiveNav && !isRoutePlannerActive && (
+          {canUseMobileLiveRouting && activeTrack && onToggleLiveNav && !isRoutePlannerActive && (
             <button
               type="button"
-              id="btn-map-live-nav"
+              id="btn-tablet-live-nav"
               onClick={() => {
                 triggerHaptic('medium');
-                onToggleLiveNav();
+                onToggleLiveNav(true);
               }}
-              aria-pressed={isLiveNavActive}
-              className="hidden lg:flex min-h-[40px] px-3 py-1.5 rounded-xl border shadow-md lg:backdrop-blur-md items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-[transform,background-color] duration-150 select-none font-bold whitespace-nowrap bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500"
-              title={language === 'en' ? 'Follow active track with live GPS' : 'Aktive Strecke mit Live-GPS abfahren'}
+              className="hidden lg:flex min-h-[40px] px-3 py-1.5 rounded-xl border border-emerald-500/80 bg-emerald-600 hover:bg-emerald-700 text-white shadow-md items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-[transform,background-color] duration-150 select-none font-bold whitespace-nowrap"
+              title={language === 'en' ? 'Start mobile GPS navigation' : 'Mobile GPS-Navigation starten'}
             >
-              <Navigation className="w-3.5 h-3.5 text-white" />
+              <Navigation className="w-3.5 h-3.5" />
               <span className="text-xs font-semibold">
-                {language === 'en' ? 'Follow' : 'Navigieren'}
+                {language === 'en' ? 'Live GPS' : 'Live-GPS'}
               </span>
             </button>
           )}
@@ -3659,7 +4039,7 @@ const Map: React.FC<MapProps> = ({
       )}
 
       {/* Premium Map Legend explaining Surface Types or Zone Ranges */}
-      {!hideLegend && !isRoutePlannerActive && !isLiveNavActive && (
+      {!hideLegend && !isRoutePlannerActive && !effectiveLiveNavActive && (
         isLegendVisible ? (
           <div className={`absolute ${isBottomBarObscuring ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4' : 'bottom-2 lg:bottom-4'} left-2 sm:left-4 z-[400] bg-white/95 dark:bg-slate-900/95 lg:backdrop-blur-md px-3 py-2 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-md flex flex-col gap-1.5 font-mono text-[9px] pointer-events-auto select-none min-w-[170px] max-w-[220px] map-overlay-layer`}>
             <div className="flex items-center justify-between gap-4 font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-0.5 border-b border-slate-100 dark:border-slate-800 pb-0.5">
@@ -4329,7 +4709,7 @@ const Map: React.FC<MapProps> = ({
       )}
 
       {/* Active Track Stats Overlay Card */}
-      {!isComparisonMode && activeTrack && !isRoutePlannerActive && !isLiveNavActive && (
+      {!isComparisonMode && activeTrack && !isRoutePlannerActive && !effectiveLiveNavActive && (
         <div 
           className={`absolute top-2 left-16 lg:top-4 lg:left-4 z-[400] bg-white/95 dark:bg-slate-900/95 lg:backdrop-blur-md rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-lg pointer-events-auto select-none font-sans transition-[opacity,transform] duration-200 overflow-hidden max-w-[calc(100vw-9rem)] sm:max-w-[340px] map-overlay-layer ${
             hoveredPoint ? 'opacity-0 pointer-events-none lg:opacity-100 lg:pointer-events-auto' : 'opacity-100'

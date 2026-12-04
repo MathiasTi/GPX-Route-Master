@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart2, Compass, Sparkles, Route, Navigation, Target, MoreHorizontal } from 'lucide-react';
+import { BarChart2, CheckCircle2, Compass, Download, Sparkles, Route, Navigation, Target, MoreHorizontal } from 'lucide-react';
 import { triggerHaptic } from '../../utils/haptics';
 
 export interface MobileThumbBarProps {
@@ -20,6 +20,8 @@ export interface MobileThumbBarProps {
   onToggleRoutePlanner?: () => void;
   isLiveNavActive?: boolean;
   onToggleLiveNav?: () => void;
+  hasActiveTrackOfflinePack?: boolean;
+  onOpenOfflinePack?: () => void;
 }
 
 /**
@@ -38,7 +40,9 @@ export const MobileThumbBar: React.FC<MobileThumbBarProps> = React.memo(({
   isRoutePlannerActive = false,
   onToggleRoutePlanner,
   isLiveNavActive = false,
-  onToggleLiveNav
+  onToggleLiveNav,
+  hasActiveTrackOfflinePack = false,
+  onOpenOfflinePack
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
@@ -152,6 +156,33 @@ export const MobileThumbBar: React.FC<MobileThumbBarProps> = React.memo(({
                   <span className="flex items-center gap-2.5">
                     <Navigation size={16} />
                     <span>{isLiveNavActive ? 'Navigation beenden' : 'Live-Navigation'}</span>
+                  </span>
+                </button>
+              )}
+
+              {hasTrack && onOpenOfflinePack && (
+                <button
+                  id="mobile-thumb-offline-pack"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setIsMenuOpen(false);
+                    onOpenOfflinePack();
+                  }}
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl flex items-center justify-between font-bold transition-colors touch-manipulation cursor-pointer ${
+                    hasActiveTrackOfflinePack
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    {hasActiveTrackOfflinePack ? (
+                      <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Download size={16} className="text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span>{hasActiveTrackOfflinePack ? 'Offline-Paket bereit' : 'Offline-Paket laden'}</span>
                   </span>
                 </button>
               )}

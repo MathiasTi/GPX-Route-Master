@@ -60,6 +60,7 @@ import {
 } from "./utils/db.js";
 import { analyzeRouteSurfacePipeline } from "./utils/surfaceAnalyzer.js";
 import { validateValhallaRouteRequest, fetchValhallaSnappedRoute } from "./utils/valhallaRouting.js";
+import { validateOfflineCorridorRequest, fetchOfflineCorridorGraph } from "./utils/offlineCorridorRouting.js";
 import { calculateSurfaceStatsFromPoints, hydratePointsWithSurface } from "./utils/gpxUtils.js";
 import { sanitizeMetadataRecursive, sanitizePlainText, sanitizeTextMarkers } from "./utils/trackSanitizer.js";
 import { safeJsonParse, safeStringifyOrFallback } from "./domain/serialization/safeJson.js";
@@ -569,7 +570,7 @@ async function startServer() {
 
   // Apply stricter rate limits to outbound proxy / external fetch & AI endpoints
   app.use(
-    ["/api/import-url", "/api/weather", "/api/analyze-surface", "/api/routing/valhalla", "/api/intensive-analysis"],
+    ["/api/import-url", "/api/weather", "/api/analyze-surface", "/api/routing/valhalla", "/api/routing/offline-corridor", "/api/intensive-analysis"],
     outboundProxyLimiter.middleware
   );
 
@@ -1108,6 +1109,62 @@ async function startServer() {
         success: false,
         fallbackSuggested: true,
         error: "Routing service temporarily unavailable. Using direct route fallback.",
+      });
+    }
+  });
+
+  // Bounded in-memory LRU cache (30 min TTL, max 40 corridors) for downloadable offline routing packs
+  const offlineCorridorCache = new Map<string, { expiresAt: number; graph: Awaited<ReturnType<typeof fetchOfflineCorridorGraph>> }>();
+  const OFFLINE_CORRIDOR_CACHE_TTL_MS = 30 * 60 * 1000;
+  const OFFLINE_CORRIDOR_CACHE_MAX_ENTRIES = 40;
+
+  // Compiles an OpenStreetMap road & trail corridor graph around a GPX track for offline mobile A* routing
+  app.post("/api/routing/offline-corridor", async (req, res) => {
+    const validated = validateOfflineCorridorRequest(req.body);
+    if (validated.ok === false) {
+      return res.status(400).json({
+        success: false,
+        error: validated.error,
+      });
+    }
+
+    const { points, bufferMeters } = validated.data;
+    const cacheKey = `${bufferMeters}|${points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(";")}`;
+    const now = Date.now();
+    const cached = offlineCorridorCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      offlineCorridorCache.delete(cacheKey);
+      offlineCorridorCache.set(cacheKey, cached);
+      return res.json({
+        success: true,
+        cached: true,
+        graph: cached.graph,
+      });
+    }
+    if (cached) {
+      offlineCorridorCache.delete(cacheKey);
+    }
+
+    try {
+      const graph = await fetchOfflineCorridorGraph(points, bufferMeters);
+      if (offlineCorridorCache.size >= OFFLINE_CORRIDOR_CACHE_MAX_ENTRIES) {
+        const oldestKey = offlineCorridorCache.keys().next().value;
+        if (oldestKey !== undefined) offlineCorridorCache.delete(oldestKey);
+      }
+      offlineCorridorCache.set(cacheKey, {
+        expiresAt: now + OFFLINE_CORRIDOR_CACHE_TTL_MS,
+        graph,
+      });
+      return res.json({
+        success: true,
+        cached: false,
+        graph,
+      });
+    } catch (err: any) {
+      console.warn("[Offline Corridor API] Failed to compile corridor graph:", err?.message || err);
+      return res.status(502).json({
+        success: false,
+        error: "Offline-Korridordaten konnten derzeit nicht von OpenStreetMap geladen werden. Bitte später erneut versuchen.",
       });
     }
   });

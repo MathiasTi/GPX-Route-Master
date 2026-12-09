@@ -5,7 +5,7 @@ import { triggerHaptic } from '../../utils/haptics';
 export type MobileWorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness' | 'training';
 
 export interface MobileBottomNavProps {
-  activeView: MobileWorkspaceView;
+  activeView: MobileWorkspaceView | 'cutter';
   onNavigate: (view: MobileWorkspaceView) => void;
   language: 'de' | 'en';
   trackCount?: number;

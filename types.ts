@@ -119,6 +119,27 @@ export interface RouteTurnCue {
   streetName?: string;
 }
 
+export type TrackWaypointCategory =
+  | 'hotel'
+  | 'place'
+  | 'food'
+  | 'water'
+  | 'train'
+  | 'summit'
+  | 'note';
+
+export interface TrackWaypoint {
+  id: string;
+  name: string;
+  category: TrackWaypointCategory;
+  lat: number;
+  lng: number;
+  ele?: number;
+  distanceAlongTrackKm?: number;
+  note?: string;
+  sym?: string;
+}
+
 export interface GPXTrack {
   id: string;
   name: string;
@@ -134,6 +155,7 @@ export interface GPXTrack {
   surfaceStats?: SurfaceSegment[];
   climbs?: ClimbSegment[];
   routeManeuvers?: RouteTurnCue[];
+  waypoints?: TrackWaypoint[];
   duration?: number; // in seconds
   hasTimestamps?: boolean;
   description?: string;

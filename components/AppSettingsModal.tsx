@@ -37,6 +37,12 @@ import {
   OfflineStatusSnapshot
 } from '../services/offlineCacheService';
 import { enforceTileCacheQuota } from '../utils/tileCacheDb';
+import {
+  clearAllOfflineTrackPacks,
+  deleteOfflineTrackPack,
+  listOfflineTrackPackSummaries
+} from '../utils/offlinePackDb';
+import type { OfflineTrackPackSummary } from '../utils/offlineCorridorRouting';
 import { apiFetch, getApiUrl } from '../utils/api';
 import { garminFetch } from '../utils/garminSessionKey';
 import {
@@ -89,6 +95,7 @@ export interface AppSettingsModalProps {
   onGarminDataSynced?: () => void;
   onLoadGarminTrack?: (track: GPXTrack) => void;
   onImportSettings?: (payload: ImportedSettingsPayload) => void;
+  onOfflinePacksChanged?: (summaries: OfflineTrackPackSummary[]) => void;
 }
 
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
@@ -114,10 +121,15 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   isOnline = true,
   onGarminDataSynced,
   onLoadGarminTrack,
-  onImportSettings
+  onImportSettings,
+  onOfflinePacksChanged
 }) => {
   const [activeTab, setActiveTab] = useState<AppSettingsTab>(initialTab);
   const [storageSnapshot, setStorageSnapshot] = useState<OfflineStatusSnapshot | null>(null);
+  const [offlinePacks, setOfflinePacks] = useState<OfflineTrackPackSummary[]>([]);
+  const [deletingOfflinePackId, setDeletingOfflinePackId] = useState<string | null>(null);
+  const [isClearingOfflinePacks, setIsClearingOfflinePacks] = useState(false);
+  const [offlinePackMessage, setOfflinePackMessage] = useState<string | null>(null);
   const [isStorageLoading, setIsStorageLoading] = useState(false);
   const [isPurgingTiles, setIsPurgingTiles] = useState(false);
   const [isPruningTiles, setIsPruningTiles] = useState(false);
@@ -139,15 +151,18 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
   const loadStorageSnapshot = async () => {
     setIsStorageLoading(true);
-    const [res, surfaceRes] = await Promise.all([
+    const [res, surfaceRes, packs] = await Promise.all([
       getOfflineStatusSnapshot(tracks, isOnline),
       apiFetch(getApiUrl('/api/cache/surface'))
         .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
+        .catch(() => null),
+      listOfflineTrackPackSummaries().catch(() => [] as OfflineTrackPackSummary[])
     ]);
     if (res.success) {
       setStorageSnapshot(res.data);
     }
+    setOfflinePacks(packs);
+    onOfflinePacksChanged?.(packs);
     if (surfaceRes?.success && surfaceRes.stats) {
       setSurfaceStats(surfaceRes.stats);
       if (
@@ -163,6 +178,43 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
       }
     }
     setIsStorageLoading(false);
+  };
+
+  const handleDeleteOfflinePack = async (trackId: string) => {
+    setDeletingOfflinePackId(trackId);
+    setOfflinePackMessage(null);
+    try {
+      await deleteOfflineTrackPack(trackId);
+      const updated = await listOfflineTrackPackSummaries().catch(() => [] as OfflineTrackPackSummary[]);
+      setOfflinePacks(updated);
+      onOfflinePacksChanged?.(updated);
+      setOfflinePackMessage(t('Offline-Routing-Paket gelöscht.', 'Offline routing pack deleted.'));
+    } catch {
+      setOfflinePackMessage(
+        t('Löschen des Offline-Pakets fehlgeschlagen.', 'Failed to delete offline routing pack.')
+      );
+    } finally {
+      setDeletingOfflinePackId(null);
+    }
+  };
+
+  const handleClearAllOfflinePacks = async () => {
+    setIsClearingOfflinePacks(true);
+    setOfflinePackMessage(null);
+    try {
+      await clearAllOfflineTrackPacks();
+      setOfflinePacks([]);
+      onOfflinePacksChanged?.([]);
+      setOfflinePackMessage(
+        t('Alle Offline-Routing-Pakete wurden entfernt.', 'All offline routing packs cleared.')
+      );
+    } catch {
+      setOfflinePackMessage(
+        t('Offline-Pakete konnten nicht geleert werden.', 'Failed to clear offline routing packs.')
+      );
+    } finally {
+      setIsClearingOfflinePacks(false);
+    }
   };
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -185,6 +237,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
       setActiveTab(initialTab);
       setTilePurgeMessage(null);
       setSurfaceCacheMessage(null);
+      setOfflinePackMessage(null);
       setImportError(null);
       setGarminAthleteFeedback(null);
       setFtpEstimateError(null);
@@ -1452,6 +1505,126 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 </button>
               </div>
 
+              {/* Offline Routing Packs Storage Manager (IndexedDB) */}
+              <div
+                id="settings-offline-packs-manager"
+                className="p-4 rounded-2xl bg-white dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                      <HardDrive size={14} className="text-cyan-600 dark:text-cyan-400" />
+                      <span>
+                        {t(
+                          'Offline-Routing-Pakete (IndexedDB)',
+                          'Offline Routing Packs (IndexedDB)'
+                        )}
+                      </span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t(
+                        'Heruntergeladene OSM-Straßenkorridore & Kartenkacheln für mobiles Offline-Rerouting verwalten.',
+                        'Manage downloaded OSM road corridors & map tiles stored for mobile offline rerouting.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      {offlinePacks.length} {t('Pakete', 'packs')} ·{' '}
+                      {formatByteSize(
+                        offlinePacks.reduce((sum, p) => sum + (p.estimatedTotalBytes || 0), 0)
+                      )}
+                    </span>
+                    <button
+                      id="btn-settings-clear-offline-packs"
+                      type="button"
+                      onClick={() => void handleClearAllOfflinePacks()}
+                      disabled={isClearingOfflinePacks || offlinePacks.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 size={13} />
+                      <span>
+                        {isClearingOfflinePacks
+                          ? t('Lösche…', 'Clearing…')
+                          : t('Alle löschen', 'Clear all')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {offlinePackMessage && (
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 px-3 py-1.5 rounded-xl">
+                    {offlinePackMessage}
+                  </div>
+                )}
+
+                {offlinePacks.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
+                    {t(
+                      'Keine Offline-Routing-Pakete gespeichert. Auf Mobilgeräten kannst du für jede Tour ein Offline-Paket im Tourenmenü herunterladen.',
+                      'No offline routing packs stored yet. On mobile devices you can download a corridor pack for any tour from its menu.'
+                    )}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-200/80 dark:divide-slate-700/70 rounded-xl border border-slate-200 dark:border-slate-700/80 overflow-hidden bg-slate-50/70 dark:bg-slate-900/40">
+                    {offlinePacks.map((pack, idx) => (
+                      <div
+                        key={pack.trackId}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {pack.trackName}
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                            <span>±{(pack.bufferMeters / 1000).toFixed(1)} km</span>
+                            <span>·</span>
+                            <span>
+                              {pack.edgeCount.toLocaleString(lang === 'de' ? 'de-DE' : 'en-US')}{' '}
+                              {t('Wege', 'edges')}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {pack.tilesCachedCount} {t('Kacheln', 'tiles')}
+                            </span>
+                            <span>·</span>
+                            <span className="font-bold text-slate-700 dark:text-slate-200">
+                              {formatByteSize(pack.estimatedTotalBytes || 0)}
+                            </span>
+                            {pack.downloadedAt && (
+                              <>
+                                <span>·</span>
+                                <span>
+                                  {new Date(pack.downloadedAt).toLocaleDateString(
+                                    lang === 'de' ? 'de-DE' : 'en-US'
+                                  )}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          id={`btn-settings-delete-offline-pack-${idx}`}
+                          type="button"
+                          onClick={() => void handleDeleteOfflinePack(pack.trackId)}
+                          disabled={deletingOfflinePackId === pack.trackId}
+                          aria-label={t(
+                            `Offline-Paket ${pack.trackName} löschen`,
+                            `Delete offline pack ${pack.trackName}`
+                          )}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 text-slate-600 dark:text-slate-300 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Trash2 size={12} />
+                          <span>{t('Entfernen', 'Delete')}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* IndexedDB Map Tile Cache Card */}
               <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1923,140 +2096,6 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     </div>
                   </div>
                 )}
-              </div>
-
-              {/* Multi-Method FTP Calculator */}
-              <div className="p-3.5 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                      <Zap size={13} className="text-amber-500" />
-                      <span>{t('FTP berechnen (Powermeter, Critical Power & Steigungs-Physik)', 'Calculate FTP (Power Meter, Critical Power & Climbing Physics)')}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t(
-                        'Analysiert 60-Min / 20-Min / 8-Min-Leistungspeaks, Critical Power oder lange Bergfahrten aus deinen synchronisierten Aktivitäten.',
-                        'Analyzes 60-min / 20-min / 8-min power peaks, Critical Power, or sustained climbs from your synced activities.'
-                      )}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    id="btn-calculate-ftp-activities"
-                    onClick={handleCalculateFtpFromActivities}
-                    disabled={isCalculatingFtp}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors cursor-pointer shrink-0 shadow-sm"
-                  >
-                    {isCalculatingFtp ? (
-                      <RefreshCw size={14} className="animate-spin" />
-                    ) : (
-                      <Zap size={14} />
-                    )}
-                    <span>
-                      {isCalculatingFtp
-                        ? t('Berechne FTP…', 'Calculating FTP…')
-                        : t('Aus Aktivitäten berechnen', 'Calculate from Activities')}
-                    </span>
-                  </button>
-                </div>
-
-                {ftpEstimateError && (
-                  <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
-                    {ftpEstimateError}
-                  </div>
-                )}
-
-                {ftpEstimateReport && (
-                  <div className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-amber-200/70 dark:border-amber-800/50 space-y-2 text-[11px]">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-slate-800 dark:text-slate-100">
-                          {ftpEstimateReport.summary}
-                        </span>
-                        {ftpEstimateReport.confidence !== 'none' && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                              ftpEstimateReport.confidence === 'high'
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                : ftpEstimateReport.confidence === 'medium'
-                                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                                  : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            {ftpEstimateReport.confidence}
-                          </span>
-                        )}
-                      </div>
-                      {ftpEstimateReport.recommendedFtp !== null && (
-                        <button
-                          type="button"
-                          onClick={() => onUpdateFtp(ftpEstimateReport.recommendedFtp!)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] cursor-pointer shrink-0"
-                        >
-                          {t('FTP übernehmen', 'Apply FTP')} ({ftpEstimateReport.recommendedFtp} W)
-                        </button>
-                      )}
-                    </div>
-
-                    {ftpEstimateReport.candidates.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {ftpEstimateReport.candidates.map((cand) => (
-                          <button
-                            key={cand.method}
-                            type="button"
-                            onClick={() => onUpdateFtp(cand.ftpWatts)}
-                            title={`${cand.basisValue}${cand.activityName ? ` · ${cand.activityName}` : ''}`}
-                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-amber-100/70 dark:hover:bg-amber-900/30 border border-slate-200/80 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
-                          >
-                            <span className="font-bold text-amber-600 dark:text-amber-400">{cand.ftpWatts} W</span>
-                            <span>{cand.label}</span>
-                            <span className="text-slate-400">({cand.wkg} W/kg)</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Compact Field Test Calculator */}
-                <div className="pt-2 border-t border-amber-200/50 dark:border-amber-800/40 flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="font-bold text-slate-600 dark:text-slate-300">
-                    {t('Feldtest-Rechner', 'Field Test Calculator')}:
-                  </span>
-                  <select
-                    aria-label={t('Feldtest-Typ', 'Field test type')}
-                    value={fieldTestType}
-                    onChange={(e) => setFieldTestType(e.target.value as FtpFieldTestType)}
-                    className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
-                  >
-                    <option value="20min">20-Min-Test (×0.95)</option>
-                    <option value="8min">8-Min-Test (×0.90)</option>
-                    <option value="ramp">Ramp-Test MAP (×0.75)</option>
-                    <option value="60min">60-Min TT (×1.00)</option>
-                  </select>
-                  <FreeMetricInput
-                    value={fieldTestWatts}
-                    allowDecimal={false}
-                    onCommit={(val) => setFieldTestWatts(val)}
-                    ariaLabel={t('Testleistung (Watt)', 'Test power (Watts)')}
-                    className="w-20 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold text-xs text-slate-900 dark:text-slate-100 text-center"
-                  />
-                  <span className="text-slate-500 font-mono">W</span>
-                  {fieldTestPreview && (
-                    <>
-                      <span className="font-mono font-black text-amber-600 dark:text-amber-400">
-                        = {fieldTestPreview.ftpWatts} W ({fieldTestPreview.wkg} W/kg)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateFtp(fieldTestPreview.ftpWatts)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold text-[10px] hover:opacity-90 cursor-pointer"
-                      >
-                        {t('Übernehmen', 'Apply')}
-                      </button>
-                    </>
-                  )}
-                </div>
               </div>
             </div>
           )}

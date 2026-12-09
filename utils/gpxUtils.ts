@@ -1,5 +1,5 @@
 
-import { GPXPoint, GPXTrack, PowerStats, ClimbSegment, TimeGap, TrackValidationReport, ValidationIssue, TextMarker } from '../types';
+import { GPXPoint, GPXTrack, PowerStats, ClimbSegment, TimeGap, TrackValidationReport, ValidationIssue, TextMarker, TrackWaypoint, TrackWaypointCategory } from '../types';
 import { toValidTimestampMs } from '../domain/telemetry/safeTime';
 import { validateTrackStartPoint } from './startPointValidator';
 import { getKomootSourceMeta, getVersionedGpxFilename } from './komootVersioning';
@@ -1604,6 +1604,136 @@ export const getChildNode = (parent: Element, tagName: string): Element | null =
   return null;
 };
 
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function inferWaypointCategoryFromSym(
+  sym?: string,
+  name?: string
+): TrackWaypointCategory {
+  const combined = `${sym || ''} ${name || ''}`.toLowerCase();
+  if (/(lodging|\bhotel\b|\bpension\b|\bgasthof\b|\bhostel\b|\bcamp|h[üu]tte|\bmotel\b|\bchalet\b)/.test(combined)) {
+    return 'hotel';
+  }
+  if (/(ground transportation|\btrain\b|\bbahnhof\b|\bstation\b|\btransit\b|\bgleis\b|s-bahn|u-bahn|\bferry\b)/.test(combined)) {
+    return 'train';
+  }
+  if (/(\bwater\b|\bbrunnen\b|\bquelle\b|trinkwasser)/.test(combined)) {
+    return 'water';
+  }
+  if (/(\brestaurant\b|\bcafe\b|\bcaf[eé]\b|b[äa]ckerei|\bbakery\b|\bfood\b|verpflegung|supermarkt|\beinkehr\b)/.test(combined)) {
+    return 'food';
+  }
+  if (/(scenic|\bsummit\b|\bgipfel\b|\bpass\b|\bcol\b|\bjoch\b|\bpeak\b|aussicht)/.test(combined)) {
+    return 'summit';
+  }
+  if (/(\bcity\b|\btown\b|\bvillage\b|\bort\b|\bstadt\b|\bdorf\b|\bplace\b)/.test(combined)) {
+    return 'place';
+  }
+  return 'note';
+}
+
+export function buildHydratedTrackWaypoints(
+  entries: ReadonlyArray<{
+    name: string;
+    lat: number;
+    lng: number;
+    ele?: number;
+    note?: string;
+    sym?: string;
+  }>,
+  trackPoints: readonly GPXPoint[]
+): TrackWaypoint[] {
+  if (!entries || entries.length === 0) return [];
+
+  const cumKm: number[] = [];
+  if (trackPoints.length > 0) {
+    let acc = 0;
+    cumKm.push(0);
+    for (let i = 1; i < trackPoints.length; i++) {
+      acc += calculateDistance(trackPoints[i - 1], trackPoints[i]);
+      cumKm.push(acc);
+    }
+  }
+
+  const hydrated: TrackWaypoint[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < entries.length && hydrated.length < 200; i++) {
+    const raw = entries[i];
+    if (
+      !Number.isFinite(raw.lat) ||
+      !Number.isFinite(raw.lng) ||
+      raw.lat < -90 ||
+      raw.lat > 90 ||
+      raw.lng < -180 ||
+      raw.lng > 180
+    ) {
+      continue;
+    }
+    const cleanName = sanitizePlainText(raw.name || `Wegpunkt #${i + 1}`, 120) || `Wegpunkt #${i + 1}`;
+    const dedupeKey = `${raw.lat.toFixed(5)},${raw.lng.toFixed(5)},${cleanName.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const cleanNote = raw.note ? sanitizePlainText(raw.note, 280) : undefined;
+    const cleanSym = raw.sym ? sanitizePlainText(raw.sym, 48) : undefined;
+    const category = inferWaypointCategoryFromSym(cleanSym, cleanName);
+
+    let distanceAlongTrackKm: number | undefined;
+    if (trackPoints.length > 0) {
+      let bestIdx = 0;
+      let bestDistKm = Infinity;
+      const step = trackPoints.length > 2000 ? Math.ceil(trackPoints.length / 1000) : 1;
+      for (let p = 0; p < trackPoints.length; p += step) {
+        const d = calculateDistance(
+          { lat: raw.lat, lng: raw.lng },
+          trackPoints[p]
+        );
+        if (d < bestDistKm) {
+          bestDistKm = d;
+          bestIdx = p;
+        }
+      }
+      if (step > 1) {
+        const lo = Math.max(0, bestIdx - step);
+        const hi = Math.min(trackPoints.length - 1, bestIdx + step);
+        for (let p = lo; p <= hi; p++) {
+          const d = calculateDistance(
+            { lat: raw.lat, lng: raw.lng },
+            trackPoints[p]
+          );
+          if (d < bestDistKm) {
+            bestDistKm = d;
+            bestIdx = p;
+          }
+        }
+      }
+      distanceAlongTrackKm = Number((cumKm[bestIdx] ?? 0).toFixed(2));
+    }
+
+    hydrated.push({
+      id: `gpx-wpt-${i + 1}-${Math.abs(Math.round(raw.lat * 10000))}-${Math.abs(Math.round(raw.lng * 10000))}`,
+      name: cleanName,
+      category,
+      lat: Number(raw.lat.toFixed(6)),
+      lng: Number(raw.lng.toFixed(6)),
+      ele: typeof raw.ele === 'number' && Number.isFinite(raw.ele) ? Number(raw.ele.toFixed(1)) : undefined,
+      note: cleanNote || undefined,
+      sym: cleanSym || undefined,
+      distanceAlongTrackKm
+    });
+  }
+
+  return hydrated;
+}
+
 export const validateGPX = (xmlString: string): { isValid: boolean; error?: string; warning?: string } => {
   try {
     // Security pre-check: block DOCTYPE/ENTITY/SYSTEM (XXE) and neutralize active XSS markup in GPX metadata
@@ -2083,23 +2213,61 @@ export const parseGPX = async (xmlString: string, fileName: string): Promise<GPX
     const version = xml.querySelector("gpx")?.getAttribute("version") || undefined;
     const wpts = xml.querySelectorAll("gpx > wpt");
     const rawRecords: { type: string; data: Record<string, any> }[] = [];
+    const parsedWptEntries: Array<{
+      name: string;
+      lat: number;
+      lng: number;
+      ele?: number;
+      note?: string;
+      sym?: string;
+    }> = [];
 
-    // Erfasse Waypoints als Rohdaten-Sätze
+    // Erfasse Waypoints als Rohdaten-Sätze und strukturierte TrackWaypoints
     wpts.forEach((wpt, i) => {
+      const rawName = wpt.querySelector("name")?.textContent || `Wegpunkt #${i + 1}`;
+      const rawLat = wpt.getAttribute("lat");
+      const rawLon = wpt.getAttribute("lon");
+      const rawEle = wpt.querySelector("ele")?.textContent || undefined;
+      const rawDesc = wpt.querySelector("desc")?.textContent || undefined;
+      const rawSym = wpt.querySelector("sym")?.textContent || undefined;
       if (i < 100) {
         rawRecords.push({
           type: 'waypoint',
           data: {
-            name: wpt.querySelector("name")?.textContent || `Wegpunkt #${i+1}`,
-            lat: wpt.getAttribute("lat"),
-            lon: wpt.getAttribute("lon"),
-            ele: wpt.querySelector("ele")?.textContent || undefined,
-            desc: wpt.querySelector("desc")?.textContent || undefined,
-            sym: wpt.querySelector("sym")?.textContent || undefined,
+            name: rawName,
+            lat: rawLat,
+            lon: rawLon,
+            ele: rawEle,
+            desc: rawDesc,
+            sym: rawSym,
           }
         });
       }
+      if (parsedWptEntries.length < 200) {
+        const latNum = rawLat !== null ? parseFloat(rawLat) : NaN;
+        const lngNum = rawLon !== null ? parseFloat(rawLon) : NaN;
+        const eleNum = rawEle !== undefined ? parseFloat(rawEle) : NaN;
+        if (
+          Number.isFinite(latNum) &&
+          Number.isFinite(lngNum) &&
+          latNum >= -90 &&
+          latNum <= 90 &&
+          lngNum >= -180 &&
+          lngNum <= 180
+        ) {
+          parsedWptEntries.push({
+            name: rawName,
+            lat: latNum,
+            lng: lngNum,
+            ele: Number.isFinite(eleNum) ? eleNum : undefined,
+            note: rawDesc,
+            sym: rawSym,
+          });
+        }
+      }
     });
+
+    const hydratedWaypoints = buildHydratedTrackWaypoints(parsedWptEntries, points);
 
     // Erfasse Metadaten-Infos
     const boundsNode = xml.querySelector("gpx > metadata > bounds");
@@ -2154,6 +2322,7 @@ export const parseGPX = async (xmlString: string, fileName: string): Promise<GPX
       hasTimestamps,
       dateCreated: authenticDateCreated,
       description: parsedGpxDesc,
+      ...(hydratedWaypoints.length > 0 ? { waypoints: hydratedWaypoints } : {}),
       rawFileDetails: {
         fileType: 'gpx',
         fileName,
@@ -2292,6 +2461,7 @@ export const reverseTrack = (
 
 export interface ExportGPXOptions {
   textMarkers?: TextMarker[];
+  waypoints?: TrackWaypoint[];
   creator?: string;
   filenamePrefix?: string;
   segmentBreakSeconds?: number;
@@ -2404,11 +2574,52 @@ export const exportToGPX = (track: GPXTrack, options?: ExportGPXOptions): string
   xml += `\n    </extensions>
   </metadata>`;
 
-  // Export Waypoints (Text Markers / POIs)
+  // Export Waypoints (Structured GPX Waypoints + Text Markers)
+  const combinedWaypoints: TrackWaypoint[] = [
+    ...(Array.isArray(track.waypoints) ? track.waypoints : []),
+    ...(Array.isArray(options?.waypoints) ? options.waypoints : [])
+  ];
+  const seenWptKeys = new Set<string>();
+  combinedWaypoints.forEach((w) => {
+    if (
+      !w ||
+      typeof w.lat !== 'number' ||
+      typeof w.lng !== 'number' ||
+      !Number.isFinite(w.lat) ||
+      !Number.isFinite(w.lng) ||
+      w.lat < -90 ||
+      w.lat > 90 ||
+      w.lng < -180 ||
+      w.lng > 180
+    ) {
+      return;
+    }
+    const wptName = sanitizePlainText(w.name || 'Waypoint', 120) || 'Waypoint';
+    const dedupeKey = `${w.lat.toFixed(5)},${w.lng.toFixed(5)},${wptName.toLowerCase()}`;
+    if (seenWptKeys.has(dedupeKey)) return;
+    seenWptKeys.add(dedupeKey);
+
+    const wptDesc = w.note ? sanitizePlainText(w.note, 280) : '';
+    const wptSym = sanitizePlainText(w.sym || 'Waypoint', 48) || 'Waypoint';
+    xml += `\n  <wpt lat="${w.lat.toFixed(6)}" lon="${w.lng.toFixed(6)}">`;
+    if (typeof w.ele === 'number' && Number.isFinite(w.ele)) {
+      xml += `\n    <ele>${w.ele.toFixed(1)}</ele>`;
+    }
+    xml += `\n    <name>${escapeXml(wptName)}</name>`;
+    if (wptDesc) {
+      xml += `\n    <desc>${escapeXml(wptDesc)}</desc>`;
+    }
+    xml += `\n    <sym>${escapeXml(wptSym)}</sym>`;
+    xml += `\n  </wpt>`;
+  });
+
   if (options?.textMarkers && options.textMarkers.length > 0) {
     const cleanMarkers = sanitizeTextMarkers(options.textMarkers);
     cleanMarkers.forEach(m => {
       const markerName = sanitizePlainText(m.label || 'Waypoint', 120) || 'Waypoint';
+      const dedupeKey = `${m.lat.toFixed(5)},${m.lng.toFixed(5)},${markerName.toLowerCase()}`;
+      if (seenWptKeys.has(dedupeKey)) return;
+      seenWptKeys.add(dedupeKey);
       xml += `\n  <wpt lat="${m.lat.toFixed(6)}" lon="${m.lng.toFixed(6)}">`;
       xml += `\n    <name>${escapeXml(markerName)}</name>`;
       xml += `\n    <sym>Waypoint</sym>`;
@@ -2544,7 +2755,7 @@ export const parseGPXStream = async (blob: Blob, fileName: string): Promise<GPXT
 
     const trkpts: GPXPoint[] = [];
     const rtepts: GPXPoint[] = [];
-    const wpts: GPXPoint[] = [];
+    const wpts: Array<GPXPoint & { wptName?: string; wptDesc?: string; wptSym?: string }> = [];
     let foundMeta = false;
     let creator: string | undefined;
     let version: string | undefined;
@@ -2650,7 +2861,15 @@ export const parseGPXStream = async (blob: Blob, fileName: string): Promise<GPXT
           } else if (tagNameLower === 'rtept') {
             rtepts.push(ptObj);
           } else {
-            wpts.push(ptObj);
+            const wptNameMatch = trkptXml.match(/<name(?:\s[^>]*)?>([\s\S]*?)<\/name>/i);
+            const wptDescMatch = trkptXml.match(/<desc(?:\s[^>]*)?>([\s\S]*?)<\/desc>/i);
+            const wptSymMatch = trkptXml.match(/<sym(?:\s[^>]*)?>([\s\S]*?)<\/sym>/i);
+            wpts.push({
+              ...ptObj,
+              wptName: wptNameMatch ? decodeXmlEntities(wptNameMatch[1].trim()) : undefined,
+              wptDesc: wptDescMatch ? decodeXmlEntities(wptDescMatch[1].trim()) : undefined,
+              wptSym: wptSymMatch ? decodeXmlEntities(wptSymMatch[1].trim()) : undefined,
+            });
           }
         }
       }
@@ -2759,20 +2978,43 @@ export const parseGPXStream = async (blob: Blob, fileName: string): Promise<GPXT
       });
     }
 
-    // Add waypoints to rawRecords for completeness
+    // Add waypoints to rawRecords and hydrate TrackWaypoint[]
+    const streamWptEntries: Array<{
+      name: string;
+      lat: number;
+      lng: number;
+      ele?: number;
+      note?: string;
+      sym?: string;
+    }> = [];
     wpts.forEach((wpt, i) => {
+      const resolvedName = wpt.wptName || `Wegpunkt #${i + 1}`;
       if (i < 100) {
         rawRecords.push({
           type: 'waypoint',
           data: {
-            name: `Wegpunkt #${i+1}`,
+            name: resolvedName,
             lat: wpt.lat.toString(),
             lon: wpt.lng.toString(),
             ele: wpt.ele !== undefined ? wpt.ele.toString() : undefined,
+            desc: wpt.wptDesc,
+            sym: wpt.wptSym,
           }
         });
       }
+      if (streamWptEntries.length < 200 && Number.isFinite(wpt.lat) && Number.isFinite(wpt.lng)) {
+        streamWptEntries.push({
+          name: resolvedName,
+          lat: wpt.lat,
+          lng: wpt.lng,
+          ele: typeof wpt.ele === 'number' && Number.isFinite(wpt.ele) ? wpt.ele : undefined,
+          note: wpt.wptDesc,
+          sym: wpt.wptSym,
+        });
+      }
     });
+
+    const hydratedStreamWaypoints = buildHydratedTrackWaypoints(streamWptEntries, sanitizedPoints);
 
     const rawStreamTrack: GPXTrack = {
       id: crypto.randomUUID ? crypto.randomUUID() : `track-${Date.now()}-${Math.random()}`,
@@ -2792,6 +3034,7 @@ export const parseGPXStream = async (blob: Blob, fileName: string): Promise<GPXT
       hasTimestamps,
       dateCreated: authenticDateCreated,
       description: gpxDesc || '',
+      ...(hydratedStreamWaypoints.length > 0 ? { waypoints: hydratedStreamWaypoints } : {}),
       rawFileDetails: {
         fileType: 'gpx',
         fileName,

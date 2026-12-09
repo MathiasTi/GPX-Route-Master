@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CornerUpLeft,
   CornerUpRight,
   Crosshair,
@@ -10,6 +12,7 @@ import {
   Flag,
   Loader2,
   LocateFixed,
+  Mountain,
   Navigation,
   RefreshCw,
   Route,
@@ -17,12 +20,15 @@ import {
   Sun,
   TrendingUp,
   Undo2,
+  Volume2,
+  VolumeX,
   WifiOff,
   X
 } from 'lucide-react';
 import type { RouteTurnDirection } from '../../types';
 import type { ValhallaRouteProfile } from '../../utils/valhallaRouting';
 import type {
+  LiveClimbProState,
   LiveDetourProgress,
   LiveDetourRoute,
   LiveGpsFix,
@@ -31,7 +37,8 @@ import type {
 import {
   APPROACH_PROMPT_THRESHOLD_METERS,
   formatTurnDistance,
-  formatTurnInstruction
+  formatTurnInstruction,
+  getClimbGradientColor
 } from '../../utils/liveNavigation';
 import { formatRoutePacePerKm } from '../../utils/routePlanner';
 import { triggerHaptic } from '../../utils/haptics';
@@ -60,6 +67,9 @@ export interface LiveNavigationHUDProps {
   isAutoCenter: boolean;
   onToggleAutoCenter: () => void;
   isWakeLockActive: boolean;
+  voiceEnabled?: boolean;
+  onToggleVoice?: () => void;
+  climbPro?: LiveClimbProState | null;
   onStop: () => void;
   language?: 'de' | 'en';
   bottomOffsetClass?: string;
@@ -148,11 +158,15 @@ export const LiveNavigationHUD: React.FC<LiveNavigationHUDProps> = React.memo(({
   isAutoCenter,
   onToggleAutoCenter,
   isWakeLockActive,
+  voiceEnabled = true,
+  onToggleVoice,
+  climbPro = null,
   onStop,
   language = 'de',
   bottomOffsetClass = 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
 }) => {
   const isEn = language === 'en';
+  const [isClimbProCollapsed, setIsClimbProCollapsed] = useState(false);
   const isOffRoute = Boolean(progress?.isOffRoute);
   const activeTurn = activeDetour
     ? detourProgress?.nextTurn ?? null
@@ -376,6 +390,152 @@ export const LiveNavigationHUD: React.FC<LiveNavigationHUDProps> = React.memo(({
             {detourError}
           </div>
         )}
+
+        {/* Collapsible Live ClimbPro HUD Card (auto-shown 350 m before climb until summit) */}
+        {gpsStatus === 'active' && climbPro && (
+          <div
+            id="live-nav-climbpro-card"
+            role="region"
+            aria-label={isEn ? 'Live ClimbPro ascent monitor' : 'Live ClimbPro Anstiegsmonitor'}
+            className="pointer-events-auto rounded-2xl bg-white/98 dark:bg-slate-900/98 border border-slate-200/90 dark:border-slate-700/90 shadow-lg px-3 py-2 text-slate-900 dark:text-slate-100"
+          >
+            <button
+              id="btn-live-nav-climbpro-toggle"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsClimbProCollapsed((prev) => !prev);
+              }}
+              aria-expanded={!isClimbProCollapsed}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer touch-manipulation"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Mountain className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 truncate">
+                  {climbPro.status === 'approaching'
+                    ? isEn
+                      ? `Climb in ${formatTurnDistance(climbPro.distanceToStartM)}`
+                      : `Anstieg in ${formatTurnDistance(climbPro.distanceToStartM)}`
+                    : `ClimbPro · ${climbPro.climbIndex + 1}/${climbPro.totalClimbs}`}
+                </span>
+                <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
+                  {climbPro.category === 'Ramp'
+                    ? isEn
+                      ? 'Ramp'
+                      : 'Rampe'
+                    : `Cat ${climbPro.category}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 text-xs font-mono tabular-nums">
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {formatTurnDistance(climbPro.distanceRemainingM)}
+                </span>
+                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                  +{climbPro.elevationRemainingM}m
+                </span>
+                <span
+                  className="font-black"
+                  style={{ color: getClimbGradientColor(climbPro.currentGradientPct) }}
+                >
+                  {climbPro.currentGradientPct.toFixed(1)}%
+                </span>
+                {isClimbProCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </div>
+            </button>
+
+            {!isClimbProCollapsed && climbPro.profileBins.length > 0 && (
+              <div className="mt-1.5 flex flex-col gap-1">
+                <svg
+                  viewBox="0 0 220 46"
+                  className="w-full h-11 overflow-visible"
+                  role="img"
+                  aria-label={isEn ? 'Climb gradient profile' : 'Steigungsprofil des Anstiegs'}
+                >
+                  {climbPro.profileBins.map((bin, idx) => {
+                    const x0 = bin.startFrac * 220;
+                    const x1 = bin.endFrac * 220;
+                    const y0 = 42 - bin.eleStartNorm * 34;
+                    const y1 = 42 - bin.eleEndNorm * 34;
+                    const completed = bin.endFrac * 100 <= climbPro.progressPct;
+                    return (
+                      <polygon
+                        key={idx}
+                        points={`${x0.toFixed(1)},44 ${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},44`}
+                        fill={bin.color}
+                        fillOpacity={completed ? 0.32 : 0.85}
+                      />
+                    );
+                  })}
+                  <polyline
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity={0.35}
+                    strokeWidth={1.2}
+                    points={climbPro.profileBins
+                      .map((bin) => `${(bin.startFrac * 220).toFixed(1)},${(42 - bin.eleStartNorm * 34).toFixed(1)}`)
+                      .concat(
+                        `${220},${(42 - climbPro.profileBins[climbPro.profileBins.length - 1].eleEndNorm * 34).toFixed(1)}`
+                      )
+                      .join(' ')}
+                  />
+                  {/* Live rider position dot */}
+                  {(() => {
+                    const clampedPct = Math.max(0, Math.min(100, climbPro.progressPct));
+                    const frac = clampedPct / 100;
+                    const binIdx = Math.min(
+                      climbPro.profileBins.length - 1,
+                      Math.floor(frac * climbPro.profileBins.length)
+                    );
+                    const bin = climbPro.profileBins[binIdx];
+                    const localT =
+                      bin && bin.endFrac > bin.startFrac
+                        ? Math.max(0, Math.min(1, (frac - bin.startFrac) / (bin.endFrac - bin.startFrac)))
+                        : 0;
+                    const eleNorm = bin
+                      ? bin.eleStartNorm + (bin.eleEndNorm - bin.eleStartNorm) * localT
+                      : 0;
+                    const cx = frac * 220;
+                    const cy = 42 - eleNorm * 34;
+                    return (
+                      <>
+                        <line
+                          x1={cx}
+                          y1={6}
+                          x2={cx}
+                          y2={44}
+                          stroke="#0ea5e9"
+                          strokeWidth={1.2}
+                          strokeDasharray="2 2"
+                        />
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={4}
+                          fill="#0ea5e9"
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                        />
+                      </>
+                    );
+                  })()}
+                </svg>
+
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  <span>
+                    Ø {climbPro.avgGradientPct.toFixed(1)}% · Max {climbPro.maxGradientPct.toFixed(1)}%
+                  </span>
+                  <span>
+                    {Math.round(climbPro.progressPct)}% · {formatTurnDistance(climbPro.totalDistanceM)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Bottom Live Telemetry, Approach & Controls Strip */}
@@ -464,8 +624,37 @@ export const LiveNavigationHUD: React.FC<LiveNavigationHUDProps> = React.memo(({
             </div>
           </div>
 
-          {/* 44x44px Mobile Touch Controls: Auto-Reroute, Offline Pack, Auto-Center, Stop */}
+          {/* 44x44px Mobile Touch Controls: Voice, Auto-Reroute, Offline Pack, Auto-Center, Stop */}
           <div className="flex items-center gap-1 shrink-0">
+            {onToggleVoice && (
+              <button
+                id="btn-live-nav-voice"
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onToggleVoice();
+                }}
+                aria-pressed={voiceEnabled}
+                aria-label={isEn ? 'Toggle spoken voice guidance' : 'Sprachansagen umschalten'}
+                title={
+                  voiceEnabled
+                    ? isEn
+                      ? 'Voice guidance ON'
+                      : 'Sprachansagen AN'
+                    : isEn
+                    ? 'Voice guidance MUTED'
+                    : 'Sprachansagen STUMM'
+                }
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer touch-manipulation active:scale-95 ${
+                  voiceEnabled
+                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+            )}
+
             {onToggleAutoReroute && (
               <button
                 id="btn-live-nav-auto-reroute"

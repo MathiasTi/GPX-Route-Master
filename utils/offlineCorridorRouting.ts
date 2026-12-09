@@ -1,6 +1,7 @@
 import type { GPXPoint, RouteTurnCue, RouteTurnDirection } from '../types';
 import { haversineDistanceKm } from './routePlanner';
 import type { ValhallaRouteProfile } from './valhallaRouting';
+import { queryOverpassResilient } from './overpassGateway';
 
 // Compact integer codes for OSM highway classifications
 export const HW_CYCLEWAY = 1;
@@ -124,12 +125,6 @@ export interface OverpassWayElement {
   tags?: Record<string, string>;
   geometry?: Array<{ lat: number; lon: number }>;
 }
-
-const OVERPASS_MIRRORS: readonly string[] = [
-  'https://overpass.private.coffee/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass-api.de/api/interpreter'
-];
 
 const MAX_GRAPH_NODES = 42000;
 const MAX_GRAPH_EDGES = 95000;
@@ -657,44 +652,19 @@ export async function fetchOfflineCorridorGraph(
     const bboxStr = `${box.minLat},${box.minLng},${box.maxLat},${box.maxLng}`;
     const query = `[out:json][timeout:18];(way["highway"~"^(cycleway|residential|living_street|unclassified|tertiary|tertiary_link|secondary|secondary_link|primary|primary_link|service|track|path|footway|pedestrian|bridleway|steps|road)$"](${bboxStr}););out tags geom;`;
 
-    let chunkElements: OverpassWayElement[] | null = null;
-    let lastError: Error | null = null;
+    const overpassRes = await queryOverpassResilient<OverpassWayElement>(query, {
+      timeoutMs: 14000,
+      userAgent: 'GPX-Route-Master/3.0 (Offline Corridor Builder)'
+    });
 
-    for (const mirrorUrl of OVERPASS_MIRRORS) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 18000);
-      try {
-        const res = await fetch(mirrorUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-            'User-Agent': 'GPX-Route-Master/3.0 (Offline Corridor Builder)'
-          },
-          body: `data=${encodeURIComponent(query)}`,
-          signal: controller.signal
-        });
-
-        if (!res.ok) {
-          lastError = new Error(`Overpass mirror responded ${res.status}`);
-          continue;
-        }
-        const json = (await res.json()) as { elements?: OverpassWayElement[] };
-        if (Array.isArray(json?.elements)) {
-          chunkElements = json.elements;
-          break;
-        }
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error('Overpass fetch failed');
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
-
-    if (!chunkElements) {
+    if (!overpassRes.ok) {
+      const errMsg = 'error' in overpassRes ? overpassRes.error : 'timeout';
       throw new Error(
-        `Unable to download corridor map data from Overpass (${lastError?.message || 'timeout'}).`
+        `Unable to download corridor map data from Overpass (${errMsg || 'timeout'}).`
       );
     }
+
+    const chunkElements = overpassRes.elements;
 
     for (const el of chunkElements) {
       const key = typeof el.id === 'number' ? el.id : fallbackIdCounter--;

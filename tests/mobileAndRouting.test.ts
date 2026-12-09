@@ -400,11 +400,13 @@ export function runMobileAndRoutingTests(): boolean {
   );
 
   const serverSrc = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+  const routingRouterSrc = fs.readFileSync(path.join(root, 'server/routes/routingCacheRouter.ts'), 'utf8');
   assert(
-    serverSrc.includes('app.post("/api/routing/valhalla"') &&
-      serverSrc.includes('validateValhallaRouteRequest') &&
-      serverSrc.includes('fetchValhallaSnappedRoute'),
-    'server.ts exposes validated POST /api/routing/valhalla proxy route'
+    serverSrc.includes('createRoutingCacheRouter') &&
+      routingRouterSrc.includes('router.post("/routing/valhalla"') &&
+      routingRouterSrc.includes('validateValhallaRouteRequest') &&
+      routingRouterSrc.includes('fetchValhallaSnappedRoute'),
+    'server.ts mounts routingCacheRouter exposing validated POST /api/routing/valhalla proxy route'
   );
 
   const dockSrc = fs.readFileSync(path.join(root, 'components/RoutePlannerDock.tsx'), 'utf8');
@@ -767,7 +769,7 @@ export function runMobileAndRoutingTests(): boolean {
       mapSrc.includes('effectiveLiveNavActive') &&
       mapSrc.includes('routeOnOfflineCorridorGraph') &&
       mapSrc.includes('hasJoinedTrackRef') &&
-      serverSrc.includes('app.post("/api/routing/offline-corridor"') &&
+      routingRouterSrc.includes('router.post("/routing/offline-corridor"') &&
       appSrc.includes('useIsMobileRoutingDevice') &&
       appSrc.includes('<OfflineRoutingPackSheet') &&
       hudSrc.includes('btn-live-nav-route-start') &&

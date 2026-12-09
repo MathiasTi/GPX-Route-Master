@@ -1,4 +1,5 @@
-import type { GPXPoint, GPXTrack, RouteTurnCue, RouteTurnDirection } from '../types';
+import type { ClimbSegment, GPXPoint, GPXTrack, RouteTurnCue, RouteTurnDirection } from '../types';
+import { findClimbs } from './gpxUtils';
 import { haversineDistanceKm } from './routePlanner';
 import type { ValhallaRouteProfile } from './valhallaRouting';
 
@@ -713,4 +714,269 @@ export function computeLiveTrackProgress(
     nextTurn
   };
 }
+
+export type LiveClimbProCategory = 'HC' | '1' | '2' | '3' | '4' | 'Ramp';
+
+export interface LiveClimbProBin {
+  startFrac: number;
+  endFrac: number;
+  eleStartNorm: number;
+  eleEndNorm: number;
+  gradientPct: number;
+  color: string;
+}
+
+export interface LiveClimbProState {
+  status: 'approaching' | 'climbing';
+  climbIndex: number; // 0-based index among detected climbs
+  totalClimbs: number;
+  category: LiveClimbProCategory;
+  startKm: number;
+  endKm: number;
+  totalDistanceM: number;
+  totalAscentM: number;
+  distanceToStartM: number;
+  distanceRemainingM: number;
+  elevationRemainingM: number;
+  avgGradientPct: number;
+  maxGradientPct: number;
+  currentGradientPct: number;
+  progressPct: number;
+  profileBins: LiveClimbProBin[];
+}
+
+export const CLIMB_PRO_APPROACH_METERS = 350;
+
+export function classifyClimbProCategory(
+  distanceM: number,
+  avgGradientPct: number
+): LiveClimbProCategory {
+  const score = Math.max(0, distanceM) * Math.max(0, avgGradientPct);
+  if (score >= 80000) return 'HC';
+  if (score >= 64000) return '1';
+  if (score >= 32000) return '2';
+  if (score >= 16000) return '3';
+  if (score >= 8000) return '4';
+  return 'Ramp';
+}
+
+export function getClimbGradientColor(gradientPct: number): string {
+  if (gradientPct >= 11) return '#9333ea'; // Purple — extreme steepness
+  if (gradientPct >= 8.5) return '#e11d48'; // Rose/Red — very steep
+  if (gradientPct >= 6) return '#f97316'; // Orange — steady steep
+  if (gradientPct >= 3.5) return '#eab308'; // Amber — moderate climb
+  return '#10b981'; // Emerald — gentle/flat
+}
+
+const trackClimbsWeakCache = new WeakMap<readonly GPXPoint[], ClimbSegment[]>();
+
+function resolveTrackClimbsForLiveNav(track: GPXTrack): ClimbSegment[] {
+  if (!track.points || track.points.length < 5) return [];
+  const cached = trackClimbsWeakCache.get(track.points);
+  if (cached) return cached;
+  const computed = findClimbs(track.points);
+  trackClimbsWeakCache.set(track.points, computed);
+  return computed;
+}
+
+function findNearestFiniteElevation(
+  points: readonly GPXPoint[],
+  idx: number,
+  minIdx: number,
+  maxIdx: number
+): number {
+  const direct = points[idx]?.ele;
+  if (typeof direct === 'number' && Number.isFinite(direct)) return direct;
+  let leftEle: number | null = null;
+  let leftDist = Infinity;
+  for (let l = idx - 1; l >= minIdx; l--) {
+    const ele = points[l]?.ele;
+    if (typeof ele === 'number' && Number.isFinite(ele)) {
+      leftEle = ele;
+      leftDist = idx - l;
+      break;
+    }
+  }
+  let rightEle: number | null = null;
+  let rightDist = Infinity;
+  for (let r = idx + 1; r <= maxIdx; r++) {
+    const ele = points[r]?.ele;
+    if (typeof ele === 'number' && Number.isFinite(ele)) {
+      rightEle = ele;
+      rightDist = r - idx;
+      break;
+    }
+  }
+  if (leftEle !== null && rightEle !== null) {
+    const total = leftDist + rightDist;
+    return leftEle + ((rightEle - leftEle) * leftDist) / total;
+  }
+  if (leftEle !== null) return leftEle;
+  if (rightEle !== null) return rightEle;
+  return 0;
+}
+
+function interpolateElevationAtKm(
+  points: readonly GPXPoint[],
+  cumKm: readonly number[],
+  targetKm: number,
+  startIdx: number,
+  endIdx: number
+): number {
+  const clampedStart = Math.max(0, Math.min(points.length - 1, startIdx));
+  const clampedEnd = Math.max(clampedStart, Math.min(points.length - 1, endIdx));
+  if (targetKm <= cumKm[clampedStart]) {
+    return findNearestFiniteElevation(points, clampedStart, clampedStart, clampedEnd);
+  }
+  if (targetKm >= cumKm[clampedEnd]) {
+    return findNearestFiniteElevation(points, clampedEnd, clampedStart, clampedEnd);
+  }
+  for (let i = clampedStart; i < clampedEnd; i++) {
+    if (cumKm[i + 1] >= targetKm) {
+      const span = cumKm[i + 1] - cumKm[i];
+      const frac = span > 1e-6 ? (targetKm - cumKm[i]) / span : 0;
+      const e0 = findNearestFiniteElevation(points, i, clampedStart, clampedEnd);
+      const e1 = findNearestFiniteElevation(points, i + 1, clampedStart, clampedEnd);
+      return e0 + (e1 - e0) * frac;
+    }
+  }
+  return findNearestFiniteElevation(points, clampedEnd, clampedStart, clampedEnd);
+}
+
+/**
+ * Computes Live ClimbPro HUD state for the rider's current distance along a GPX track.
+ * Automatically activates 350 m before a climb starts and stays active until the summit.
+ */
+export function computeLiveClimbProState(
+  track: GPXTrack | null | undefined,
+  distanceCompletedKm: number,
+  options?: { approachMeters?: number; binCount?: number; climbsOverride?: ClimbSegment[] }
+): LiveClimbProState | null {
+  if (!track || !track.points || track.points.length < 5 || !Number.isFinite(distanceCompletedKm)) {
+    return null;
+  }
+
+  const climbs = options?.climbsOverride ?? resolveTrackClimbsForLiveNav(track);
+  if (!climbs || climbs.length === 0) return null;
+
+  const cumKm = buildCumulativeKmArray(track.points);
+  const approachKm = (options?.approachMeters ?? CLIMB_PRO_APPROACH_METERS) / 1000;
+  const binCount = Math.max(8, Math.min(36, options?.binCount ?? 22));
+
+  let matchedIdx = -1;
+  let status: 'approaching' | 'climbing' | null = null;
+
+  for (let i = 0; i < climbs.length; i++) {
+    const c = climbs[i];
+    const sIdx = Math.max(0, Math.min(track.points.length - 1, c.startIndex));
+    const eIdx = Math.max(sIdx, Math.min(track.points.length - 1, c.endIndex));
+    const startKm = cumKm[sIdx];
+    const endKm = cumKm[eIdx];
+    if (endKm <= startKm) continue;
+
+    if (distanceCompletedKm >= startKm && distanceCompletedKm <= endKm) {
+      matchedIdx = i;
+      status = 'climbing';
+      break;
+    }
+    if (distanceCompletedKm < startKm && startKm - distanceCompletedKm <= approachKm) {
+      matchedIdx = i;
+      status = 'approaching';
+      break;
+    }
+  }
+
+  if (matchedIdx < 0 || !status) return null;
+
+  const climb = climbs[matchedIdx];
+  const sIdx = Math.max(0, Math.min(track.points.length - 1, climb.startIndex));
+  const eIdx = Math.max(sIdx, Math.min(track.points.length - 1, climb.endIndex));
+  const startKm = cumKm[sIdx];
+  const endKm = cumKm[eIdx];
+  const spanKm = Math.max(0.05, endKm - startKm);
+
+  // Sample elevation points evenly across the climb to build gradient-colored SVG profile bins
+  const binEles: number[] = [];
+  let minEle = Infinity;
+  let maxEle = -Infinity;
+  for (let b = 0; b <= binCount; b++) {
+    const km = startKm + (spanKm * b) / binCount;
+    const ele = interpolateElevationAtKm(track.points, cumKm, km, sIdx, eIdx);
+    binEles.push(ele);
+    if (ele < minEle) minEle = ele;
+    if (ele > maxEle) maxEle = ele;
+  }
+
+  const eleRange = Math.max(5, maxEle - minEle);
+  const binSpanMeters = (spanKm * 1000) / binCount;
+  const profileBins: LiveClimbProBin[] = [];
+  for (let b = 0; b < binCount; b++) {
+    const deltaEle = binEles[b + 1] - binEles[b];
+    const grad = binSpanMeters > 1 ? (deltaEle / binSpanMeters) * 100 : 0;
+    const clampedGrad = Math.max(-15, Math.min(30, grad));
+    profileBins.push({
+      startFrac: b / binCount,
+      endFrac: (b + 1) / binCount,
+      eleStartNorm: (binEles[b] - minEle) / eleRange,
+      eleEndNorm: (binEles[b + 1] - minEle) / eleRange,
+      gradientPct: Number(clampedGrad.toFixed(1)),
+      color: getClimbGradientColor(clampedGrad)
+    });
+  }
+
+  const clampedCurrentKm = Math.max(startKm, Math.min(endKm, distanceCompletedKm));
+  const progressPct =
+    status === 'approaching'
+      ? 0
+      : Math.max(0, Math.min(100, ((clampedCurrentKm - startKm) / spanKm) * 100));
+
+  const distanceToStartM =
+    status === 'approaching' ? Math.max(0, Math.round((startKm - distanceCompletedKm) * 1000)) : 0;
+  const distanceRemainingM =
+    status === 'approaching'
+      ? Math.round(spanKm * 1000)
+      : Math.max(0, Math.round((endKm - clampedCurrentKm) * 1000));
+
+  const currentEle = interpolateElevationAtKm(track.points, cumKm, clampedCurrentKm, sIdx, eIdx);
+  const summitEle = binEles[binEles.length - 1];
+  const elevationRemainingM =
+    status === 'approaching'
+      ? Math.max(0, Math.round(climb.ascent))
+      : Math.max(0, Math.round(summitEle - currentEle));
+
+  // Local gradient over a 90m window around current position (or first 90m when approaching)
+  const sampleCenterKm = status === 'approaching' ? startKm + Math.min(0.05, spanKm * 0.25) : clampedCurrentKm;
+  const gradLoKm = Math.max(startKm, sampleCenterKm - 0.045);
+  const gradHiKm = Math.min(endKm, sampleCenterKm + 0.045);
+  const gradSpanM = Math.max(15, (gradHiKm - gradLoKm) * 1000);
+  const gradEleLo = interpolateElevationAtKm(track.points, cumKm, gradLoKm, sIdx, eIdx);
+  const gradEleHi = interpolateElevationAtKm(track.points, cumKm, gradHiKm, sIdx, eIdx);
+  const currentGradientPct = Number(
+    Math.max(-15, Math.min(30, ((gradEleHi - gradEleLo) / gradSpanM) * 100)).toFixed(1)
+  );
+
+  const totalDistanceM = Math.round(climb.distance || spanKm * 1000);
+  const avgGradientPct = Number((climb.avgGradient || 0).toFixed(1));
+  const maxGradientPct = Number((climb.maxGradient || avgGradientPct).toFixed(1));
+
+  return {
+    status,
+    climbIndex: matchedIdx,
+    totalClimbs: climbs.length,
+    category: classifyClimbProCategory(totalDistanceM, avgGradientPct),
+    startKm: Number(startKm.toFixed(3)),
+    endKm: Number(endKm.toFixed(3)),
+    totalDistanceM,
+    totalAscentM: Math.round(climb.ascent),
+    distanceToStartM,
+    distanceRemainingM,
+    elevationRemainingM,
+    avgGradientPct,
+    maxGradientPct,
+    currentGradientPct,
+    progressPct: Number(progressPct.toFixed(1)),
+    profileBins
+  };
+}
+
 

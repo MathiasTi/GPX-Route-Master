@@ -31,7 +31,8 @@ import {
   ChevronRight,
   Pencil,
   Link2,
-  AlertCircle
+  AlertCircle,
+  Scissors
 } from 'lucide-react';
 import { GPXTrack, SurfaceSegment } from '../types';
 import { getApiUrl, apiFetch } from '../utils/api';
@@ -90,6 +91,7 @@ export interface PlannedToursViewProps {
   userWeight: number;
   estimatedSpeed: number;
   onOpenTourSolo: (track: GPXTrack) => void;
+  onOpenTourInCutter?: (track: GPXTrack) => void;
   onOpenToursBatch: (tracks: GPXTrack[], replaceWorkspace: boolean) => void;
   onAddTourToWorkspace: (track: GPXTrack) => void;
   onRemoveTourFromWorkspace: (id: string) => void;
@@ -406,6 +408,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
   userWeight,
   estimatedSpeed,
   onOpenTourSolo,
+  onOpenTourInCutter,
   onOpenToursBatch,
   onAddTourToWorkspace,
   onRemoveTourFromWorkspace,
@@ -875,6 +878,24 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
     } catch (err) {
       console.error('Error loading solo tour:', err);
       showToast('Fehler beim Laden der Tour.', 'error');
+    } finally {
+      setLoadingTrackId(null);
+    }
+  };
+
+  const handleOpenInCutter = async (tour: PlannedTourMeta) => {
+    if (!onOpenTourInCutter) return;
+    setLoadingTrackId(tour.id);
+    try {
+      const full = await resolveFullTrack(tour);
+      if (!full) {
+        showToast('Tourdaten konnten nicht geladen werden.', 'error');
+        return;
+      }
+      onOpenTourInCutter({ ...full, visible: true });
+    } catch (err) {
+      console.error('Error opening tour in cutter:', err);
+      showToast('Fehler beim Öffnen im Cutter.', 'error');
     } finally {
       setLoadingTrackId(null);
     }
@@ -2921,6 +2942,17 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
+                                  {onOpenTourInCutter && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleOpenInCutter(tour)}
+                                      className="p-1.5 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Im Route Cutter zuschneiden & in Etappen teilen"
+                                    >
+                                      <Scissors className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {getKomootSourceMeta(tour) && (
                                     <button
                                       type="button"
@@ -3125,6 +3157,17 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
+                                  {onOpenTourInCutter && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleOpenInCutter(tour)}
+                                      className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer disabled:opacity-50"
+                                      title="Im Route Cutter öffnen"
+                                    >
+                                      <Scissors className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {getKomootSourceMeta(tour) && (
                                     <button
                                       type="button"

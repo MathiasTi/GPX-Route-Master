@@ -95,6 +95,7 @@ interface TrackItemProps {
   isMobileRoutingDevice?: boolean;
   hasOfflinePack?: boolean;
   onOpenOfflinePack?: (id: string) => void;
+  onOpenInCutter?: (id: string) => void;
 }
 
 const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({ 
@@ -136,7 +137,8 @@ const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({
   onSelection,
   isMobileRoutingDevice = false,
   hasOfflinePack = false,
-  onOpenOfflinePack
+  onOpenOfflinePack,
+  onOpenInCutter
 }) => {
   const appPrefs = useAppPreferences();
   const unitSystem = appPrefs.unitSystem;
@@ -383,6 +385,21 @@ const SortableTrackItem: React.FC<TrackItemProps> = React.memo(({
                       >
                         <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                         <span>Analyse-Cockpit öffnen</span>
+                      </button>
+                    )}
+
+                    {onOpenInCutter && !track.isVirtual && track.points.length >= 2 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onCloseMenu?.();
+                          onOpenInCutter(track.id);
+                        }}
+                        className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Scissors className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <span>Im Cutter schneiden</span>
                       </button>
                     )}
 
@@ -1268,6 +1285,7 @@ interface SidebarProps {
   isMobileRoutingDevice?: boolean;
   offlinePackTrackIds?: Record<string, boolean>;
   onOpenOfflinePack?: (id: string) => void;
+  onOpenInCutter?: (id: string) => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({ 
@@ -1363,7 +1381,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onToggleAutoColorBySurface,
   isMobileRoutingDevice = false,
   offlinePackTrackIds,
-  onOpenOfflinePack
+  onOpenOfflinePack,
+  onOpenInCutter
 }) => {
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
   const [activeTab, setActiveTab] = useState<'active' | 'library'>('active');
@@ -2111,6 +2130,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                             isMobileRoutingDevice={isMobileRoutingDevice}
                             hasOfflinePack={Boolean(offlinePackTrackIds?.[track.id])}
                             onOpenOfflinePack={onOpenOfflinePack}
+                            onOpenInCutter={onOpenInCutter}
                           />
                         ))}
                       </div>

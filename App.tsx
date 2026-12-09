@@ -5,7 +5,7 @@ import Sidebar from './components/Sidebar';
 import { PasswordGate } from './components/PasswordGate';
 import Map from './components/Map';
 import ElevationProfile from './components/ElevationProfile';
-import { Activity, BarChart2, BarChart3, Menu, RefreshCw, FileText, WifiOff, X, Map as MapIcon, ListFilter, Sun, Moon, Lock, Compass, Settings as SettingsIcon, Languages, ChevronDown, MoreHorizontal, BookOpen, Keyboard, Upload, Dumbbell } from 'lucide-react';
+import { Activity, BarChart2, BarChart3, Menu, RefreshCw, FileText, WifiOff, X, Map as MapIcon, ListFilter, Sun, Moon, Lock, Compass, Settings as SettingsIcon, Languages, ChevronDown, MoreHorizontal, BookOpen, Keyboard, Upload, Dumbbell, Scissors } from 'lucide-react';
 import {
   AppPreferences,
   AppPreferencesProvider,
@@ -23,8 +23,6 @@ import { getLocale } from './utils/units';
 import type { AppSettingsTab } from './components/AppSettingsModal';
 import { parseGPX, mergeTracks, validateGPX, calculatePowerStats, calculateDistance, parseGPXStream, hydratePointsWithSurface, calculateSurfaceStatsFromPoints, checkTrackDuplicateGPS, findDuplicateTracksByIdenticalGPS, detectTimeGaps, splitTrackAtIndex, sliceTrackRange, closeTimeGapInTrack, reverseTrack, shiftLoopStartTrack, sanitizeTrackAllInOne, analyzeTrackValidation, autoFixTrackValidation, calculateTrackCenterAndBounds, repairTrackGradientAnomalies, applyElevationFilterToTrack, ElevationFilterStrength, hasRealGpsData, sanitizeTextMarker, sanitizeTextMarkers, sanitizeTrackMetadata, preCheckGpxUploadContent } from './utils/gpxUtils';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { parseFIT } from './utils/fitUtils';
-import { unzipSync } from 'fflate';
 import { arrayMove } from '@dnd-kit/sortable';
 import { AnimatePresence, motion } from 'motion/react';
 import type { AnalysisTab } from './components/IntensiveTrackAnalysisModal';
@@ -37,8 +35,7 @@ import { getApiUrl, apiFetch, setSessionToken, clearSessionToken } from './utils
 import { triggerHaptic } from './utils/haptics';
 import { loadWorkspaceTracks, saveWorkspaceTracks, safeGetItem, safeSetItem, safeRemoveItem, isDefaultCuratedTrack } from './utils/storage';
 import { safeStringifyOrFallback } from './domain/serialization/safeJson';
-import {
-  KomootCollectionImportModal,
+import type {
   KomootCollectionPreviewData,
   KomootCollectionImportCompletion
 } from './components/KomootCollectionImportModal';
@@ -56,12 +53,22 @@ import {
 } from './utils/mapZoom';
 import { resolveRefreshedTrackName } from './utils/workspaceQoL';
 import { useIsMobileRoutingDevice } from './components/mobile/useIsMobileRoutingDevice';
-import { OfflineRoutingPackSheet } from './components/mobile/OfflineRoutingPackSheet';
 import { listOfflineTrackPackSummaries } from './utils/offlinePackDb';
 import type { OfflineTrackPackSummary } from './utils/offlineCorridorRouting';
 
+const KomootCollectionImportModal = React.lazy(() =>
+  import('./components/KomootCollectionImportModal').then((m) => ({
+    default: m.KomootCollectionImportModal
+  }))
+);
+const OfflineRoutingPackSheet = React.lazy(() =>
+  import('./components/mobile/OfflineRoutingPackSheet').then((m) => ({
+    default: m.OfflineRoutingPackSheet
+  }))
+);
 const Map3D = React.lazy(() => import('./components/Map3D'));
 const PlannedToursView = React.lazy(() => import('./components/PlannedToursView'));
+const RouteCutterView = React.lazy(() => import('./components/RouteCutterView'));
 const ActivitiesDashboardView = React.lazy(() => import('./components/ActivitiesDashboardView'));
 const AppSettingsModal = React.lazy(() => import('./components/AppSettingsModal'));
 
@@ -123,10 +130,13 @@ const VALID_FITNESS_TABS: readonly GarminDashboardTab[] = [
   'stress'
 ];
 
-type WorkspaceView = 'map' | 'planned' | 'activities' | 'dashboard' | 'fitness' | 'training';
+type WorkspaceView = 'map' | 'cutter' | 'planned' | 'activities' | 'dashboard' | 'fitness' | 'training';
 
 function parseWorkspaceHash(hash: string): { view: WorkspaceView; fitnessTab?: GarminDashboardTab } {
   const cleaned = hash.replace(/^#\/?/, '').trim().toLowerCase();
+  if (cleaned === 'cutter' || cleaned.startsWith('cutter/') || cleaned === 'route-cutter') {
+    return { view: 'cutter' };
+  }
   if (cleaned === 'planned' || cleaned.startsWith('planned/') || cleaned === 'tours' || cleaned.startsWith('tours/')) {
     return { view: 'planned' };
   }
@@ -279,6 +289,14 @@ const App: React.FC = () => {
   const isMobileRoutingDevice = useIsMobileRoutingDevice();
   const [offlinePackTrackId, setOfflinePackTrackId] = useState<string | null>(null);
   const [offlinePackSummaries, setOfflinePackSummaries] = useState<Record<string, OfflineTrackPackSummary>>({});
+  const [cutterTrackId, setCutterTrackId] = useState<string | null>(null);
+  const handleOfflinePacksChanged = useCallback((summaries: OfflineTrackPackSummary[]) => {
+    const next: Record<string, OfflineTrackPackSummary> = {};
+    for (const s of summaries) {
+      next[s.trackId] = s;
+    }
+    setOfflinePackSummaries(next);
+  }, []);
   const mobileSheetContainerRef = useRef<HTMLDivElement | null>(null);
   const handleMobileSheetDragOffset = useCallback((offsetPx: number) => {
     const el = mobileSheetContainerRef.current;
@@ -1314,6 +1332,7 @@ const App: React.FC = () => {
         buffer = bufferOrBlob;
       }
 
+      const { parseFIT } = await import('./utils/fitUtils');
       const rawParsed = await parseFIT(buffer, name);
       if (rawParsed) {
         const parsed = sanitizeTrackMetadata(rawParsed).track;
@@ -1434,6 +1453,7 @@ const App: React.FC = () => {
           let declaredUncompressedSize = 0;
           const MAX_ZIP_ENTRIES = 250;
           const MAX_UNCOMPRESSED_TOTAL = 100 * 1024 * 1024; // 100 MB max uncompressed
+          const { unzipSync } = await import('fflate');
           const unzipped = unzipSync(zipUint8, {
             filter(entry) {
               declaredEntries++;
@@ -2121,6 +2141,93 @@ const App: React.FC = () => {
       setErrorMessage('Speichern in der Bibliothek fehlgeschlagen.');
     }
   }, [tracks, refreshCatalogTotalCount]);
+
+  const handleOpenTrackInCutter = useCallback((trackOrId?: string | GPXTrack) => {
+    if (typeof trackOrId === 'string') {
+      setCutterTrackId(trackOrId);
+      navigateWorkspace('cutter');
+      return;
+    }
+    if (trackOrId && typeof trackOrId === 'object') {
+      setTracks((prev) => {
+        const exists = prev.some((t) => t.id === trackOrId.id);
+        return exists ? prev : [...prev, { ...trackOrId, visible: true }];
+      });
+      setCutterTrackId(trackOrId.id);
+      navigateWorkspace('cutter');
+      return;
+    }
+    setCutterTrackId(markedTrackId || tracks.find((t) => hasRealGpsData(t))?.id || null);
+    navigateWorkspace('cutter');
+  }, [markedTrackId, tracks, navigateWorkspace]);
+
+  const handleApplyCutterTrackToWorkspace = useCallback((track: GPXTrack, replaceExisting = false) => {
+    setTracks((prev) => {
+      if (replaceExisting) {
+        const idx = prev.findIndex((t) => t.id === track.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...track, visible: true };
+          return next;
+        }
+      }
+      const existingIdx = prev.findIndex((t) => t.id === track.id);
+      if (existingIdx >= 0) {
+        const next = [...prev];
+        next[existingIdx] = { ...track, visible: true };
+        return next;
+      }
+      return [...prev, { ...track, visible: true }];
+    });
+    setMarkedTrackId(track.id);
+    const bounds = computeTightTrackBounds([track]);
+    if (bounds) {
+      setSelectionBounds(bounds);
+    }
+  }, []);
+
+  const handleSaveCutterTrackToPlannedTours = useCallback(async (track: GPXTrack): Promise<boolean> => {
+    try {
+      const response = await apiFetch(getApiUrl('/api/library'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: safeStringifyOrFallback(track, '{}')
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.success) {
+        setSuccessMessage(
+          tr(
+            appPrefs.language,
+            `"${track.name}" wurde unter Touren gespeichert.`,
+            `Saved "${track.name}" to Tours.`
+          )
+        );
+        if (data?.isNew !== false) {
+          setPlannedToursCount((prev) => (prev !== null ? prev + 1 : prev));
+        }
+        refreshCatalogTotalCount();
+        return true;
+      }
+      setErrorMessage(
+        data?.error ||
+          tr(
+            appPrefs.language,
+            'Speichern der Tour fehlgeschlagen.',
+            'Failed to save tour.'
+          )
+      );
+      return false;
+    } catch {
+      setErrorMessage(
+        tr(
+          appPrefs.language,
+          'Speichern der Tour fehlgeschlagen.',
+          'Failed to save tour.'
+        )
+      );
+      return false;
+    }
+  }, [appPrefs.language, refreshCatalogTotalCount]);
 
   const handleImportFromUrl = useCallback(async (
     url: string,
@@ -3122,6 +3229,21 @@ const App: React.FC = () => {
 
           <button
             type="button"
+            id="nav-tab-route-cutter"
+            aria-current={activeWorkspaceView === 'cutter' ? 'page' : undefined}
+            onClick={() => handleOpenTrackInCutter()}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeWorkspaceView === 'cutter'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
+            }`}
+          >
+            <Scissors size={14} />
+            <span>{tr(appPrefs.language, 'Cutter', 'Cutter')}</span>
+          </button>
+
+          <button
+            type="button"
             id="nav-tab-planned-tours"
             aria-current={activeWorkspaceView === 'planned' ? 'page' : undefined}
             onClick={() => navigateWorkspace('planned')}
@@ -3381,6 +3503,24 @@ const App: React.FC = () => {
 
                   <button
                     type="button"
+                    id="btn-mobile-open-cutter"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setMobileToolsMenuOpen(false);
+                      handleOpenTrackInCutter();
+                    }}
+                    className={`w-full min-h-[44px] px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-bold cursor-pointer ${
+                      activeWorkspaceView === 'cutter'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Scissors size={15} className="text-indigo-500" />
+                    <span>{tr(appPrefs.language, 'Route Cutter & Etappen', 'Route Cutter & Stages')}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => {
                       triggerHaptic('light');
                       setMobileToolsMenuOpen(false);
@@ -3553,6 +3693,32 @@ const App: React.FC = () => {
           )}
         </AnimatePresence>
 
+        {/* Full-Screen Trailcraft Route Cutter Studio */}
+        {activeWorkspaceView === 'cutter' && (
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom,0px))] lg:pb-0">
+            <ErrorBoundary
+              fallbackTitle={tr(appPrefs.language, 'Route Cutter konnte nicht geladen werden', 'Route Cutter could not be loaded')}
+              fallbackMessage={tr(appPrefs.language, 'Beim Laden des Route Cutters ist ein Fehler aufgetreten. Bitte lade die Seite neu.', 'Failed to load Route Cutter. Please reload the page.')}
+            >
+              <Suspense fallback={<LazyViewFallback label={tr(appPrefs.language, 'Route Cutter wird geladen…', 'Loading Route Cutter…')} />}>
+                <RouteCutterView
+                  tracks={tracks}
+                  initialTrackId={cutterTrackId || markedTrackId}
+                  activeLayer={activeLayer}
+                  isDark={theme === 'dark'}
+                  language={appPrefs.language}
+                  ftp={ftp}
+                  userWeight={userWeight}
+                  estimatedSpeed={estimatedSpeed}
+                  onApplyTrackToWorkspace={handleApplyCutterTrackToWorkspace}
+                  onSaveTrackToPlannedTours={handleSaveCutterTrackToPlannedTours}
+                  onNavigateToMap={() => navigateWorkspace('map')}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+
         {/* Full-Screen Planned Tours (Komoot-Style Library) */}
         {activeWorkspaceView === 'planned' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom,0px))] lg:pb-0">
@@ -3567,6 +3733,7 @@ const App: React.FC = () => {
                   userWeight={userWeight}
                   estimatedSpeed={estimatedSpeed}
                   onOpenTourSolo={(tr) => replaceWorkspaceWithTracks([tr], true)}
+                  onOpenTourInCutter={(tourTrack) => handleOpenTrackInCutter(tourTrack)}
                   onOpenToursBatch={(batchTracks, replaceWorkspace) => {
                     if (replaceWorkspace) {
                       replaceWorkspaceWithTracks(batchTracks, true);
@@ -3766,6 +3933,7 @@ const App: React.FC = () => {
             suggestedFtp={suggestedFtp}
             onLoadLibraryTrack={handleLoadLibraryTrack}
             onSaveTrackToLibrary={handleSaveTrackToLibrary}
+            onOpenInCutter={(id) => handleOpenTrackInCutter(id)}
             onOpenComparison={() => {
               setComparisonOpen(true);
               setIsMobileMenuOpen(false);
@@ -4009,15 +4177,17 @@ const App: React.FC = () => {
 
             {/* Strictly Mobile-Only Per-Track Offline Routing Pack Sheet */}
             {isMobileRoutingDevice && offlinePackTrack && (
-              <OfflineRoutingPackSheet
-                isOpen={Boolean(offlinePackTrack)}
-                track={offlinePackTrack}
-                activeLayer={activeLayer}
-                isDark={theme === 'dark'}
-                language={appPrefs.language}
-                onClose={() => setOfflinePackTrackId(null)}
-                onPackChanged={handleOfflinePackChanged}
-              />
+              <Suspense fallback={null}>
+                <OfflineRoutingPackSheet
+                  isOpen={Boolean(offlinePackTrack)}
+                  track={offlinePackTrack}
+                  activeLayer={activeLayer}
+                  isDark={theme === 'dark'}
+                  language={appPrefs.language}
+                  onClose={() => setOfflinePackTrackId(null)}
+                  onPackChanged={handleOfflinePackChanged}
+                />
+              </Suspense>
             )}
           </div>
 
@@ -4236,17 +4406,21 @@ const App: React.FC = () => {
             )}
           </AnimatePresence>
 
-          <KomootCollectionImportModal
-            collection={pendingKomootCollection}
-            ftp={ftp}
-            userWeight={userWeight}
-            estimatedSpeed={estimatedSpeed}
-            existingWorkspaceTracks={tracks}
-            defaultSaveAsPlanned={true}
-            defaultOpenOnMap={true}
-            onComplete={handleKomootCollectionComplete}
-            onClose={() => setPendingKomootCollection(null)}
-          />
+          {pendingKomootCollection && (
+            <Suspense fallback={null}>
+              <KomootCollectionImportModal
+                collection={pendingKomootCollection}
+                ftp={ftp}
+                userWeight={userWeight}
+                estimatedSpeed={estimatedSpeed}
+                existingWorkspaceTracks={tracks}
+                defaultSaveAsPlanned={true}
+                defaultOpenOnMap={true}
+                onComplete={handleKomootCollectionComplete}
+                onClose={() => setPendingKomootCollection(null)}
+              />
+            </Suspense>
+          )}
           
           {errorMessage && (
             <div className="absolute top-20 left-1/2 -translate-x-1/2 z-[1001] bg-red-500/90 backdrop-blur-sm text-white px-6 py-3 rounded-xl shadow-xl text-sm font-medium animate-bounce-in max-w-md whitespace-pre-line text-center">
@@ -4406,6 +4580,7 @@ const App: React.FC = () => {
                 tracks={tracks}
                 isOnline={isOnline}
                 onGarminDataSynced={refreshCatalogTotalCount}
+                onOfflinePacksChanged={handleOfflinePacksChanged}
                 onLoadGarminTrack={(tr) => {
                   handleLoadLibraryTrack(tr);
                   if (hasRealGpsData(tr)) {

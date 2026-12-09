@@ -1,3 +1,5 @@
+import { queryOverpassResilient } from './overpassGateway';
+
 export type SurfaceCategory =
   | 'Asphalt'
   | 'Fahrradweg'
@@ -292,13 +294,6 @@ function buildSpacedSamples(points: SurfaceInputPoint[]): {
 
 const VALHALLA_TRACE_URL = 'https://valhalla1.openstreetmap.de/trace_attributes';
 
-const OVERPASS_SERVERS = [
-  'https://overpass.private.coffee/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
-  'https://z.overpass-api.de/api/interpreter',
-];
-
 async function runValhallaStage(
   samples: SampleNode[],
   activityType?: string
@@ -419,27 +414,11 @@ async function queryOverpassCorridor(
     .join(',');
   const overpassQuery = `[out:json][timeout:12];\nway["highway"](around:25,${coordList});\nout tags geom;`;
 
-  for (const server of OVERPASS_SERVERS) {
-    try {
-      const response = await fetch(server, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(overpassQuery),
-        headers: {
-          'User-Agent': 'GPXRouteMasterApplet/2.0',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        signal: AbortSignal.timeout(9000),
-      });
-      if (!response.ok) continue;
-      const json = await response.json();
-      if (Array.isArray(json?.elements)) {
-        return json.elements;
-      }
-    } catch {
-      // Try next Overpass mirror
-    }
-  }
-  return null;
+  const res = await queryOverpassResilient(overpassQuery, {
+    timeoutMs: 9000,
+    userAgent: 'GPXRouteMasterApplet/2.0 (Surface Analysis)',
+  });
+  return res.ok ? res.elements : null;
 }
 
 async function runOverpassCorridorStage(

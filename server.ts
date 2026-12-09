@@ -52,15 +52,12 @@ import {
   getSurfaceAnalysisCache,
   saveSurfaceAnalysisCache,
   renameTourGroup,
-  batchAssignTourGroup,
-  getSurfaceCacheConfig,
-  saveSurfaceCacheConfig,
-  getSurfaceCacheStats,
-  clearSurfaceAnalysisCache
+  batchAssignTourGroup
 } from "./utils/db.js";
 import { analyzeRouteSurfacePipeline } from "./utils/surfaceAnalyzer.js";
-import { validateValhallaRouteRequest, fetchValhallaSnappedRoute } from "./utils/valhallaRouting.js";
-import { validateOfflineCorridorRequest, fetchOfflineCorridorGraph } from "./utils/offlineCorridorRouting.js";
+import { queryOverpassResilient } from "./utils/overpassGateway.js";
+import { createRoutingCacheRouter } from "./server/routes/routingCacheRouter.js";
+import { createCutterRouter } from "./server/routes/cutterRouter.js";
 import { calculateSurfaceStatsFromPoints, hydratePointsWithSurface } from "./utils/gpxUtils.js";
 import { sanitizeMetadataRecursive, sanitizePlainText, sanitizeTextMarkers } from "./utils/trackSanitizer.js";
 import { safeJsonParse, safeStringifyOrFallback } from "./domain/serialization/safeJson.js";
@@ -570,7 +567,7 @@ async function startServer() {
 
   // Apply stricter rate limits to outbound proxy / external fetch & AI endpoints
   app.use(
-    ["/api/import-url", "/api/weather", "/api/analyze-surface", "/api/routing/valhalla", "/api/routing/offline-corridor", "/api/intensive-analysis"],
+    ["/api/import-url", "/api/weather", "/api/analyze-surface", "/api/routing/valhalla", "/api/routing/offline-corridor", "/api/cutter/stops", "/api/cutter/stops/search", "/api/intensive-analysis"],
     outboundProxyLimiter.middleware
   );
 
@@ -1055,152 +1052,15 @@ async function startServer() {
     }
   });
 
-  // Bounded in-memory LRU cache (15 min TTL, max 120 routes) for fast profile toggling & undo
-  const valhallaRouteCache = new Map<string, { expiresAt: number; result: Awaited<ReturnType<typeof fetchValhallaSnappedRoute>> }>();
-  const VALHALLA_CACHE_TTL_MS = 15 * 60 * 1000;
-  const VALHALLA_CACHE_MAX_ENTRIES = 120;
-
-  // OSM Valhalla road & trail snapping proxy (fixed FOSSGIS endpoints, strict coordinate & profile validation)
-  app.post("/api/routing/valhalla", async (req, res) => {
-    const validated = validateValhallaRouteRequest(req.body);
-    if (validated.ok === false) {
-      return res.status(400).json({
-        success: false,
-        error: validated.error,
-      });
-    }
-
-    const { waypoints, profile, language } = validated.data;
-    const cacheKey = `${profile}|${language}|${waypoints.map((w) => `${w.lat},${w.lng}`).join(";")}`;
-    const now = Date.now();
-    const cached = valhallaRouteCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      // Refresh LRU recency
-      valhallaRouteCache.delete(cacheKey);
-      valhallaRouteCache.set(cacheKey, cached);
-      return res.json({
-        success: true,
-        cached: true,
-        ...cached.result,
-      });
-    }
-    if (cached) {
-      valhallaRouteCache.delete(cacheKey);
-    }
-
-    try {
-      const result = await fetchValhallaSnappedRoute(waypoints, profile, language);
-      if (valhallaRouteCache.size >= VALHALLA_CACHE_MAX_ENTRIES) {
-        const oldestKey = valhallaRouteCache.keys().next().value;
-        if (oldestKey !== undefined) valhallaRouteCache.delete(oldestKey);
-      }
-      valhallaRouteCache.set(cacheKey, {
-        expiresAt: now + VALHALLA_CACHE_TTL_MS,
-        result,
-      });
-      return res.json({
-        success: true,
-        cached: false,
-        ...result,
-      });
-    } catch (err: any) {
-      console.warn("[Valhalla Routing API] Upstream route calculation failed:", err?.message || err);
-      return res.status(502).json({
-        success: false,
-        fallbackSuggested: true,
-        error: "Routing service temporarily unavailable. Using direct route fallback.",
-      });
-    }
-  });
-
-  // Bounded in-memory LRU cache (30 min TTL, max 40 corridors) for downloadable offline routing packs
-  const offlineCorridorCache = new Map<string, { expiresAt: number; graph: Awaited<ReturnType<typeof fetchOfflineCorridorGraph>> }>();
-  const OFFLINE_CORRIDOR_CACHE_TTL_MS = 30 * 60 * 1000;
-  const OFFLINE_CORRIDOR_CACHE_MAX_ENTRIES = 40;
-
-  // Compiles an OpenStreetMap road & trail corridor graph around a GPX track for offline mobile A* routing
-  app.post("/api/routing/offline-corridor", async (req, res) => {
-    const validated = validateOfflineCorridorRequest(req.body);
-    if (validated.ok === false) {
-      return res.status(400).json({
-        success: false,
-        error: validated.error,
-      });
-    }
-
-    const { points, bufferMeters } = validated.data;
-    const cacheKey = `${bufferMeters}|${points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(";")}`;
-    const now = Date.now();
-    const cached = offlineCorridorCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      offlineCorridorCache.delete(cacheKey);
-      offlineCorridorCache.set(cacheKey, cached);
-      return res.json({
-        success: true,
-        cached: true,
-        graph: cached.graph,
-      });
-    }
-    if (cached) {
-      offlineCorridorCache.delete(cacheKey);
-    }
-
-    try {
-      const graph = await fetchOfflineCorridorGraph(points, bufferMeters);
-      if (offlineCorridorCache.size >= OFFLINE_CORRIDOR_CACHE_MAX_ENTRIES) {
-        const oldestKey = offlineCorridorCache.keys().next().value;
-        if (oldestKey !== undefined) offlineCorridorCache.delete(oldestKey);
-      }
-      offlineCorridorCache.set(cacheKey, {
-        expiresAt: now + OFFLINE_CORRIDOR_CACHE_TTL_MS,
-        graph,
-      });
-      return res.json({
-        success: true,
-        cached: false,
-        graph,
-      });
-    } catch (err: any) {
-      console.warn("[Offline Corridor API] Failed to compile corridor graph:", err?.message || err);
-      return res.status(502).json({
-        success: false,
-        error: "Offline-Korridordaten konnten derzeit nicht von OpenStreetMap geladen werden. Bitte später erneut versuchen.",
-      });
-    }
-  });
-
-  // Configurable Surface Analysis Cache endpoints
-  app.get("/api/cache/surface", (_req, res) => {
-    try {
-      res.json({ success: true, stats: getSurfaceCacheStats() });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: safeServerError(err, "Failed to read surface cache stats") });
-    }
-  });
-
-  app.put("/api/cache/surface/config", (req, res) => {
-    try {
-      const { enabled, ttlDays, maxEntries } = req.body || {};
-      const stats = saveSurfaceCacheConfig({
-        ...(typeof enabled === "boolean" ? { enabled } : {}),
-        ...(ttlDays !== undefined ? { ttlDays: Number(ttlDays) } : {}),
-        ...(maxEntries !== undefined ? { maxEntries: Number(maxEntries) } : {}),
-      });
-      res.json({ success: true, stats });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: safeServerError(err, "Failed to update surface cache config") });
-    }
-  });
-
-  app.delete("/api/cache/surface", (_req, res) => {
-    try {
-      const deletedCount = clearSurfaceAnalysisCache();
-      downsampledPointsCache.clear();
-      res.json({ success: true, deletedCount, stats: getSurfaceCacheStats() });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: safeServerError(err, "Failed to clear surface cache") });
-    }
-  });
+  // Mount modular Routing, Surface Cache, and Route Cutter Express routers (behind auth & rate-limiting)
+  app.use(
+    "/api",
+    createRoutingCacheRouter({
+      safeServerError,
+      onClearSurfaceCache: () => downsampledPointsCache.clear(),
+    })
+  );
+  app.use("/api", createCutterRouter());
 
   // POST /api/intensive-analysis: Deep intensive GPS track analysis with time, calories, route tips, events & food/water discovery
   app.post("/api/intensive-analysis", async (req, res) => {
@@ -1309,27 +1169,11 @@ async function startServer() {
           node["tourism"~"alpine_hut|wilderness_hut|shelter"](${bboxStr});
         );out 60;`;
 
-        const OVERPASS_SERVERS = [
-          "https://overpass.private.coffee/api/interpreter",
-          "https://overpass.kumi.systems/api/interpreter",
-          "https://overpass-api.de/api/interpreter"
-        ];
-
-        let poiData: any = null;
-        for (const srv of OVERPASS_SERVERS) {
-          try {
-            const resp = await fetch(srv, {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: `data=${encodeURIComponent(overpassPOIQuery)}`,
-              signal: AbortSignal.timeout(6000)
-            });
-            if (resp.ok) {
-              poiData = await resp.json();
-              break;
-            }
-          } catch (err) {}
-        }
+        const poiRes = await queryOverpassResilient(overpassPOIQuery, {
+          timeoutMs: 6000,
+          userAgent: "GPX-Route-Master/1.0 (Intensive Analysis POIs)",
+        });
+        const poiData = poiRes.ok ? { elements: poiRes.elements } : null;
 
         if (poiData && poiData.elements && Array.isArray(poiData.elements) && poiData.elements.length > 0) {
           const stepDistances = calculateCumulativeDistances(points);
@@ -1960,6 +1804,10 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         points.length < 2
       );
 
+      const parsedWaypoints = Array.isArray(parsedRawDetails?.metadata?.waypoints)
+        ? parsedRawDetails.metadata.waypoints
+        : undefined;
+
       // Reconstruct fully hydrated track structure
       const track = {
         id: r.id,
@@ -1982,6 +1830,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         maxSlope: r.max_slope !== undefined && r.max_slope !== null ? r.max_slope : 0,
         color: r.color || '#3b82f6',
         hasTimestamps: r.has_timestamps === 1,
+        ...(parsedWaypoints && parsedWaypoints.length > 0 ? { waypoints: parsedWaypoints } : {}),
         rawFileDetails: parsedRawDetails,
         isVirtual: isVirtualTrack,
         visible: true
@@ -2019,6 +1868,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         color,
         hasTimestamps,
         isVirtual,
+        waypoints,
         rawFileDetails
       } = req.body;
 
@@ -2033,6 +1883,56 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
       if (points.length > 100000) {
         return res.status(400).json({ success: false, error: "Points array exceeds maximum allowed length of 100,000 points." });
       }
+
+      const VALID_WPT_CATEGORIES = new Set([
+        "hotel",
+        "place",
+        "food",
+        "water",
+        "train",
+        "summit",
+        "note"
+      ]);
+      const safeWaypoints = Array.isArray(waypoints)
+        ? waypoints
+            .slice(0, 200)
+            .map((w: any, idx: number) => {
+              if (!w || typeof w !== "object") return null;
+              const lat = Number(w.lat);
+              const lng = Number(w.lng);
+              if (
+                !Number.isFinite(lat) ||
+                !Number.isFinite(lng) ||
+                lat < -90 ||
+                lat > 90 ||
+                lng < -180 ||
+                lng > 180
+              ) {
+                return null;
+              }
+              const wptName = sanitizePlainText(w.name || `Wegpunkt #${idx + 1}`, 120) || `Wegpunkt #${idx + 1}`;
+              const wptId = sanitizePlainText(w.id || `wpt-${idx + 1}`, 80) || `wpt-${idx + 1}`;
+              const wptCategory = VALID_WPT_CATEGORIES.has(String(w.category || ""))
+                ? String(w.category)
+                : "note";
+              const wptEle = Number(w.ele);
+              const wptDist = Number(w.distanceAlongTrackKm);
+              const wptNote = w.note ? sanitizePlainText(w.note, 280) : undefined;
+              const wptSym = w.sym ? sanitizePlainText(w.sym, 48) : undefined;
+              return {
+                id: wptId,
+                name: wptName,
+                category: wptCategory,
+                lat: Number(lat.toFixed(6)),
+                lng: Number(lng.toFixed(6)),
+                ...(Number.isFinite(wptEle) ? { ele: Number(wptEle.toFixed(1)) } : {}),
+                ...(wptNote ? { note: wptNote } : {}),
+                ...(wptSym ? { sym: wptSym } : {}),
+                ...(Number.isFinite(wptDist) && wptDist >= 0 ? { distanceAlongTrackKm: Number(wptDist.toFixed(2)) } : {})
+              };
+            })
+            .filter(Boolean)
+        : undefined;
 
       const safeTrackName = sanitizePlainText(name, 200) || "Unbenannter Track";
       const tagsList = (
@@ -2049,26 +1949,37 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         ? sanitizePlainText(originalFilename, 255)
         : (rawFileDetails?.fileName ? sanitizePlainText(rawFileDetails.fileName, 255) : undefined);
       const safeActivityType = activityType === "running" ? "running" : "cycling";
+      const hasWaypointsPayload = Array.isArray(safeWaypoints) && safeWaypoints.length > 0;
       const safeRawFileDetails = rawFileDetails && typeof rawFileDetails === "object"
         ? sanitizeMetadataRecursive({
             ...rawFileDetails,
             metadata: {
               ...(rawFileDetails.metadata || {}),
-              ...(isVirtual === true ? { isVirtual: true } : {})
+              ...(isVirtual === true ? { isVirtual: true } : {}),
+              ...(hasWaypointsPayload ? { waypoints: safeWaypoints } : {})
             }
           })
-        : isVirtual === true
-        ? { fileType: 'gpx', fileName: safeOrigFilename || `${safeTrackName}.gpx`, metadata: { isVirtual: true } }
+        : isVirtual === true || hasWaypointsPayload
+        ? {
+            fileType: 'gpx',
+            fileName: safeOrigFilename || `${safeTrackName}.gpx`,
+            metadata: {
+              ...(isVirtual === true ? { isVirtual: true } : {}),
+              ...(hasWaypointsPayload ? { waypoints: safeWaypoints } : {})
+            }
+          }
         : undefined;
       const safeSurfaceStats = Array.isArray(surfaceStats)
         ? sanitizeMetadataRecursive(surfaceStats)
         : surfaceStats;
 
       const safeColor = color ? sanitizeHexColor(color, '#3b82f6') : '#3b82f6';
+      const trimmedId = id.trim();
+      const existedBefore = Boolean(getTrackDetails(trimmedId));
 
       // Execute SaveTrackUseCase to strictly validate Domain invariants & invariants
       const domainSaveRes = await saveTrackUseCase.execute({
-        id: id.trim(),
+        id: trimmedId,
         name: safeTrackName,
         points,
         color: safeColor,
@@ -2088,7 +1999,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
 
       // Also persist legacy metadata extensions (powerStats, surfaceStats, climbs, rawFileDetails) to SQLite
       saveTrack({
-        id: id.trim(),
+        id: trimmedId,
         name: safeTrackName,
         distance: parseFloat(String(distance)) || 0,
         ascent: parseFloat(String(ascent)) || 0,
@@ -2111,7 +2022,7 @@ Antworte ausschließlich im folgenden JSON-Format (innerhalb eines \`\`\`json Bl
         rawFileDetails: safeRawFileDetails
       });
 
-      res.json({ success: true, id: domainSaveRes.data.id });
+      res.json({ success: true, id: domainSaveRes.data.id, isNew: !existedBefore });
     } catch (err: any) {
       console.error("Error saving track to library:", err);
       res.status(500).json({ success: false, error: safeServerError(err, "Failed to save track") });

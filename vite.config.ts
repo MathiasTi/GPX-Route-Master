@@ -102,6 +102,10 @@ export default defineConfig(({ mode, command }) => {
           output: {
             manualChunks(id) {
               if (!id.includes('node_modules')) return;
+              if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) return 'vendor-react';
+              if (id.includes('/lucide-react/')) return 'vendor-icons';
+              if (id.includes('/@dnd-kit/')) return 'vendor-dnd';
+              if (id.includes('/fit-decoder/') || id.includes('/fflate/')) return 'vendor-fit';
               if (id.includes('/three/') || id.includes('three-stdlib')) return 'vendor-three';
               if (id.includes('/maplibre-gl/') || id.includes('/@vis.gl/react-maplibre/')) return 'vendor-maplibre';
               if (id.includes('/leaflet/') || id.includes('/react-leaflet/')) return 'vendor-leaflet';

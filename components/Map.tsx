@@ -46,6 +46,7 @@ import {
   OFF_ROUTE_ENTER_METERS,
   OFF_ROUTE_EXIT_METERS,
   buildDirectBearingFallbackRoute,
+  computeLiveClimbProState,
   computeLiveDetourProgress,
   computeLiveTrackProgress,
   resolveTrackRoutingProfile,
@@ -53,6 +54,14 @@ import {
   selectRejoinTargetPoint,
   shouldTriggerAutoReroute
 } from '../utils/liveNavigation';
+import {
+  cancelNavigationSpeech,
+  createInitialVoiceGuidanceState,
+  evaluateVoiceGuidanceCue,
+  speakNavigationCue,
+  unlockNavigationSpeech,
+  type VoiceGuidanceState
+} from '../utils/voiceGuidance';
 import {
   fastHaversineMeters,
   routeOnOfflineCorridorGraph,
@@ -1164,11 +1173,21 @@ const Map: React.FC<MapProps> = ({
   const [isCalculatingDetour, setIsCalculatingDetour] = useState<boolean>(false);
   const [detourError, setDetourError] = useState<string | null>(null);
   const [autoRerouteEnabled, setAutoRerouteEnabled] = useState<boolean>(true);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('gpx_live_nav_voice_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [isNetworkOffline, setIsNetworkOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine === false : false
   );
   const wasOffRouteRef = useRef<boolean>(false);
   const hasJoinedTrackRef = useRef<boolean>(false);
+  const voiceGuidanceStateRef = useRef<VoiceGuidanceState>(createInitialVoiceGuidanceState());
   const detourAbortRef = useRef<AbortController | null>(null);
   const activeOfflinePackRef = useRef<OfflineTrackRoutingPack | null>(null);
   const lastAutoRerouteAttemptRef = useRef<{ timeMs: number; lat: number; lng: number } | null>(null);
@@ -1671,6 +1690,11 @@ const Map: React.FC<MapProps> = ({
     return computeLiveDetourProgress(gpsFix, activeDetour);
   }, [effectiveLiveNavActive, gpsFix, activeDetour]);
 
+  const liveClimbProState = useMemo(() => {
+    if (!effectiveLiveNavActive || !activeTrack || !liveTrackProgress) return null;
+    return computeLiveClimbProState(activeTrack, liveTrackProgress.distanceCompletedKm);
+  }, [effectiveLiveNavActive, activeTrack, liveTrackProgress]);
+
   useEffect(() => {
     if (!liveTrackProgress) {
       wasOffRouteRef.current = false;
@@ -1684,6 +1708,51 @@ const Map: React.FC<MapProps> = ({
     }
     wasOffRouteRef.current = liveTrackProgress.isOffRoute;
   }, [liveTrackProgress]);
+
+  // Reset voice guidance deduplication state & cancel speech whenever live nav stops or track changes
+  useEffect(() => {
+    voiceGuidanceStateRef.current = createInitialVoiceGuidanceState();
+    if (!effectiveLiveNavActive) {
+      cancelNavigationSpeech();
+    } else if (voiceEnabled) {
+      unlockNavigationSpeech();
+    }
+    return () => {
+      cancelNavigationSpeech();
+    };
+  }, [effectiveLiveNavActive, activeTrack?.id]);
+
+  // Spoken turn-by-turn, off-route, and ClimbPro cues via Web Speech API (strictly mobile-only)
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !voiceEnabled) {
+      if (!voiceEnabled) cancelNavigationSpeech();
+      return;
+    }
+    const result = evaluateVoiceGuidanceCue({
+      language,
+      gpsStatus,
+      progress: liveTrackProgress,
+      activeDetour,
+      detourProgress: liveDetourProgress,
+      autoRerouteEnabled,
+      climbPro: liveClimbProState,
+      prevState: voiceGuidanceStateRef.current
+    });
+    voiceGuidanceStateRef.current = result.nextState;
+    if (result.utterance) {
+      speakNavigationCue(result.utterance, language);
+    }
+  }, [
+    effectiveLiveNavActive,
+    voiceEnabled,
+    language,
+    gpsStatus,
+    liveTrackProgress,
+    activeDetour,
+    liveDetourProgress,
+    autoRerouteEnabled,
+    liveClimbProState
+  ]);
 
   const activeTrackId = activeTrack?.id ?? null;
 
@@ -3593,7 +3662,28 @@ const Map: React.FC<MapProps> = ({
             });
           }}
           isWakeLockActive={isWakeLockActive}
-          onStop={() => onToggleLiveNav?.(false)}
+          voiceEnabled={voiceEnabled}
+          onToggleVoice={() => {
+            setVoiceEnabled((prev) => {
+              const next = !prev;
+              try {
+                window.localStorage.setItem('gpx_live_nav_voice_enabled', String(next));
+              } catch {
+                // Ignore storage errors
+              }
+              if (next) {
+                unlockNavigationSpeech();
+              } else {
+                cancelNavigationSpeech();
+              }
+              return next;
+            });
+          }}
+          climbPro={liveClimbProState}
+          onStop={() => {
+            cancelNavigationSpeech();
+            onToggleLiveNav?.(false);
+          }}
           language={language}
           bottomOffsetClass={
             isBottomBarObscuring

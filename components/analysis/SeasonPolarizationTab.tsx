@@ -372,7 +372,13 @@ export const SeasonPolarizationTab: React.FC<SeasonPolarizationTabProps> = ({
                     <span className="text-xs text-slate-400 ml-0.5">%</span>
                   </div>
                   <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {polarized.totalSessions} Einheiten · {(polarized.totalMinutes / 60).toFixed(1)} h ausgewertet
+                    {polarized.totalSessions} Einheiten · {(polarized.totalMinutes / 60).toFixed(1)} h
+                    {polarized.estimatedSessions > 0 && (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {' '}
+                        · {polarized.sensorSessions} Sensor / {polarized.estimatedSessions} geschätzt ({polarized.estimatedSharePct}%)
+                      </span>
+                    )}
                   </div>
                 </>
               ) : (
@@ -417,7 +423,7 @@ export const SeasonPolarizationTab: React.FC<SeasonPolarizationTabProps> = ({
               </div>
 
               <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <LineChart data={cumulativeChartRows} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                     <XAxis
@@ -486,7 +492,7 @@ export const SeasonPolarizationTab: React.FC<SeasonPolarizationTabProps> = ({
               </div>
 
               <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <BarChart data={monthlyChartRows} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
                     <XAxis
@@ -608,7 +614,7 @@ export const SeasonPolarizationTab: React.FC<SeasonPolarizationTabProps> = ({
 
             {polarized.weeks.length > 0 ? (
               <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <BarChart data={polarized.weeks} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
                     <XAxis

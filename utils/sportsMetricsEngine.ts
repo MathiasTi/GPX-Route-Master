@@ -8,6 +8,13 @@ import {
 } from './gpxUtils';
 import { minettiGapFactor } from './runningMetricsEngine';
 import { resolveTrackCapabilities } from './trackTelemetryCapabilities';
+import {
+  computeCompositeRecovery,
+  computeEwmaAcwrSeriesFromDaily,
+  computeUnifiedActivityLoad,
+  type CompositeRecoveryFactor
+} from './trainingLoadEngine';
+import type { TrainingVitalsSnapshot } from './trainingPlanEngine';
 
 export type ClimateCondition = 'cool' | 'moderate' | 'warm';
 
@@ -114,7 +121,7 @@ export interface LongitudinalActivityInput {
   id: string;
   name: string;
   date: string; // YYYY-MM-DD or ISO
-  sport: 'cycling' | 'running';
+  sport: 'cycling' | 'running' | 'other';
   distanceKm: number;
   durationSec: number;
   ascentM?: number;
@@ -165,6 +172,8 @@ export interface LongitudinalFitnessMetrics {
     estimatedHours: number;
     latestSessionTss: number;
     readinessLabel: 'fresh' | 'light' | 'moderate' | 'hard' | 'very_hard';
+    statusText?: string;
+    factors?: CompositeRecoveryFactor[];
   };
   efTrend: {
     points: Array<{
@@ -936,12 +945,17 @@ export function computeTrackSportsMetrics(
 
   // --- 4. Fueling & Hydration Calculator ---
   const durationHours = Math.max(0.1, movingTimeSec / 3600);
-  const intensityFactor =
-    sport === 'cycling' && normalizedPower
-      ? Number(clamp(normalizedPower / ftp, 0.35, 1.35).toFixed(2))
-      : avgHr && maxHr > rhr
-      ? Number(clamp(((avgHr - rhr) / (maxHr - rhr)) * 1.05, 0.45, 1.15).toFixed(2))
-      : null;
+  const unifiedLoad = computeUnifiedActivityLoad({
+    durationSec: movingTimeSec,
+    category: sport,
+    isCogganPowerEligible: sport === 'cycling' && capabilities.hasNativePower,
+    normalizedPower,
+    avgHr,
+    ftp,
+    maxHr,
+    rhr
+  });
+  const intensityFactor = !unifiedLoad.isEstimated ? unifiedLoad.intensityFactor : null;
 
   const effectiveIf = intensityFactor ?? 0.72;
   const totalKcal =
@@ -1087,7 +1101,7 @@ export function computeTrackSportsMetrics(
   const sessionTss =
     track.powerStats?.tss && capabilities.hasNativePower
       ? Math.round(track.powerStats.tss)
-      : Math.round(durationHours * effectiveIf * effectiveIf * 100);
+      : unifiedLoad.tss;
   const recovery = estimateRecoveryFromTss(sessionTss);
 
   return {
@@ -1160,43 +1174,25 @@ export function computeTrackSportsMetrics(
 export function computeLongitudinalFitnessMetrics(
   activities: LongitudinalActivityInput[],
   dailySeries: LongitudinalDailyPoint[],
-  options: { ftp?: number; weightKg?: number; sportFilter?: 'all' | 'cycling' | 'running' } = {}
+  options: {
+    ftp?: number;
+    weightKg?: number;
+    sportFilter?: 'all' | 'cycling' | 'running';
+    vitals?: TrainingVitalsSnapshot | null;
+  } = {}
 ): LongitudinalFitnessMetrics {
   const weightKg = Math.max(40, options.weightKg || 75);
   const ftp = Math.max(80, options.ftp || 220);
 
-  // 1. ACWR (7-day rolling acute load vs 28-day rolling chronic load)
-  const acwrSeries: LongitudinalFitnessMetrics['acwr']['series'] = [];
-  let finalDayAcwrPoint: LongitudinalFitnessMetrics['acwr']['series'][number] | null = null;
-  for (let i = 0; i < dailySeries.length; i++) {
-    const start7 = Math.max(0, i - 6);
-    const start28 = Math.max(0, i - 27);
-    let sum7 = 0;
-    for (let j = start7; j <= i; j++) sum7 += dailySeries[j].tss;
-    let sum28 = 0;
-    for (let j = start28; j <= i; j++) sum28 += dailySeries[j].tss;
+  // 1. Consistent bias-corrected EWMA ACWR (matches Fitness CTL/ATL & Coaching)
+  const acwrSeries = computeEwmaAcwrSeriesFromDaily(dailySeries);
+  const finalDayDate = dailySeries.length > 0 ? dailySeries[dailySeries.length - 1].date : null;
+  const lastAcwrCandidate = acwrSeries.length > 0 ? acwrSeries[acwrSeries.length - 1] : null;
+  const latestAcwrPoint =
+    lastAcwrCandidate && finalDayDate && lastAcwrCandidate.date === finalDayDate
+      ? lastAcwrCandidate
+      : null;
 
-    const acute = sum7 / (i - start7 + 1);
-    const chronicWindowDays = i - start28 + 1;
-    const chronic = sum28 / chronicWindowDays;
-    const ratio = chronic >= 5 ? Number(clamp(acute / chronic, 0, 3.0).toFixed(2)) : 0;
-
-    if (i >= 13 && chronic >= 5) {
-      const pt = {
-        date: dailySeries[i].date,
-        formattedDate: dailySeries[i].formattedDate,
-        acwr: ratio,
-        acuteLoad: Math.round(acute),
-        chronicLoad: Math.round(chronic)
-      };
-      acwrSeries.push(pt);
-      if (i === dailySeries.length - 1) {
-        finalDayAcwrPoint = pt;
-      }
-    }
-  }
-
-  const latestAcwrPoint = finalDayAcwrPoint;
   let acwrStatus: LongitudinalFitnessMetrics['acwr']['status'] = 'insufficient_data';
   if (latestAcwrPoint) {
     if (latestAcwrPoint.acwr < 0.8) acwrStatus = 'undertraining';
@@ -1245,46 +1241,23 @@ export function computeLongitudinalFitnessMetrics(
     else rampStatus = 'aggressive';
   }
 
-  // 4. Current Recovery Estimate from latest non-zero session (decayed by elapsed rest days)
-  const latestNonZeroIdx = (() => {
-    for (let idx = dailySeries.length - 1; idx >= 0; idx--) {
-      if (dailySeries[idx].tss > 0) return idx;
-    }
-    return -1;
-  })();
-  const latestNonZeroDay = latestNonZeroIdx >= 0 ? dailySeries[latestNonZeroIdx] : null;
-  const latestSessionTss = latestNonZeroDay ? latestNonZeroDay.tss : 0;
-  const latestRec = estimateRecoveryFromTss(latestSessionTss);
-  const daysSinceLatestSession = latestNonZeroIdx >= 0 ? Math.max(0, dailySeries.length - 1 - latestNonZeroIdx) : 0;
-  const remainingRecoveryHours = Math.max(0, Math.round(latestRec.estimatedHours - daysSinceLatestSession * 24));
-  const recoveryStatus: LongitudinalFitnessMetrics['recovery'] =
-    latestSessionTss <= 10 || remainingRecoveryHours <= 0
-      ? {
-          estimatedHours: 0,
-          latestSessionTss: remainingRecoveryHours <= 0 && latestSessionTss > 10 ? latestSessionTss : 0,
-          readinessLabel: 'fresh'
-        }
-      : {
-          estimatedHours: remainingRecoveryHours,
-          latestSessionTss,
-          readinessLabel:
-            remainingRecoveryHours >= 40
-              ? 'very_hard'
-              : remainingRecoveryHours >= 24
-              ? 'hard'
-              : remainingRecoveryHours >= 12
-              ? 'moderate'
-              : 'light'
-        };
+  // 4. Composite Recovery Estimate (latest session + stacked 72h/TSB fatigue + optional vitals)
+  const recoveryStatus = computeCompositeRecovery({
+    dailySeries,
+    vitals: options.vitals
+  });
 
-  // 5. Longitudinal Efficiency Factor Trend
-  const sortedActs = [...activities].sort((a, b) => a.date.localeCompare(b.date));
+  // 5. Longitudinal Efficiency Factor Trend (exclude 'other' sports from cycling/running EF)
+  const sortedActs = [...activities]
+    .filter((a) => a.sport === 'cycling' || a.sport === 'running')
+    .sort((a, b) => a.date.localeCompare(b.date));
   const efPoints: LongitudinalFitnessMetrics['efTrend']['points'] = [];
 
   for (const act of sortedActs) {
     if (!act.avgHr || act.avgHr < 50 || act.durationSec < 600) continue;
+    const sport = act.sport as 'cycling' | 'running';
     let efVal: number | null = null;
-    let unit = act.sport === 'running' ? 'm/min/bpm' : 'W/bpm';
+    let unit = sport === 'running' ? 'm/min/bpm' : 'W/bpm';
 
     if (act.sport === 'cycling' && (act.normalizedPower || act.avgPower)) {
       const p = act.normalizedPower || act.avgPower || 0;
@@ -1312,7 +1285,7 @@ export function computeLongitudinalFitnessMetrics(
         date: dStr,
         formattedDate,
         name: act.name,
-        sport: act.sport,
+        sport,
         ef: efVal,
         unit
       });
@@ -1392,11 +1365,18 @@ export function computeLongitudinalFitnessMetrics(
     }
 
     if (act.sport === 'running' && act.distanceKm >= 2.5 && act.durationSec >= 480) {
-      const actVdot = calculateVdotFromEffort(act.distanceKm * 1000, act.durationSec);
-      if (actVdot && (!bestVdot || actVdot > bestVdot)) {
-        bestVdot = actVdot;
+      const rawSpeedMs = (act.distanceKm * 1000) / act.durationSec;
+      // Guard against GPS teleport/vehicle spikes (> 6.4 m/s ~ 2:36/km sustained)
+      if (rawSpeedMs >= 1.5 && rawSpeedMs <= 6.4) {
+        // Gentle elevation-equivalent distance credit for hilly trail runs (~6.5m flat equiv per 1m ascent, capped at +25%)
+        const climbBonusM = Math.min(act.distanceKm * 250, Math.max(0, Number(act.ascentM) || 0) * 6.5);
+        const effectiveDistM = act.distanceKm * 1000 + climbBonusM;
+        const actVdot = calculateVdotFromEffort(effectiveDistM, act.durationSec);
+        if (actVdot && (!bestVdot || actVdot > bestVdot)) {
+          bestVdot = actVdot;
+        }
+        bestRunSpeedMs = Math.max(bestRunSpeedMs, rawSpeedMs);
       }
-      bestRunSpeedMs = Math.max(bestRunSpeedMs, (act.distanceKm * 1000) / act.durationSec);
     }
   }
 

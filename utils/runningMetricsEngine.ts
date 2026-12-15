@@ -11,6 +11,7 @@ import {
   computeTrackAvgSpeedKmh,
   TrackTelemetryCapabilities,
 } from './trackTelemetryCapabilities';
+import { APP_PREFERENCES_STORAGE_KEY, loadAppPreferences } from './appSettings';
 
 export interface DbalPoint {
   index: number;
@@ -132,9 +133,16 @@ export function minettiGapFactor(gradeDecimal: number): number {
 }
 
 export function deriveDefaultCriticalSpeedMs(track: GPXTrack, resolvedSpeeds?: (number | undefined)[]): number {
-  // Check saved threshold pace in localStorage if running in browser
+  // Check unified Athlete Profile Critical Speed or legacy threshold pace in browser storage
   if (typeof window !== 'undefined') {
     try {
+      const rawPrefs = localStorage.getItem(APP_PREFERENCES_STORAGE_KEY);
+      if (rawPrefs) {
+        const prefs = loadAppPreferences();
+        if (Number.isFinite(prefs.criticalPaceSecKm) && prefs.criticalPaceSecKm >= 150 && prefs.criticalPaceSecKm <= 600) {
+          return 1000 / prefs.criticalPaceSecKm;
+        }
+      }
       const savedPace = localStorage.getItem('gpx_threshold_pace');
       if (savedPace) {
         const paceSec = Number(savedPace);
@@ -184,7 +192,8 @@ export function computePauseAwareRunningMetrics(
       ? 1000 / options.criticalPaceSecKm
       : deriveDefaultCriticalSpeedMs(track);
 
-  const dPrimeMeters = Math.max(60, Math.min(600, options.dPrimeMeters || 200));
+  const profileDPrime = typeof window !== 'undefined' ? loadAppPreferences().dPrimeMeters : 200;
+  const dPrimeMeters = Math.max(60, Math.min(600, options.dPrimeMeters ?? profileDPrime ?? 200));
   const criticalSpeedKmh = Number((csMs * 3.6).toFixed(1));
   const criticalPaceSecKm = Math.round(1000 / csMs);
   const criticalPaceFormatted = formatPaceSeconds(criticalPaceSecKm);

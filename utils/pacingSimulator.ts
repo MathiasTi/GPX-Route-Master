@@ -1,9 +1,12 @@
 import { GPXTrack } from '../types';
 import {
+  airDensityAtElevation,
   calculateDistance,
   computeActiveTrackStats,
+  computeDistanceSmoothedElevations,
   estimateMedianSamplingIntervalSec,
   isRecordingPauseGap,
+  resolveSurfaceCrr,
 } from './gpxUtils';
 import { minettiGapFactor, formatPaceSeconds } from './runningMetricsEngine';
 
@@ -11,6 +14,8 @@ export type PacingStrategyMode = 'even' | 'variable_climb' | 'negative_split';
 
 export interface PacingSimulationOptions {
   ftpWatts: number;
+  cpWatts?: number;
+  wPrimeKj?: number;
   riderWeightKg: number;
   bikeWeightKg: number;
   strategy: PacingStrategyMode;
@@ -19,6 +24,83 @@ export interface PacingSimulationOptions {
   cda: number; // e.g., 0.30 (aero), 0.33 (hoods), 0.38 (upright)
   crr: number; // e.g., 0.0040 (road), 0.0065 (gravel), 0.0095 (mtb)
   segmentLengthKm?: number;
+}
+
+export interface JeukendrupFuelingPlan {
+  carbsPerHour: number;
+  totalCarbsGrams: number;
+  cueIntervalSec: number;
+  cueGrams: number;
+  cueWaterMl: number;
+  transportNote: string;
+}
+
+/**
+ * Duration- and intensity-gated carbohydrate fueling model following Jeukendrup (2014):
+ * - < 45 min: 0 g/h (hydration only)
+ * - 45–75 min: 30 g/h only at high intensity (IF >= 0.85), else 0 g/h
+ * - 75–150 min: 30–60 g/h (single-source glucose, capped 55 g/h for running)
+ * - >= 150 min: 60–90 g/h cycling (multiple-transportable 2:1) / 50–75 g/h running
+ */
+export function computeJeukendrupFueling(
+  durationSec: number,
+  targetIf: number,
+  sport: 'cycling' | 'running' = 'cycling'
+): JeukendrupFuelingPlan {
+  const safeSec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+  const safeIf = Math.max(0.4, Math.min(1.25, Number.isFinite(targetIf) ? targetIf : 0.75));
+  const intensityFrac = Math.max(0, Math.min(1, (safeIf - 0.65) / 0.30));
+
+  if (safeSec < 2700) {
+    return {
+      carbsPerHour: 0,
+      totalCarbsGrams: 0,
+      cueIntervalSec: 0,
+      cueGrams: 0,
+      cueWaterMl: 0,
+      transportNote: 'Nur Flüssigkeit / Elektrolyte (< 45 min)',
+    };
+  }
+
+  let carbsPerHour = 0;
+  let transportNote = 'Single-Source (Glukose / Maltodextrin)';
+
+  if (safeSec < 4500) {
+    carbsPerHour = safeIf >= 0.85 ? 30 : 0;
+    transportNote =
+      carbsPerHour > 0
+        ? 'Kurze hohe Intensität (30 g/h / Carb-Spülung)'
+        : 'Lockere 45–75 min Einheit (Flüssigkeit ausreichend)';
+  } else if (safeSec < 9000) {
+    const maxMid = sport === 'running' ? 55 : 60;
+    carbsPerHour = Math.round((30 + (maxMid - 30) * intensityFrac) / 5) * 5;
+    transportNote = 'Single-Source (30–60 g/h)';
+  } else {
+    const minLong = sport === 'running' ? 50 : 60;
+    const maxLong = sport === 'running' ? 75 : 90;
+    carbsPerHour = Math.round((minLong + (maxLong - minLong) * intensityFrac) / 5) * 5;
+    transportNote =
+      sport === 'running'
+        ? 'Multi-Transporter 2:1 (50–75 g/h Lauf-GI-Limit)'
+        : 'Multi-Transporter 2:1 Glukose:Fruktose (60–90 g/h)';
+  }
+
+  const totalCarbsGrams = Math.round((safeSec / 3600) * carbsPerHour);
+  const cueIntervalSec = carbsPerHour > 0 ? (sport === 'running' ? 1800 : 1500) : 0;
+  const cueGrams =
+    carbsPerHour > 0
+      ? Math.max(15, Math.round((carbsPerHour * (cueIntervalSec / 3600)) / 5) * 5)
+      : 0;
+  const cueWaterMl = sport === 'running' ? 150 : 200;
+
+  return {
+    carbsPerHour,
+    totalCarbsGrams,
+    cueIntervalSec,
+    cueGrams,
+    cueWaterMl,
+    transportNote,
+  };
 }
 
 export interface PacingSegmentSplit {
@@ -63,8 +145,8 @@ export interface PacingSimulationResult {
 
 /**
  * Solves for steady-state velocity v (m/s) given mechanical power P (Watts),
- * road gradient, mass, rolling resistance, aero drag, and headwind using
- * Newton-Raphson / binary search iteration.
+ * road gradient, mass, rolling resistance, aero drag, headwind, and elevation-adjusted
+ * barometric air density using binary search iteration.
  */
 function solveVelocityMs(
   wheelPowerW: number,
@@ -72,10 +154,11 @@ function solveVelocityMs(
   totalMassKg: number,
   cda: number,
   crr: number,
-  headwindMs: number
+  headwindMs: number,
+  elevationM = 0
 ): number {
   const g = 9.81;
-  const rho = 1.225;
+  const rho = airDensityAtElevation(elevationM);
   const fGravity = totalMassKg * g * Math.sin(Math.atan(grade));
   const fRoll = totalMassKg * g * crr * Math.cos(Math.atan(grade));
 
@@ -137,10 +220,26 @@ export function runPacingSimulation(
     };
   }
 
-  const cpWatts = ftp * 0.96;
-  const wPrimeJ = 20000;
+  const cpWatts =
+    typeof options.cpWatts === 'number' && Number.isFinite(options.cpWatts) && options.cpWatts > 50
+      ? Math.max(70, Math.round(options.cpWatts))
+      : Math.round(ftp * 0.96);
+  const wPrimeKj =
+    typeof options.wPrimeKj === 'number' && Number.isFinite(options.wPrimeKj)
+      ? Math.max(5, Math.min(45, options.wPrimeKj))
+      : 20;
+  const wPrimeJ = wPrimeKj * 1000;
   let currentWbalJ = wPrimeJ;
   let minWbalPct = 100;
+
+  // Precompute cumulative distance & spike-clamped distance-smoothed elevations
+  const cumDistM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const stepKm = calculateDistance(points[i - 1], points[i]);
+    cumDistM[i] = cumDistM[i - 1] + (Number.isFinite(stepKm) && stepKm > 0 ? stepKm * 1000 : 0);
+  }
+  const smoothedEle = computeDistanceSmoothedElevations(points, cumDistM, 60);
+  const DEADBAND_M = 1.5;
 
   const firstTimeMs =
     points[0].time instanceof Date
@@ -165,7 +264,8 @@ export function runPacingSimulation(
   const medianDtSec = estimateMedianSamplingIntervalSec(points);
   const splits: PacingSegmentSplit[] = [];
   let segStartKm = 0;
-  let segStartEle = points[0].ele || 0;
+  let segStartEle = smoothedEle[0];
+  let deadbandRefEle = smoothedEle[0];
   let segAscent = 0;
   let segDescent = 0;
   let cumDistKm = 0;
@@ -173,19 +273,25 @@ export function runPacingSimulation(
   let cumulativeSimSec = 0;
   let totalWorkJoules = 0;
   let sumFourthPowerSec = 0;
-  let lastNutritionMarkSec = 0;
-  let microBuffer: Array<{ distKm: number; grade: number }> = [];
+  let microBuffer: Array<{ distKm: number; grade: number; eleM: number; surface?: string }> = [];
   let microDistKm = 0;
-  let microStartEle = points[0].ele || 0;
+  let microStartEle = smoothedEle[0];
+  let microSurface: string | undefined = points[0].surface;
 
   const flushSplit = (endEle: number, endLat: number, endLng: number) => {
     const currentSegKm = cumDistKm - segStartKm;
     if (currentSegKm <= 0.05) return;
     if (microDistKm > 0) {
       const mGrade = Math.max(-0.28, Math.min(0.28, (endEle - microStartEle) / (microDistKm * 1000)));
-      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microBuffer.push({
+        distKm: microDistKm,
+        grade: mGrade,
+        eleM: 0.5 * (microStartEle + endEle),
+        surface: microSurface,
+      });
       microDistKm = 0;
       microStartEle = endEle;
+      microSurface = undefined;
     }
 
     const avgGrade = (endEle - segStartEle) / (currentSegKm * 1000);
@@ -216,7 +322,10 @@ export function runPacingSimulation(
       return 1.0;
     };
 
-    const bins = microBuffer.length > 0 ? microBuffer : [{ distKm: currentSegKm, grade: avgGrade }];
+    const bins =
+      microBuffer.length > 0
+        ? microBuffer
+        : [{ distKm: currentSegKm, grade: avgGrade, eleM: 0.5 * (segStartEle + endEle), surface: undefined }];
     let segSimSec = 0;
     let segWorkJ = 0;
     let segFourthSec = 0;
@@ -228,7 +337,8 @@ export function runPacingSimulation(
         const maxSustainableOverCp = Math.max(cpWatts, cpWatts + (currentWbalJ * 0.65) / 300);
         pW = Math.round(Math.min(pW, maxSustainableOverCp));
       }
-      const vMs = solveVelocityMs(pW * 0.972, mb.grade, totalMassKg, cda, crr, headwindMs);
+      const binCrr = mb.surface ? resolveSurfaceCrr(mb.surface, crr) : crr;
+      const vMs = solveVelocityMs(pW * 0.972, mb.grade, totalMassKg, cda, binCrr, headwindMs, mb.eleM);
       const mbSec = Math.max(1, (mb.distKm * 1000) / vMs);
       segSimSec += mbSec;
       segWorkJ += pW * mbSec;
@@ -256,13 +366,6 @@ export function runPacingSimulation(
     const timeDeltaSec =
       actualCumulativeTimeSec !== null ? cumulativeSimSec - actualCumulativeTimeSec : null;
 
-    let nutritionCue: string | null = null;
-    if (cumulativeSimSec - lastNutritionMarkSec >= 1500) {
-      const carbsNow = targetPowerW > ftp * 0.8 ? 30 : 25;
-      nutritionCue = `${carbsNow}g KH (Gel / Drink) + 200ml Wasser`;
-      lastNutritionMarkSec = cumulativeSimSec;
-    }
-
     splits.push({
       segmentIndex: splits.length + 1,
       startKm: Number(segStartKm.toFixed(1)),
@@ -283,7 +386,7 @@ export function runPacingSimulation(
       actualCumulativeTimeSec,
       timeDeltaSec,
       endWbalPct,
-      nutritionCue,
+      nutritionCue: null,
       lat: endLat,
       lng: endLng,
     });
@@ -296,6 +399,7 @@ export function runPacingSimulation(
   };
 
   let lastValidPt = points[0];
+  let lastValidEle = smoothedEle[0];
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
     const p2 = points[i];
@@ -314,16 +418,30 @@ export function runPacingSimulation(
     cumDistKm += dKm;
     microDistKm += dKm;
     lastValidPt = p2;
-    const ele2 = p2.ele || 0;
-    const dEle = ele2 - (p1.ele || 0);
-    if (dEle > 0) segAscent += dEle;
-    else segDescent += Math.abs(dEle);
+    const ele2 = smoothedEle[i];
+    lastValidEle = ele2;
+    if (p2.surface) microSurface = p2.surface;
+
+    const deadbandDiff = ele2 - deadbandRefEle;
+    if (deadbandDiff >= DEADBAND_M) {
+      segAscent += deadbandDiff;
+      deadbandRefEle = ele2;
+    } else if (deadbandDiff <= -DEADBAND_M) {
+      segDescent += Math.abs(deadbandDiff);
+      deadbandRefEle = ele2;
+    }
 
     if (microDistKm >= 0.25) {
       const mGrade = Math.max(-0.28, Math.min(0.28, (ele2 - microStartEle) / (microDistKm * 1000)));
-      microBuffer.push({ distKm: microDistKm, grade: mGrade });
+      microBuffer.push({
+        distKm: microDistKm,
+        grade: mGrade,
+        eleM: 0.5 * (microStartEle + ele2),
+        surface: microSurface,
+      });
       microDistKm = 0;
       microStartEle = ele2;
+      microSurface = p2.surface;
     }
 
     if (cumDistKm - segStartKm >= segLenKm) {
@@ -332,7 +450,7 @@ export function runPacingSimulation(
   }
 
   // Flush final partial split even if track ended with stationary duplicate GPS points
-  flushSplit(lastValidPt.ele || 0, lastValidPt.lat, lastValidPt.lng);
+  flushSplit(lastValidEle, lastValidPt.lat, lastValidPt.lng);
 
   const avgTargetPowerW =
     cumulativeSimSec > 0 ? Math.round(totalWorkJoules / cumulativeSimSec) : Math.round(baseTargetPower);
@@ -343,9 +461,18 @@ export function runPacingSimulation(
   const targetIf = Number((normalizedTargetPowerW / ftp).toFixed(2));
   const estimatedTss = Math.round(((cumulativeSimSec * normalizedTargetPowerW * targetIf) / (ftp * 3600)) * 100);
   const estimatedWorkKj = Math.round(totalWorkJoules / 1000);
-  const hours = cumulativeSimSec / 3600;
-  const carbsPerHour = targetIf >= 0.85 ? 80 : targetIf >= 0.75 ? 65 : 50;
-  const estimatedCarbsGrams = Math.round(hours * carbsPerHour);
+
+  const fueling = computeJeukendrupFueling(cumulativeSimSec, targetIf, 'cycling');
+  const estimatedCarbsGrams = fueling.totalCarbsGrams;
+  if (fueling.cueIntervalSec > 0 && fueling.cueGrams > 0) {
+    let lastCueSec = 0;
+    for (const sp of splits) {
+      if (sp.cumulativeTimeSec - lastCueSec >= fueling.cueIntervalSec) {
+        sp.nutritionCue = `${fueling.cueGrams}g KH (Gel / Drink) + ${fueling.cueWaterMl}ml Wasser`;
+        lastCueSec = sp.cumulativeTimeSec;
+      }
+    }
+  }
 
   const activeStats = hasRealTimestamps ? computeActiveTrackStats(points) : null;
   const actualTotalTimeSec =
@@ -460,6 +587,15 @@ export function runRunningPacingSimulation(
   let currentDbalM = dPrimeM;
   let minDbalPct = 100;
 
+  // Precompute cumulative distance & spike-clamped distance-smoothed elevations
+  const cumDistM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const stepKm = calculateDistance(points[i - 1], points[i]);
+    cumDistM[i] = cumDistM[i - 1] + (Number.isFinite(stepKm) && stepKm > 0 ? stepKm * 1000 : 0);
+  }
+  const smoothedEle = computeDistanceSmoothedElevations(points, cumDistM, 60);
+  const DEADBAND_M = 1.5;
+
   const firstTimeMs =
     points[0].time instanceof Date
       ? points[0].time.getTime()
@@ -483,7 +619,8 @@ export function runRunningPacingSimulation(
   const medianDtSec = estimateMedianSamplingIntervalSec(points);
   const splits: RunningPacingSegmentSplit[] = [];
   let segStartKm = 0;
-  let segStartEle = points[0].ele || 0;
+  let segStartEle = smoothedEle[0];
+  let deadbandRefEle = smoothedEle[0];
   let segAscent = 0;
   let segDescent = 0;
   let cumDistKm = 0;
@@ -491,10 +628,9 @@ export function runRunningPacingSimulation(
   let cumulativeSimSec = 0;
   let gapEquivDistM = 0;
   let sumFourthMsSec = 0;
-  let lastNutritionMarkSec = 0;
   let microBuffer: Array<{ distKm: number; grade: number }> = [];
   let microDistKm = 0;
-  let microStartEle = points[0].ele || 0;
+  let microStartEle = smoothedEle[0];
 
   const flushRunSplit = (endEle: number, endLat: number, endLng: number) => {
     const currentSegKm = cumDistKm - segStartKm;
@@ -573,12 +709,6 @@ export function runRunningPacingSimulation(
     const timeDeltaSec =
       actualCumulativeTimeSec !== null ? cumulativeSimSec - actualCumulativeTimeSec : null;
 
-    let nutritionCue: string | null = null;
-    if (cumulativeSimSec - lastNutritionMarkSec >= 1800) {
-      nutritionCue = `${avgSegGapMs >= csMs * 0.92 ? 25 : 20}g Gel / KH + 150ml Wasser`;
-      lastNutritionMarkSec = cumulativeSimSec;
-    }
-
     splits.push({
       segmentIndex: splits.length + 1,
       startKm: Number(segStartKm.toFixed(1)),
@@ -599,7 +729,7 @@ export function runRunningPacingSimulation(
       actualCumulativeTimeSec,
       timeDeltaSec,
       endDbalPct,
-      nutritionCue,
+      nutritionCue: null,
       lat: endLat,
       lng: endLng,
     });
@@ -612,6 +742,7 @@ export function runRunningPacingSimulation(
   };
 
   let lastValidPt = points[0];
+  let lastValidEle = smoothedEle[0];
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
     const p2 = points[i];
@@ -630,10 +761,17 @@ export function runRunningPacingSimulation(
     cumDistKm += dKm;
     microDistKm += dKm;
     lastValidPt = p2;
-    const ele2 = p2.ele || 0;
-    const dEle = ele2 - (p1.ele || 0);
-    if (dEle > 0) segAscent += dEle;
-    else segDescent += Math.abs(dEle);
+    const ele2 = smoothedEle[i];
+    lastValidEle = ele2;
+
+    const deadbandDiff = ele2 - deadbandRefEle;
+    if (deadbandDiff >= DEADBAND_M) {
+      segAscent += deadbandDiff;
+      deadbandRefEle = ele2;
+    } else if (deadbandDiff <= -DEADBAND_M) {
+      segDescent += Math.abs(deadbandDiff);
+      deadbandRefEle = ele2;
+    }
 
     if (microDistKm >= 0.25) {
       const mGrade = Math.max(-0.30, Math.min(0.30, (ele2 - microStartEle) / (microDistKm * 1000)));
@@ -647,15 +785,25 @@ export function runRunningPacingSimulation(
     }
   }
 
-  flushRunSplit(lastValidPt.ele || 0, lastValidPt.lat, lastValidPt.lng);
+  flushRunSplit(lastValidEle, lastValidPt.lat, lastValidPt.lng);
 
   const avgFlatMs = cumulativeSimSec > 0 ? (cumDistKm * 1000) / cumulativeSimSec : baseTargetGapMs;
   const avgGapMs = cumulativeSimSec > 0 ? gapEquivDistM / cumulativeSimSec : baseTargetGapMs;
   const ngpMs = cumulativeSimSec > 0 ? Math.pow(sumFourthMsSec / cumulativeSimSec, 0.25) : avgGapMs;
   const targetIf = Number((ngpMs / csMs).toFixed(2));
   const estimatedRtss = Math.round(((cumulativeSimSec * ngpMs * targetIf) / (csMs * 3600)) * 100);
-  const hours = cumulativeSimSec / 3600;
-  const estimatedCarbsGrams = cumulativeSimSec > 2700 ? Math.round(hours * (targetIf >= 0.9 ? 65 : 50)) : 0;
+
+  const fueling = computeJeukendrupFueling(cumulativeSimSec, targetIf, 'running');
+  const estimatedCarbsGrams = fueling.totalCarbsGrams;
+  if (fueling.cueIntervalSec > 0 && fueling.cueGrams > 0) {
+    let lastCueSec = 0;
+    for (const sp of splits) {
+      if (sp.cumulativeTimeSec - lastCueSec >= fueling.cueIntervalSec) {
+        sp.nutritionCue = `${fueling.cueGrams}g Gel / KH + ${fueling.cueWaterMl}ml Wasser`;
+        lastCueSec = sp.cumulativeTimeSec;
+      }
+    }
+  }
 
   const activeStats = hasRealTimestamps ? computeActiveTrackStats(points) : null;
   const actualTotalTimeSec =

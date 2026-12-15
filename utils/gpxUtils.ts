@@ -780,64 +780,178 @@ export const getActiveClimbCriteria = (): ClimbCriteria => {
   return { type: 'garmin', minDistance: 500, minGradient: 3.0, minScore: 1500, smoothingWindow: 30 };
 };
 
+/**
+ * Barometric air density rho (kg/m³) at elevation (meters above sea level).
+ * Standard ISA exponential atmosphere approximation (~1.225 at sea level, ~0.968 at 2000m).
+ */
+export const airDensityAtElevation = (elevationM: number = 0): number => {
+  const safeEle = Number.isFinite(elevationM) ? Math.max(-300, Math.min(6000, elevationM)) : 0;
+  return 1.225 * Math.exp(-safeEle / 8500);
+};
+
+/**
+ * Resolves rolling resistance coefficient (Crr) from a road/trail surface tag.
+ */
+export const resolveSurfaceCrr = (surface?: string, fallbackCrr: number = 0.0045): number => {
+  if (!surface) return fallbackCrr;
+  const s = surface.toLowerCase();
+  if (s.includes('asphalt') || s.includes('paved') || s.includes('beton') || s.includes('concrete') || s.includes('road')) {
+    return 0.0040;
+  }
+  if (s.includes('fahrrad') || s.includes('radweg') || s.includes('cycleway')) {
+    return 0.0042;
+  }
+  if (s.includes('pflaster') || s.includes('cobble') || s.includes('sett')) {
+    return 0.0072;
+  }
+  if (s.includes('schotter') || s.includes('gravel') || s.includes('kies') || s.includes('compacted') || s.includes('fine_gravel')) {
+    return 0.0065;
+  }
+  if (
+    s.includes('wald') ||
+    s.includes('trail') ||
+    s.includes('pfad') ||
+    s.includes('unbefestigt') ||
+    s.includes('unpaved') ||
+    s.includes('dirt') ||
+    s.includes('earth') ||
+    s.includes('mud') ||
+    s.includes('sand') ||
+    s.includes('grass')
+  ) {
+    return 0.0090;
+  }
+  return fallbackCrr;
+};
+
+/**
+ * Checks whether a track contains genuine positive power-meter readings rather than
+ * undefined, zero-padded, or corrupted sensor streams.
+ */
+export const hasGenuinePowerTelemetry = (points: GPXPoint[]): boolean => {
+  if (!points || points.length === 0) return false;
+  let positiveCount = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i]?.power;
+    if (typeof p === 'number' && Number.isFinite(p) && p > 0 && p <= 2500) {
+      positiveCount++;
+    }
+  }
+  const minRequired = points.length <= 20 ? Math.min(2, points.length) : Math.min(10, Math.max(3, Math.ceil(points.length * 0.05)));
+  return positiveCount >= minRequired;
+};
+
+/**
+ * Suppresses isolated single-point GPS elevation spikes (>15m jump over <40m step when both neighbors agree)
+ * and computes a distance-based centered moving average.
+ */
+export const computeDistanceSmoothedElevations = (
+  points: GPXPoint[],
+  cumDistM: Float64Array,
+  windowM: number = 60
+): Float64Array => {
+  const n = points.length;
+  const filledEle = new Float64Array(n);
+  if (n === 0) return filledEle;
+
+  const tempPoints = points.map((p) => ({ ...p }));
+  interpolateMissingElevations(tempPoints);
+  for (let i = 0; i < n; i++) {
+    filledEle[i] = Number.isFinite(tempPoints[i].ele as number) ? (tempPoints[i].ele as number) : 0;
+  }
+
+  // Despike isolated single-point altitude glitches (> 15m deviation from neighbor average over short horizontal steps)
+  const despikedEle = new Float64Array(filledEle);
+  for (let i = 1; i < n - 1; i++) {
+    const stepPrev = cumDistM[i] - cumDistM[i - 1];
+    const stepNext = cumDistM[i + 1] - cumDistM[i];
+    if (stepPrev < 60 && stepNext < 60) {
+      const neighborAvg = 0.5 * (filledEle[i - 1] + filledEle[i + 1]);
+      const neighborDiff = Math.abs(filledEle[i + 1] - filledEle[i - 1]);
+      const deviation = Math.abs(filledEle[i] - neighborAvg);
+      if (deviation > 15 && neighborDiff < 10) {
+        despikedEle[i] = neighborAvg;
+      }
+    }
+  }
+
+  const smoothedEle = new Float64Array(n);
+  const halfWin = Math.max(5, windowM / 2);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let count = 0;
+    let j = i;
+    while (j >= 0 && cumDistM[i] - cumDistM[j] <= halfWin) {
+      sum += despikedEle[j];
+      count++;
+      j--;
+    }
+    j = i + 1;
+    while (j < n && cumDistM[j] - cumDistM[i] <= halfWin) {
+      sum += despikedEle[j];
+      count++;
+      j++;
+    }
+    smoothedEle[i] = count > 0 ? sum / count : despikedEle[i];
+  }
+
+  return smoothedEle;
+};
+
 export const findClimbs = (
   points: GPXPoint[],
   criteria: ClimbCriteria = getActiveClimbCriteria()
 ): ClimbSegment[] => {
   if (points.length < 5) return [];
-  
+
   const minClimbDistance = Math.max(10, criteria.minDistance || 500);
   const minAvgGradient = criteria.minGradient ?? 3.0;
   const minScore = criteria.minScore || 0;
-  const SMOOTH_WINDOW_M = criteria.smoothingWindow || 30;
-  
-  // Calculate cumulative distance and filled elevation
+  const SMOOTH_WINDOW_M = Math.max(30, criteria.smoothingWindow || 30);
+
+  // Calculate cumulative distance (meters)
   const cumDist = new Float64Array(points.length);
-  const filledEle = new Float64Array(points.length);
-  const tempPoints = points.map(p => ({ ...p }));
-  interpolateMissingElevations(tempPoints);
-  
-  for (let i = 0; i < points.length; i++) {
-    filledEle[i] = tempPoints[i].ele!;
-    if (i > 0) {
-      cumDist[i] = cumDist[i - 1] + calculateDistance(points[i - 1], points[i]) * 1000;
-    } else {
-      cumDist[0] = 0;
-    }
+  cumDist[0] = 0;
+  for (let i = 1; i < points.length; i++) {
+    cumDist[i] = cumDist[i - 1] + calculateDistance(points[i - 1], points[i]) * 1000;
   }
 
-  // Smooth elevation data first to eliminate GPS micro-jitter (using a rolling window)
-  const smoothedEle = new Float64Array(points.length);
-  for (let i = 0; i < points.length; i++) {
-    let sum = 0, count = 0;
-    let j = i;
-    while (j >= 0 && cumDist[i] - cumDist[j] <= SMOOTH_WINDOW_M / 2) {
-      sum += filledEle[j];
-      count++;
-      j--;
+  const smoothedEle = computeDistanceSmoothedElevations(points, cumDist, SMOOTH_WINDOW_M);
+
+  const computeWindowMaxGradient = (startIdx: number, endIdx: number): number => {
+    const WINDOW_M = 50;
+    let maxGrad = 0;
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      let prevIdx = idx;
+      while (prevIdx > startIdx && cumDist[idx] - cumDist[prevIdx] < WINDOW_M / 2) {
+        prevIdx--;
+      }
+      let nextIdx = idx;
+      while (nextIdx < endIdx && cumDist[nextIdx] - cumDist[idx] < WINDOW_M / 2) {
+        nextIdx++;
+      }
+      const d = cumDist[nextIdx] - cumDist[prevIdx];
+      if (d >= 15) {
+        const g = ((smoothedEle[nextIdx] - smoothedEle[prevIdx]) / d) * 100;
+        if (g > maxGrad) maxGrad = g;
+      }
     }
-    j = i + 1;
-    while (j < points.length && cumDist[j] - cumDist[i] <= SMOOTH_WINDOW_M / 2) {
-      sum += filledEle[j];
-      count++;
-      j++;
-    }
-    smoothedEle[i] = count > 0 ? sum / count : filledEle[i];
-  }
+    return Number(Math.min(35, Math.max(0, maxGrad)).toFixed(1));
+  };
 
   const climbs: ClimbSegment[] = [];
-  
+
   for (let i = 0; i < points.length - 2; i++) {
     // Look for a point at least minClimbDistance ahead
     for (let j = i + 1; j < points.length; j++) {
       const dist = cumDist[j] - cumDist[i];
       if (dist < minClimbDistance) continue;
-      
+
       const eleDiff = smoothedEle[j] - smoothedEle[i];
       const avgGrad = (eleDiff / dist) * 100;
-      
+
       if (avgGrad >= minAvgGradient) {
-        // Potential climb found. First, optimize start point to lowest valley floor before climb
+        // Optimize start point to lowest valley floor before climb
         let optStart = i;
         let minEleInStartWindow = smoothedEle[i];
         for (let k = Math.max(0, i - 10); k <= i; k++) {
@@ -847,10 +961,7 @@ export const findClimbs = (
           }
         }
 
-        // Now extend forward to find the true summit (highest culmination point)
-        let currentEnd = j;
-        let runningMaxGrad = avgGrad;
-        
+        // Extend forward to find the true summit with dip-tolerance for false-flats/short hairpins
         let summitIndex = optStart;
         let summitEle = smoothedEle[optStart];
 
@@ -867,7 +978,7 @@ export const findClimbs = (
           const nextDist = cumDist[nextIdx] - cumDist[k];
           const nextEleDiff = smoothedEle[nextIdx] - smoothedEle[k];
           const segmentGrad = nextDist > 0 ? (nextEleDiff / nextDist) * 100 : 0;
-          
+
           if (smoothedEle[nextIdx] > summitEle) {
             summitEle = smoothedEle[nextIdx];
             summitIndex = nextIdx;
@@ -876,90 +987,126 @@ export const findClimbs = (
           const dropFromSummit = summitEle - smoothedEle[nextIdx];
           const distFromSummit = cumDist[nextIdx] - cumDist[summitIndex];
 
-          // True summit reached criteria:
-          // 1. Elevation dropped > 10m below summit peak
-          // 2. Traveled > 150m past summit while continuing to descend
-          // 3. Encountered steep downhill descent (segment gradient < -2.5%)
-          if (dropFromSummit > 10 || (distFromSummit > 150 && dropFromSummit > 3) || segmentGrad < -2.5) {
+          // True summit reached criteria (tolerant of brief micro-dips on multi-step climbs):
+          // 1. Sustained drop > 15m below summit peak
+          // 2. Traveled > 200m past summit while dropping > 5m
+          // 3. Real sustained steep descent (>= 40m step at < -3.5% grade or drop > 8m at < -3%)
+          if (
+            dropFromSummit > 15 ||
+            (distFromSummit > 200 && dropFromSummit > 5) ||
+            (nextDist >= 40 && segmentGrad < -3.5) ||
+            (dropFromSummit > 8 && segmentGrad < -3.0)
+          ) {
             break;
           }
 
-          const currentOverallGrad = ((smoothedEle[nextIdx] - smoothedEle[optStart]) / (cumDist[nextIdx] - cumDist[optStart])) * 100;
-          if (currentOverallGrad < minAvgGradient && dropFromSummit > 2) {
+          const currentOverallGrad =
+            ((smoothedEle[nextIdx] - smoothedEle[optStart]) / Math.max(1, cumDist[nextIdx] - cumDist[optStart])) * 100;
+          if (currentOverallGrad < minAvgGradient * 0.9 && dropFromSummit > 4) {
             break;
           }
 
-          if (segmentGrad > runningMaxGrad) runningMaxGrad = segmentGrad;
           k = nextIdx;
         }
 
-        // Refine summit index to exact raw point peak in a small window around summitIndex
+        // Refine summit index to highest smoothed peak in a small window around summitIndex
         let exactSummitIndex = summitIndex;
-        let maxRawEle = filledEle[summitIndex];
-        const searchMin = Math.max(optStart, summitIndex - 8);
-        const searchMax = Math.min(points.length - 1, summitIndex + 8);
+        let maxPeakEle = smoothedEle[summitIndex];
+        const searchMin = Math.max(optStart, summitIndex - 6);
+        const searchMax = Math.min(points.length - 1, summitIndex + 6);
         for (let r = searchMin; r <= searchMax; r++) {
-          if (filledEle[r] > maxRawEle) {
-            maxRawEle = filledEle[r];
+          if (smoothedEle[r] > maxPeakEle) {
+            maxPeakEle = smoothedEle[r];
             exactSummitIndex = r;
           }
         }
 
         const finalDist = cumDist[exactSummitIndex] - cumDist[optStart];
-        const finalAscent = Math.max(0, filledEle[exactSummitIndex] - filledEle[optStart]);
+        const finalAscent = Math.max(0, smoothedEle[exactSummitIndex] - smoothedEle[optStart]);
         const finalAvgGrad = finalDist > 0 ? (finalAscent / finalDist) * 100 : 0;
         const finalScore = finalDist * finalAvgGrad;
-        
-        if (finalDist >= minClimbDistance && finalAvgGrad >= minAvgGradient && finalScore >= minScore && exactSummitIndex > optStart) {
+
+        if (
+          finalDist >= minClimbDistance &&
+          finalAvgGrad >= minAvgGradient &&
+          finalScore >= minScore &&
+          exactSummitIndex > optStart
+        ) {
+          const maxWindowGrad = Math.max(finalAvgGrad, computeWindowMaxGradient(optStart, exactSummitIndex));
           climbs.push({
             startIndex: optStart,
             endIndex: exactSummitIndex,
             distance: finalDist,
             ascent: Math.round(finalAscent),
             avgGradient: finalAvgGrad,
-            maxGradient: runningMaxGrad
+            maxGradient: maxWindowGrad
           });
-          i = exactSummitIndex; // Jump past the summit to continue searching
+          i = exactSummitIndex;
           break;
         }
       } else if (avgGrad < -3) {
-        // If it's a significant descent, stop looking from this start point
         break;
       }
     }
   }
-  
-  return climbs;
+
+  // Merge adjacent climbs separated only by a very short, shallow false-flat/dip
+  if (climbs.length <= 1) return climbs;
+  const merged: ClimbSegment[] = [climbs[0]];
+  for (let idx = 1; idx < climbs.length; idx++) {
+    const prev = merged[merged.length - 1];
+    const curr = climbs[idx];
+    const gapDist = cumDist[curr.startIndex] - cumDist[prev.endIndex];
+    const dipDrop = Math.max(0, smoothedEle[prev.endIndex] - smoothedEle[curr.startIndex]);
+    const combinedDist = cumDist[curr.endIndex] - cumDist[prev.startIndex];
+    const combinedAscent = Math.max(0, smoothedEle[curr.endIndex] - smoothedEle[prev.startIndex]);
+    const combinedGrad = combinedDist > 0 ? (combinedAscent / combinedDist) * 100 : 0;
+
+    if (gapDist <= 300 && dipDrop <= 12 && combinedGrad >= minAvgGradient) {
+      merged[merged.length - 1] = {
+        startIndex: prev.startIndex,
+        endIndex: curr.endIndex,
+        distance: combinedDist,
+        ascent: Math.round(combinedAscent),
+        avgGradient: combinedGrad,
+        maxGradient: Math.max(prev.maxGradient, curr.maxGradient)
+      };
+    } else {
+      merged.push(curr);
+    }
+  }
+
+  return merged;
 };
 
-export const estimateTrackPower = (points: GPXPoint[], weightKg: number = 75, speedKmh: number = 15, activityType?: 'cycling' | 'running'): GPXPoint[] => {
+export const estimateTrackPower = (
+  points: GPXPoint[],
+  weightKg: number = 75,
+  speedKmh: number = 15,
+  activityType?: 'cycling' | 'running',
+  bikeWeightKg: number = 8.5
+): GPXPoint[] => {
   const medianDtSec = estimateMedianSamplingIntervalSec(points);
-  if (activityType === 'running') {
-    // Smooth elevations to reduce GPS noise
-    const eleSmoothed = new Float64Array(points.length);
-    const windowHalf = 5;
-    for (let i = 0; i < points.length; i++) {
-      let sum = 0, count = 0;
-      for (let j = Math.max(0, i - windowHalf); j <= Math.min(points.length - 1, i + windowHalf); j++) {
-        if (points[j].ele !== undefined && points[j].ele !== null && !isNaN(points[j].ele!)) {
-          sum += points[j].ele!;
-          count++;
-        }
-      }
-      eleSmoothed[i] = count > 0 ? sum / count : (points[i].ele ?? 0);
-    }
+  const cumDistM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    cumDistM[i] = cumDistM[i - 1] + calculateDistance(points[i - 1], points[i]) * 1000;
+  }
+  const eleSmoothed = computeDistanceSmoothedElevations(points, cumDistM, 60);
 
+  if (activityType === 'running') {
     return points.map((p, i) => {
-      if (p.power !== undefined) return p;
+      if (typeof p.power === 'number' && Number.isFinite(p.power) && p.power > 0 && p.power <= 2500) {
+        return p;
+      }
 
       let slope = 0;
-      let speedMs = speedKmh / 3.6;
+      let speedMs = Math.min(8.5, Math.max(0, speedKmh / 3.6));
 
       if (i > 0) {
         const pPrev = points[i - 1];
         const distKm = calculateDistance(pPrev, p);
         const distM = distKm * 1000;
-        
+
         if (distM > 1) {
           const eleDiff = eleSmoothed[i] - eleSmoothed[i - 1];
           slope = eleDiff / distM;
@@ -973,24 +1120,19 @@ export const estimateTrackPower = (points: GPXPoint[], weightKg: number = 75, sp
             if (dt >= 600 || isRecordingPauseGap(dt, distKm, medianDtSec)) {
               speedMs = 0;
             } else if (distM > 0) {
-              speedMs = distM / dt;
+              speedMs = Math.min(8.5, distM / dt);
             }
           }
         }
       }
 
-      // Biomechanical running power formula: P = metabolic efficiency coef * bodyMass * speed
-      // Typically running on level ground of 1 m/s requires ~1.04 W/kg of mechanical-equivalent power (like Stryd).
-      const runningFactor = 1.04; 
+      const runningFactor = 1.04;
       let power = runningFactor * weightKg * speedMs;
 
-      // Adjust for graded hills
       slope = Math.max(-0.25, Math.min(0.25, slope));
       if (slope > 0) {
-        // High steepness increases energy requirement dramatically
-        power *= (1 + slope * 3.6);
+        power *= 1 + slope * 3.6;
       } else if (slope < 0) {
-        // Flat downhill requires less, but we active/braking limits it, at least 60% of flat running power
         power *= Math.max(0.60, 1 + slope * 1.5);
       }
 
@@ -1005,37 +1147,24 @@ export const estimateTrackPower = (points: GPXPoint[], weightKg: number = 75, sp
     });
   }
 
-  const totalMass = weightKg + 8.5; // Rider + active equipment
+  const totalMass = Math.max(35, weightKg) + Math.max(0, bikeWeightKg);
   const g = 9.81;
-  const Crr = 0.005; // Rolling resistance coefficient
-  const CdA = 0.35;  // Coefficient of aerodynamic drag * area
-  const rho = 1.225; // Air density
-
-  // Smooth elevations to reduce GPS noise
-  const eleSmoothed = new Float64Array(points.length);
-  const windowHalf = 5;
-  for (let i = 0; i < points.length; i++) {
-    let sum = 0, count = 0;
-    for (let j = Math.max(0, i - windowHalf); j <= Math.min(points.length - 1, i + windowHalf); j++) {
-      if (points[j].ele !== undefined && points[j].ele !== null && !isNaN(points[j].ele!)) {
-        sum += points[j].ele!;
-        count++;
-      }
-    }
-    eleSmoothed[i] = count > 0 ? sum / count : (points[i].ele ?? 0);
-  }
+  const CdA = 0.34;
+  const drivetrainEfficiency = 0.972;
 
   return points.map((p, i) => {
-    if (p.power !== undefined) return p;
+    if (typeof p.power === 'number' && Number.isFinite(p.power) && p.power > 0 && p.power <= 2500) {
+      return p;
+    }
 
     let slope = 0;
-    let speedMs = speedKmh / 3.6;
+    let speedMs = Math.min(28, Math.max(0, speedKmh / 3.6));
 
     if (i > 0) {
       const pPrev = points[i - 1];
       const distKm = calculateDistance(pPrev, p);
       const distM = distKm * 1000;
-      
+
       if (distM > 1) {
         const eleDiff = eleSmoothed[i] - eleSmoothed[i - 1];
         slope = eleDiff / distM;
@@ -1049,31 +1178,31 @@ export const estimateTrackPower = (points: GPXPoint[], weightKg: number = 75, sp
           if (dt >= 600 || isRecordingPauseGap(dt, distKm, medianDtSec)) {
             speedMs = 0;
           } else if (distM > 0) {
-            speedMs = distM / dt;
+            speedMs = Math.min(28, distM / dt);
           }
         }
       }
     }
 
-    // Clip gradient extremes
     slope = Math.max(-0.22, Math.min(0.22, slope));
 
+    const rho = airDensityAtElevation(eleSmoothed[i]);
+    const crr = resolveSurfaceCrr(p.surface, 0.0045);
     const fGrav = totalMass * g * Math.sin(Math.atan(slope));
-    const fRoll = totalMass * g * Math.cos(Math.atan(slope)) * Crr;
+    const fRoll = totalMass * g * Math.cos(Math.atan(slope)) * crr;
     const fAero = 0.5 * rho * CdA * speedMs * speedMs;
-    
-    let fNet = fGrav + fRoll + fAero;
-    let rawPower = fNet * speedMs;
-    let power = rawPower / 0.95; // Drivetrain transfer factor
+
+    const rawPower = (fGrav + fRoll + fAero) * speedMs;
+    let power = rawPower / drivetrainEfficiency;
 
     if (slope < -0.04) {
-      power = 0; // Coasting
+      power = 0;
     } else {
       power = Math.max(10, Math.min(950, power));
     }
 
     if (speedMs < 0.2) {
-      power = 0; // Standing still
+      power = 0;
     }
 
     return {
@@ -1088,27 +1217,34 @@ export const calculatePowerStats = (
   ftp: number = 250,
   userWeight: number = 75,
   estimatedSpeed: number = 15,
-  activityType?: 'cycling' | 'running'
+  activityType?: 'cycling' | 'running',
+  bikeWeightKg: number = 8.5
 ): PowerStats | undefined => {
-  // Check if track has power. If not, estimate it
-  const hasRealPower = points.some(p => p.power !== undefined);
-  const processedPoints = hasRealPower ? points : estimateTrackPower(points, userWeight, estimatedSpeed, activityType);
+  // Distinguish genuine native power-meter readings from zero-only or missing streams
+  const hasRealPower = hasGenuinePowerTelemetry(points);
+  const processedPoints = hasRealPower
+    ? points
+    : estimateTrackPower(points, userWeight, estimatedSpeed, activityType, bikeWeightKg);
 
-  const powerPoints = processedPoints.filter(p => p.power !== undefined && p.time);
+  const powerPoints = processedPoints.filter(
+    (p) => typeof p.power === 'number' && Number.isFinite(p.power) && p.time
+  );
   if (powerPoints.length < 2) return undefined;
 
-  // 1. Smooth power data (5-point moving average)
+  // 1. Smooth power data (5-point moving average, rejecting corrupted <0W or >2500W sensor spikes)
   const smoothedPower = processedPoints.map((p, i) => {
-    if (p.power === undefined) return undefined;
+    if (typeof p.power !== 'number' || !Number.isFinite(p.power)) return undefined;
     const window = 2;
-    let sum = 0, count = 0;
+    let sum = 0;
+    let count = 0;
     for (let j = Math.max(0, i - window); j <= Math.min(processedPoints.length - 1, i + window); j++) {
-      if (processedPoints[j].power !== undefined) {
-        sum += Math.min(processedPoints[j].power!, 2500);
+      const pj = processedPoints[j].power;
+      if (typeof pj === 'number' && Number.isFinite(pj) && pj >= 0 && pj <= 2500) {
+        sum += pj;
         count++;
       }
     }
-    return sum / count;
+    return count > 0 ? sum / count : undefined;
   });
 
   // 2. Time-weighted Average Power and Work (pause-aware!)
@@ -1122,7 +1258,7 @@ export const calculatePowerStats = (
     const p2 = processedPoints[i];
     const t1 = toDate(p1.time);
     const t2 = toDate(p2.time);
-    if (p1.power !== undefined && p2.power !== undefined && t1 && t2) {
+    if (smoothedPower[i - 1] !== undefined && smoothedPower[i] !== undefined && t1 && t2) {
       const dt = (t2.getTime() - t1.getTime()) / 1000;
       const distKm = calculateDistance(p1, p2);
       if (dt > 0 && dt < 600 && !isRecordingPauseGap(dt, distKm, statsMedianDtSec)) {
@@ -1134,16 +1270,24 @@ export const calculatePowerStats = (
     }
   }
   const avgPower = totalTime > 0 ? totalEnergy / totalTime : 0;
-  const work = totalEnergy / 1000; // Joules to kJ
+  const work = totalEnergy / 1000;
 
   // 3. Max Power (from smoothed data)
-  const validSmoothed = smoothedPower.filter(p => p !== undefined) as number[];
+  const validSmoothed = smoothedPower.filter((p): p is number => p !== undefined);
   const maxPower = validSmoothed.length > 0 ? Math.max(...validSmoothed) : 0;
 
   // 4. Build pause-free 1s active power stream for rolling bests & Normalized Power (NP)
   const activeSecTotal = Math.min(604800, Math.round(totalTime));
   if (activeSecTotal < 5 || activeSegments.length === 0) {
-    return { avgPower, maxPower, best20s: avgPower, best1m: avgPower, best20m: avgPower, work };
+    return {
+      avgPower,
+      maxPower,
+      best20s: avgPower,
+      best1m: avgPower,
+      best20m: avgPower,
+      work,
+      isEstimated: !hasRealPower
+    };
   }
 
   const power1s = new Float32Array(activeSecTotal);
@@ -1174,10 +1318,10 @@ export const calculatePowerStats = (
   if (activeLength >= 30) {
     let rollingSum30 = 0;
     for (let i = 0; i < 30; i++) rollingSum30 += power1s[i];
-    
+
     let sumPowers = Math.pow(rollingSum30 / 30, 4);
     let count = 1;
-    
+
     for (let i = 30; i < activeLength; i++) {
       rollingSum30 += power1s[i] - power1s[i - 30];
       sumPowers += Math.pow(rollingSum30 / 30, 4);
@@ -1188,7 +1332,7 @@ export const calculatePowerStats = (
 
   const safeFtp = ftp > 0 ? ftp : 250;
   const intensityFactor = normalizedPower / safeFtp;
-  const tss = (totalTime * normalizedPower * intensityFactor) / (safeFtp * 36) ; // (s * watts * IF) / (ftp * 3600) * 100
+  const tss = (totalTime * normalizedPower * intensityFactor) / (safeFtp * 36);
   const variabilityIndex = avgPower > 0 ? normalizedPower / avgPower : 1;
 
   return {
@@ -1201,7 +1345,8 @@ export const calculatePowerStats = (
     intensityFactor,
     tss,
     variabilityIndex,
-    work
+    work,
+    isEstimated: !hasRealPower
   };
 };
 
@@ -1267,45 +1412,18 @@ export const calculateElevationStats = (points: GPXPoint[]) => {
 
   // Calculate cumulative distance for each point
   const cumDist = new Float64Array(points.length);
+  const cumDistM = new Float64Array(points.length);
   cumDist[0] = 0;
+  cumDistM[0] = 0;
   for (let i = 1; i < points.length; i++) {
     const d = calculateDistance(points[i - 1], points[i]);
     cumDist[i] = cumDist[i - 1] + d;
+    cumDistM[i] = cumDist[i] * 1000;
     totalDist += d;
   }
 
-  // Pre-fill missing elevation data using linear interpolation
-  const filledEle = new Float64Array(points.length);
-  const tempPoints = points.map(p => ({ ...p }));
-  interpolateMissingElevations(tempPoints);
-  for (let i = 0; i < tempPoints.length; i++) {
-    filledEle[i] = tempPoints[i].ele!;
-  }
-
-  // 1. Smooth elevation data (distance-based, 60m window to robustly filter GPS micro-jitter)
-  const smoothedEle = new Float64Array(points.length);
-  const SMOOTH_WINDOW_KM = 0.060; 
-  
-  for (let i = 0; i < points.length; i++) {
-    let sum = 0;
-    let count = 0;
-    
-    let j = i;
-    while (j >= 0 && cumDist[i] - cumDist[j] <= SMOOTH_WINDOW_KM / 2) {
-      sum += filledEle[j];
-      count++;
-      j--;
-    }
-    
-    j = i + 1;
-    while (j < points.length && cumDist[j] - cumDist[i] <= SMOOTH_WINDOW_KM / 2) {
-      sum += filledEle[j];
-      count++;
-      j++;
-    }
-    
-    smoothedEle[i] = count > 0 ? sum / count : filledEle[i];
-  }
+  // 1. Pre-despike single-point altitude glitches & smooth elevation data (60m window)
+  const smoothedEle = computeDistanceSmoothedElevations(points, cumDistM, 60);
 
   // 2. Calculate ascent/descent using a cumulative deadband filter to prevent noise while keeping gentle slopes
   let lastAcceptedEle = smoothedEle[0];
@@ -4347,7 +4465,11 @@ export function isRecordingPauseGap(dtSec: number, distKm: number, medianDtSec: 
   const distM = distKm * 1000;
   if (dtSec >= 20 && distM < 40) return true;
   const impliedSpeedKmh = (distKm / dtSec) * 3600;
+  if (dtSec >= 60 && impliedSpeedKmh < 1.5) return true;
   if (medianDtSec > 0 && medianDtSec <= 6 && dtSec >= Math.max(15, medianDtSec * 5) && impliedSpeedKmh < 10.0) {
+    return true;
+  }
+  if (medianDtSec > 6 && medianDtSec <= 30 && dtSec >= Math.max(30, medianDtSec * 5) && impliedSpeedKmh < 2.0) {
     return true;
   }
   return false;

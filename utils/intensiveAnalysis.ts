@@ -190,6 +190,56 @@ export function formatSecondsToDigital(seconds: number): string {
 }
 
 /**
+ * Solves steady-state cycling speed (km/h) from wheel power, total mass, grade %, surface type, and headwind
+ * without discontinuities (smooth across flat, rolling, steep climbs, and descents).
+ */
+function solveCyclingSpeedKmh(params: {
+  powerWatts: number;
+  totalWeightKg: number;
+  gradePercent: number;
+  subType: string;
+  headwindKmh?: number;
+}): number {
+  const grade = Math.max(-25, Math.min(30, params.gradePercent));
+  const surface =
+    params.subType === 'mtb'
+      ? { crr: 0.011, cda: 0.44, descentCap: 46 }
+      : params.subType === 'gravel'
+      ? { crr: 0.007, cda: 0.37, descentCap: 54 }
+      : { crr: 0.0045, cda: 0.32, descentCap: 64 };
+
+  // Technical steep descents are governed by cornering/braking safety rather than pedaling equilibrium
+  if (grade <= -6) {
+    const baseDesc = 36 + Math.min(24, (Math.abs(grade) - 4) * 2.4);
+    const surfaceFactor = params.subType === 'mtb' ? 0.78 : params.subType === 'gravel' ? 0.88 : 1.0;
+    return Math.min(surface.descentCap, Math.max(22, baseDesc * surfaceFactor));
+  }
+
+  const theta = Math.atan(grade / 100);
+  const g = 9.81;
+  const rho = 1.225;
+  const drivetrainEff = 0.97;
+  const pWheel = Math.max(40, params.powerWatts * drivetrainEff);
+  const fGravRoll = params.totalWeightKg * g * (Math.sin(theta) + surface.crr * Math.cos(theta));
+  const vWind = (params.headwindKmh || 0) / 3.6;
+
+  // Bisection on ground speed v in [1.0, 22.0] m/s solving v*(fGravRoll + 0.5*rho*CdA*(v+vWind)*|v+vWind|) = pWheel
+  let lo = 1.0;
+  let hi = 22.0;
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const vAir = mid + vWind;
+    const fAero = 0.5 * rho * surface.cda * vAir * Math.abs(vAir);
+    const pReq = mid * (fGravRoll + fAero);
+    if (pReq > pWheel) hi = mid;
+    else lo = mid;
+  }
+
+  const solvedKmh = ((lo + hi) * 0.5) * 3.6;
+  return Math.max(4.5, Math.min(surface.descentCap, solvedKmh));
+}
+
+/**
  * Deterministic physics-based track analysis algorithm
  */
 export function performLocalIntensiveAnalysis(
@@ -205,7 +255,14 @@ export function performLocalIntensiveAnalysis(
   const totalWeight = userWeight + bikeWeight;
   const ftp = options.targetFtp || 220;
   const fitnessLevel = options.fitnessLevel || 'moderate';
-  const temperature = options.temperatureC || 20;
+  const temperature =
+    typeof options.temperatureC === 'number' && Number.isFinite(options.temperatureC)
+      ? options.temperatureC
+      : 20;
+  const headwindKmh =
+    typeof options.headwindKmh === 'number' && Number.isFinite(options.headwindKmh)
+      ? options.headwindKmh
+      : 0;
 
   // Calculate cumulative distances
   const cumDists = calculateCumulativeDistances(points);
@@ -238,21 +295,26 @@ export function performLocalIntensiveAnalysis(
   let steepestSpanEndKm = 0;
   let steepestSpanAbsGrade = 0;
 
+  // Hysteresis-filtered elevation accumulation (prevents 0.1m GPS vertical jitter inflating ascent)
+  let eleAnchor = points.length > 0 && points[0].ele !== undefined ? points[0].ele : 0;
+  const ELE_HYSTERESIS_M = 1.5;
+  const segmentGrades = new Float64Array(points.length);
+
   for (let i = 1; i < points.length; i++) {
-    const p1 = points[i - 1];
     const p2 = points[i];
     const segDist = cumDists[i] - cumDists[i - 1];
     if (segDist <= 0) continue;
 
-    const ele1 = p1.ele || 0;
-    const ele2 = p2.ele || 0;
-    const eleDiff = ele2 - ele1;
-
+    const ele2 = p2.ele ?? eleAnchor;
     if (ele2 > maxEle) maxEle = ele2;
     if (ele2 < minEle) minEle = ele2;
 
-    if (eleDiff > 0) totalAscent += eleDiff;
-    else totalDescent += Math.abs(eleDiff);
+    const deltaFromAnchor = ele2 - eleAnchor;
+    if (Math.abs(deltaFromAnchor) >= ELE_HYSTERESIS_M) {
+      if (deltaFromAnchor > 0) totalAscent += deltaFromAnchor;
+      else totalDescent += Math.abs(deltaFromAnchor);
+      eleAnchor = ele2;
+    }
 
     // Compute grade across >= 15m window to avoid GPS micro-step spike > 100%
     let lo = i - 1;
@@ -261,6 +323,7 @@ export function performLocalIntensiveAnalysis(
     const spanM = (cumDists[hi] - cumDists[lo]) * 1000;
     const rawGrade = spanM >= 4 ? (((points[hi].ele || 0) - (points[lo].ele || 0)) / spanM) * 100 : 0;
     const grade = Math.max(-35, Math.min(35, rawGrade));
+    segmentGrades[i] = grade;
     if (grade > maxGrade) maxGrade = grade;
     if (Math.abs(grade) > steepestSpanAbsGrade && spanM >= 15) {
       steepestSpanAbsGrade = Math.abs(grade);
@@ -280,9 +343,10 @@ export function performLocalIntensiveAnalysis(
   const finalDescent = Math.round(track.descent && track.descent > 0 ? track.descent : totalDescent);
   const avgGrade = segmentCount > 0 ? Number((gradeSum / segmentCount).toFixed(1)) : 2.0;
 
-  // Physics-based speed model
-  let totalMovingSeconds = 0;
+  // Physics-based speed model using smoothed >=15m grades
+  let modeledMovingSeconds = 0;
   let totalWorkJoules = 0;
+  const segmentModelTimes = new Float64Array(points.length);
 
   const fitnessPowerMultiplier = {
     beginner: 0.65,
@@ -292,61 +356,49 @@ export function performLocalIntensiveAnalysis(
   }[fitnessLevel];
 
   const targetPower = isCycling ? ftp * fitnessPowerMultiplier : 0;
+  const defaultRunBasePace =
+    options.targetPaceMinPerKm && options.targetPaceMinPerKm > 2.5 && options.targetPaceMinPerKm < 12
+      ? options.targetPaceMinPerKm
+      : fitnessLevel === 'beginner'
+      ? 6.5
+      : fitnessLevel === 'advanced'
+      ? 4.3
+      : fitnessLevel === 'elite'
+      ? 3.6
+      : 5.2;
 
   for (let i = 1; i < points.length; i++) {
     const segDistKm = cumDists[i] - cumDists[i - 1];
     if (segDistKm <= 0) continue;
-    const segDistM = segDistKm * 1000;
-    const ele1 = points[i - 1].ele || 0;
-    const ele2 = points[i].ele || 0;
-    const grade = Math.max(-25, Math.min(30, ((ele2 - ele1) / segDistM) * 100));
+    const grade = segmentGrades[i];
 
     let speedKmh = 25;
-
     if (isCycling) {
-      // Simplified physics for cycling:
-      // P = F_gravity + F_roll + F_aero
-      // On steep climbing: Speed determined by W/kg
-      if (grade > 10) {
-        speedKmh = Math.max(5.5, (targetPower / (totalWeight * 9.81 * (grade / 100))) * 3.6 * 0.85);
-      } else if (grade > 4) {
-        speedKmh = Math.max(8.0, 24 - grade * 1.5);
-      } else if (grade > 0) {
-        speedKmh = Math.max(16, 28 - grade * 1.8);
-      } else if (grade < -6) {
-        speedKmh = Math.min(58, 38 + Math.abs(grade) * 2.2);
-      } else {
-        speedKmh = Math.min(42, 32 + Math.abs(grade) * 1.5);
-      }
-
-      // Surface penalty
-      if (subType === 'gravel') speedKmh *= 0.88;
-      if (subType === 'mtb') speedKmh *= 0.76;
+      speedKmh = solveCyclingSpeedKmh({
+        powerWatts: targetPower,
+        totalWeightKg: totalWeight,
+        gradePercent: grade,
+        subType,
+        headwindKmh
+      });
     } else {
-      // Running / Trail model (Minetti energetic cost of running on slopes)
-      let basePaceMinPerKm = 5.2; // 5:12 min/km
-      if (fitnessLevel === 'beginner') basePaceMinPerKm = 6.5;
-      if (fitnessLevel === 'advanced') basePaceMinPerKm = 4.3;
-      if (fitnessLevel === 'elite') basePaceMinPerKm = 3.6;
-
-      let slopeFactor = 1.0;
-      if (grade > 0) slopeFactor = 1 + (grade / 100) * 3.5;
-      else slopeFactor = Math.max(0.75, 1 - Math.abs(grade / 100) * 1.2);
-
-      const segmentPace = basePaceMinPerKm * slopeFactor;
-      speedKmh = Math.max(3.2, 60 / segmentPace);
-
-      if (subType === 'trail') speedKmh *= 0.85;
+      // Minetti et al. (2002) energetic cost of running on inclines/declines
+      const gapMultiplier = minettiGapFactor(grade / 100);
+      const segmentPace = defaultRunBasePace * gapMultiplier;
+      speedKmh = Math.max(2.8, Math.min(24, 60 / segmentPace));
+      if (subType === 'trail') speedKmh *= 0.88;
     }
 
     const segTimeSec = (segDistKm / speedKmh) * 3600;
-    totalMovingSeconds += segTimeSec;
+    segmentModelTimes[i] = segTimeSec;
+    modeledMovingSeconds += segTimeSec;
 
     if (isCycling && grade >= -6) {
       totalWorkJoules += targetPower * segTimeSec;
     }
   }
 
+  let totalMovingSeconds = modeledMovingSeconds;
   if (totalMovingSeconds <= 0) {
     totalMovingSeconds = Math.round((totalDist / (isCycling ? 24 : 10)) * 3600);
   }
@@ -376,12 +428,10 @@ export function performLocalIntensiveAnalysis(
     : 0;
 
   // Energy & Nutrition Calculations
-  // Cycling: 1 Watt for 1 second = 1 Joule = 0.239 cal / gross human mechanical efficiency (~22%) -> 1 kJ work ~ 1.08 kcal
-  // Running: ~1 kcal per kg per km * elevation factor
   let totalCalories = 0;
   if (isCycling) {
     if (totalWorkJoules > 0) {
-      totalCalories = Math.round(totalWorkJoules / (1000 * 0.22 * 4.184)); // standard metabolic conversion from pedal work
+      totalCalories = Math.round(totalWorkJoules / (1000 * 0.22 * 4.184));
     } else {
       totalCalories = Math.round(totalDist * 28 + finalAscent * 0.8);
     }
@@ -390,40 +440,62 @@ export function performLocalIntensiveAnalysis(
     totalCalories = Math.round(totalDist * userWeight * 1.036 * (1 + finalAscent / 1000 * 0.35));
   }
 
-  // Carb / Fat Burn partition based on intensity
   const carbRatio = fitnessLevel === 'elite' ? 0.65 : 0.72;
-  const carbsBurned = Math.round((totalCalories * carbRatio) / 4); // 4 kcal per gram carb
-  const fatBurned = Math.round((totalCalories * (1 - carbRatio)) / 9); // 9 kcal per gram fat
+  const carbsBurned = Math.round((totalCalories * carbRatio) / 4);
+  const fatBurned = Math.round((totalCalories * (1 - carbRatio)) / 9);
 
-  // Hydration & Electrolytes
-  // Base sweat rate ~ 500-900ml/hr based on temp and effort
-  const sweatRatePerHourL = 0.55 + (temperature > 24 ? (temperature - 24) * 0.04 : 0);
+  // Hydration & Electrolytes (supports cold temperatures down to <=0°C smoothly)
+  const tempAdjustment = temperature > 24 ? (temperature - 24) * 0.04 : temperature < 10 ? Math.max(-0.15, (temperature - 10) * 0.01) : 0;
+  const sweatRatePerHourL = Math.max(0.38, 0.55 + tempAdjustment);
   const totalFluidLiters = Number(((totalMovingSeconds / 3600) * sweatRatePerHourL).toFixed(1));
   const hourlyCarbIntake = totalDist > 50 || totalMovingSeconds > 5400 ? (isCycling ? 60 : 45) : 30;
-  const totalSodiumMg = Math.round((totalMovingSeconds / 3600) * 550);
+  const totalSodiumMg = Math.round((totalMovingSeconds / 3600) * (temperature > 24 ? 700 : temperature < 8 ? 400 : 550));
 
   // Difficulty calculation (Score 1-10)
-  // Distance factor + Elevation factor
   const distFactor = isCycling ? totalDist / 20 : totalDist / 5;
   const climbFactor = finalAscent / 250;
   const rawDifficulty = 1 + (distFactor * 0.4 + climbFactor * 0.6);
   const difficultyScore = Math.min(10, Math.max(1, Math.round(rawDifficulty)));
 
-  // Generate Stage Splits (every 5km or 10km depending on track length)
+  // Generate Stage Splits using real pause-free timestamps when available, or slope-aware modeled times
   const splitIntervalKm = totalDist > 70 ? 10 : totalDist > 25 ? 5 : 2;
   const splits: IntensiveAnalysisResult['splits'] = [];
+  const medianDtSec = hasRecordedTiming ? estimateMedianSamplingIntervalSec(points) : 0;
+  const modelTimeScale = modeledMovingSeconds > 0 ? totalMovingSeconds / modeledMovingSeconds : 1;
+
   let curSplitDist = 0;
   let curSplitAscent = 0;
   let curSplitTime = 0;
+  let cumulativeSplitTime = 0;
   let splitStartIdx = 0;
+  let splitEleAnchor = points.length > 0 && points[0].ele !== undefined ? points[0].ele : 0;
 
   for (let i = 1; i < points.length; i++) {
     const segDist = cumDists[i] - cumDists[i - 1];
-    const eleDiff = (points[i].ele || 0) - (points[i - 1].ele || 0);
-    curSplitDist += segDist;
-    if (eleDiff > 0) curSplitAscent += eleDiff;
+    const pEle = points[i].ele ?? splitEleAnchor;
+    const eleDelta = pEle - splitEleAnchor;
+    if (Math.abs(eleDelta) >= ELE_HYSTERESIS_M) {
+      if (eleDelta > 0) curSplitAscent += eleDelta;
+      splitEleAnchor = pEle;
+    }
 
-    const segTime = avgSpeedKmh > 0 ? (segDist / avgSpeedKmh) * 3600 : 0;
+    let segTime = 0;
+    if (hasRecordedTiming && points[i].time && points[i - 1].time) {
+      const tA = new Date(points[i - 1].time!).getTime();
+      const tB = new Date(points[i].time!).getTime();
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tB > tA) {
+        const dtSec = (tB - tA) / 1000;
+        if (!isRecordingPauseGap(dtSec, segDist, medianDtSec)) {
+          segTime = dtSec;
+        }
+      }
+    } else if (segmentModelTimes[i] > 0) {
+      segTime = segmentModelTimes[i] * modelTimeScale;
+    } else if (avgSpeedKmh > 0) {
+      segTime = (segDist / avgSpeedKmh) * 3600;
+    }
+
+    curSplitDist += segDist;
     curSplitTime += segTime;
 
     if (curSplitDist >= splitIntervalKm || i === points.length - 1) {
@@ -434,13 +506,16 @@ export function performLocalIntensiveAnalysis(
       else if (splitAvgGrade > 2) terrain = 'Wellig / Ansteigend';
       else if (splitAvgGrade < -2) terrain = isCycling ? 'Abfahrt / Flow' : 'Bergab / Gefälle';
 
+      const roundedSplitTime = Math.max(1, Math.round(curSplitTime));
+      cumulativeSplitTime += roundedSplitTime;
+
       splits.push({
         kmMarker: Number(cumDists[i].toFixed(1)),
         splitDistanceKm: Number(curSplitDist.toFixed(1)),
         splitAscentMeters: Math.round(curSplitAscent),
         splitAvgGradePercent: splitAvgGrade,
-        estimatedSplitTimeSeconds: Math.round(curSplitTime),
-        cumulativeTimeSeconds: totalDist > 0 ? Math.round((cumDists[i] / totalDist) * totalMovingSeconds) : 0,
+        estimatedSplitTimeSeconds: roundedSplitTime,
+        cumulativeTimeSeconds: cumulativeSplitTime,
         terrainType: terrain
       });
 
@@ -596,24 +671,21 @@ export function performLocalIntensiveAnalysis(
     const avgGrad = Number(climb.avgGradient.toFixed(1));
     const maxGrad = Number(climb.maxGradient.toFixed(1));
 
-    // Physics-based time estimation on the specific climb
+    // Continuous physics-based time estimation on the specific climb (matches track model)
     let climbSpeedKmh = 12;
     if (isCycling) {
-      if (avgGrad > 10) {
-        climbSpeedKmh = Math.max(5.0, (targetPower / (totalWeight * 9.81 * (avgGrad / 100))) * 3.6 * 0.85);
-      } else if (avgGrad > 6) {
-        climbSpeedKmh = Math.max(7.5, 22 - avgGrad * 1.5);
-      } else {
-        climbSpeedKmh = Math.max(12.0, 26 - avgGrad * 1.4);
-      }
-      if (subType === 'gravel') climbSpeedKmh *= 0.88;
-      if (subType === 'mtb') climbSpeedKmh *= 0.76;
+      climbSpeedKmh = solveCyclingSpeedKmh({
+        powerWatts: targetPower,
+        totalWeightKg: totalWeight,
+        gradePercent: avgGrad,
+        subType,
+        headwindKmh
+      });
     } else {
-      let basePace = fitnessLevel === 'elite' ? 4.0 : fitnessLevel === 'advanced' ? 4.8 : 5.8;
-      const slopeFactor = 1 + (avgGrad / 100) * 3.5;
-      const climbPace = basePace * slopeFactor;
-      climbSpeedKmh = Math.max(3.0, 60 / climbPace);
-      if (subType === 'trail') climbSpeedKmh *= 0.85;
+      const gapMultiplier = minettiGapFactor(avgGrad / 100);
+      const climbPace = defaultRunBasePace * gapMultiplier;
+      climbSpeedKmh = Math.max(2.6, 60 / climbPace);
+      if (subType === 'trail') climbSpeedKmh *= 0.88;
     }
 
     const estTimeSec = Math.max(30, Math.round((distanceKm / climbSpeedKmh) * 3600));

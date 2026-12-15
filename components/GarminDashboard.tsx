@@ -1536,7 +1536,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
         className={
           variant === 'page'
             ? 'flex-1 flex flex-col min-h-0 w-full bg-white dark:bg-slate-900 overflow-hidden cursor-default'
-            : 'relative w-full max-w-6xl h-[calc(100dvh-1rem)] sm:h-[88vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden flex flex-col cursor-default'
+            : 'relative w-full max-w-6xl h-[calc(100dvh-1rem)] sm:h-[88vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden flex flex-col cursor-default'
         }
         onClick={variant === 'modal' ? (e) => e.stopPropagation() : undefined}
       >
@@ -1734,7 +1734,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
           {/* Personal API Sync Panel if no data imported yet */}
           {(!data || (data.sleep.length === 0 && data.stress.length === 0 && data.rhr.length === 0 && data.steps.length === 0 && data.activities.length === 0)) ? (
             <div className="space-y-5">
-              <div className="p-5 rounded-3xl bg-gradient-to-r from-orange-50 to-amber-50 dark:from-orange-950/30 dark:to-slate-900 border border-orange-200 dark:border-orange-900/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="p-5 rounded-2xl bg-gradient-to-r from-orange-50 to-amber-50 dark:from-orange-950/30 dark:to-slate-900 border border-orange-200 dark:border-orange-900/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <h3 className="text-sm font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Key className="w-4 h-4 text-orange-600 dark:text-orange-400" />
@@ -1821,7 +1821,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                   </div>
                   <div className="h-7 w-full">
                     {rhrData.length > 1 && (
-                      <ResponsiveContainer width="100%" height={28}>
+                      <ResponsiveContainer width="100%" height={28} minWidth={0}>
                         <LineChart data={rhrData.slice(-14)}>
                           <Line type="monotone" dataKey="rhr" stroke="#f43f5e" strokeWidth={2} dot={false} isAnimationActive={false} />
                         </LineChart>
@@ -2171,7 +2171,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
               })()}
 
               {/* Dynamic Tab Panel */}
-              <div className="bg-slate-50/40 dark:bg-slate-900/40 p-6 rounded-3xl border border-slate-100 dark:border-slate-800 min-h-[380px] flex flex-col">
+              <div className="bg-slate-50/40 dark:bg-slate-900/40 p-6 rounded-2xl border border-slate-100 dark:border-slate-800 min-h-[380px] flex flex-col">
                 <AnimatePresence mode="wait">
                   {/* Tab: PERSONAL RECORDS (CYCLING & RUNNING) */}
                   {activeTab === 'records' && (() => {
@@ -2233,7 +2233,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       metricFormatter: (a: GarminActivity) => string,
                       secondaryFormatter: (a: GarminActivity) => string
                     ) => (
-                      <div className="bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-3">
+                      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-3">
                         <h5 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                           <Trophy className="w-3.5 h-3.5 text-amber-500" />
                           <span>{title}</span>
@@ -2292,7 +2292,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         className="space-y-6 flex-1"
                       >
                         {/* Header & Filter Bar */}
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs">
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs">
                           <div>
                             <h4 className="text-sm font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
                               <Trophy className="w-4 h-4 text-amber-500" />
@@ -2655,7 +2655,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       className="space-y-6 flex-1 flex flex-col justify-between"
                     >
                       {/* New Diagram 2: Tages-Readiness & Recovery Score + 14-Day Balance */}
-                      <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-4">
+                      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-4">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -2735,7 +2735,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       </div>
 
                       {/* New Diagram 1: 365-Day Activity & Consistency Heatmap */}
-                      <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-3">
+                      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -2880,7 +2880,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                       {/* New Diagram 3: Monthly Volume & Elevation by Sport */}
                       {monthlyVolumeData.length > 0 && (
-                        <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-3">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs space-y-3">
                           <div className="flex items-center justify-between">
                             <div>
                               <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -2913,7 +2913,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {/* Ruhepuls & 7d Rolling Average */}
-                        <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
                           <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-4 flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5">
                               <Heart className="w-3.5 h-3.5 text-rose-500" />
@@ -2975,7 +2975,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                         {/* Schritte Verlauf (nur anzeigen, wenn echte Schrittdaten vorliegen) */}
                         {visibleStepsData.length > 0 && (
-                          <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
+                          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
                             <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-4 flex items-center justify-between gap-2">
                               <span className="flex items-center gap-1.5">
                                 <Footprints className="w-3.5 h-3.5 text-emerald-500" />
@@ -3006,7 +3006,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         )}
 
                         {/* Schlafdauer, Phasen & 8h-Ziel */}
-                        <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
                           <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-4 flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5">
                               <Moon className="w-3.5 h-3.5 text-indigo-500" />
@@ -3054,7 +3054,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         </div>
 
                         {/* Stressbelastung & 7T-Trend */}
-                        <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800/60 shadow-xs">
                           <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-4 flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5">
                               <Flame className="w-3.5 h-3.5 text-amber-500" />
@@ -3175,7 +3175,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       </div>
 
                       {visibleSleepData.length === 0 ? (
-                        <div className="h-64 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-2.5">
+                        <div className="h-64 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-2.5">
                           <span className="font-semibold text-slate-600 dark:text-slate-300">Keine Schlafdaten vorhanden.</span>
                           <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
                             <button
@@ -3200,34 +3200,34 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         <>
                           {/* 6-Card Sleep KPI Strip */}
                           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ø Schlafdauer</p>
                               <p className="text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5 font-mono tabular-nums">{formatMinutes(sleepStatsSummary.avgDuration)}</p>
                               <p className="text-[10px] text-slate-400 mt-0.5">Ziel: 7h 30m – 8h</p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ø Schlaf-Score</p>
                               <p className="text-lg font-black text-slate-900 dark:text-white mt-0.5 font-mono tabular-nums">{sleepStatsSummary.avgSleepScore}<span className="text-xs font-bold text-slate-400">/100</span></p>
                               <p className={`text-[10px] font-semibold mt-0.5 ${sleepStatsSummary.avgSleepScore >= 80 ? 'text-emerald-600' : sleepStatsSummary.avgSleepScore >= 65 ? 'text-indigo-500' : 'text-amber-500'}`}>
                                 {sleepStatsSummary.avgSleepScore >= 80 ? 'Sehr erholsam' : sleepStatsSummary.avgSleepScore >= 65 ? 'Solide Basis' : 'Ausbaufähig'}
                               </p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Tief &amp; REM Anteil</p>
                               <p className="text-lg font-black text-violet-600 dark:text-violet-400 mt-0.5 font-mono tabular-nums">{sleepStatsSummary.avgRegenerativePct}%</p>
                               <p className="text-[10px] text-slate-400 mt-0.5">Ø {formatMinutes(sleepStatsSummary.avgRegenerativeMin)} Erholung</p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Schlafeffizienz</p>
                               <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono tabular-nums">{sleepStatsSummary.avgEfficiencyPct}%</p>
                               <p className="text-[10px] text-slate-400 mt-0.5">Ø {sleepStatsSummary.avgAwake} min wach</p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Zielnächte (&ge;7,5h)</p>
                               <p className="text-lg font-black text-sky-600 dark:text-sky-400 mt-0.5 font-mono tabular-nums">{sleepStatsSummary.goalNightsCount}/{sleepStatsSummary.count}</p>
                               <p className="text-[10px] text-slate-400 mt-0.5">{sleepStatsSummary.goalNightsPct}% Quote</p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">7T-Schlafkonto</p>
                               <p className={`text-lg font-black mt-0.5 font-mono tabular-nums ${sleepStatsSummary.sleepBalanceLast7dMin >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                                 {sleepStatsSummary.sleepBalanceLast7dMin >= 0 ? '+' : '-'}{formatMinutes(Math.abs(sleepStatsSummary.sleepBalanceLast7dMin))}
@@ -3238,7 +3238,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                           {/* Primary Row: Stacked Phase Timeline + Donut */}
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 w-full min-w-0">
-                            <div className="lg:col-span-8 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 w-full min-w-0 space-y-2">
+                            <div className="lg:col-span-8 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 w-full min-w-0 space-y-2">
                               <div className="flex items-center justify-between">
                                 <span className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider">Phasenverlauf &amp; 7T-Trend</span>
                                 {sleepStatsSummary.bestNight && (
@@ -3294,7 +3294,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                             </div>
 
                             {/* Sleep Architecture Donut */}
-                            <div className="lg:col-span-4 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 flex flex-col justify-between min-w-0">
+                            <div className="lg:col-span-4 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 flex flex-col justify-between min-w-0">
                               <div>
                                 <h5 className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider">Schlafarchitektur (Ø)</h5>
                                 <p className="text-[11px] text-slate-500 mt-0.5">Durchschnittliche Phasenverteilung</p>
@@ -3345,7 +3345,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                           {/* Secondary Row: Sleep Score & Regenerative Efficiency + Weekday Profile */}
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 w-full min-w-0">
-                            <div className="bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 min-w-0 space-y-2">
+                            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 min-w-0 space-y-2">
                               <div>
                                 <h5 className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider">Schlaf-Score &amp; Regenerations-Effizienz</h5>
                                 <p className="text-[11px] text-slate-500">Verfolgt deinen täglichen Schlaf-Score (0–100) im Vergleich zu Tief+REM-Anteil (%) und Schlafeffizienz (%).</p>
@@ -3367,7 +3367,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                               </div>
                             </div>
 
-                            <div className="bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 min-w-0 space-y-2">
+                            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 min-w-0 space-y-2">
                               <div>
                                 <h5 className="text-xs font-black text-slate-700 dark:text-slate-200 uppercase tracking-wider">Wochentags-Schlafprofil (Mo–So)</h5>
                                 <p className="text-[11px] text-slate-500">Zeigt, an welchen Wochentagen du am längsten schläfst und wie viel Tief-/REM-Schlaf du im Schnitt erreichst.</p>
@@ -3410,19 +3410,19 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       <p className="text-xs text-slate-500">Ein hervorragender Indikator für deine Regeneration, Ausdauerleistung und Fitnessentwicklung über Zeit.</p>
                       {visibleRhrData.length > 0 && (
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Letzter Messwert</p>
                             <p className="text-lg font-black text-rose-600 dark:text-rose-400 mt-0.5 font-mono">{rhrStatsSummary.latest} <span className="text-xs font-bold">bpm</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ø Zeitraum</p>
                             <p className="text-lg font-black text-slate-900 dark:text-white mt-0.5 font-mono">{rhrStatsSummary.avg} <span className="text-xs font-bold text-slate-400">bpm</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Spanne (Min / Max)</p>
                             <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5 font-mono">{rhrStatsSummary.min}–{rhrStatsSummary.max} <span className="text-xs font-bold text-slate-400">bpm</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">7T vs. Vorwoche</p>
                             <p className={`text-lg font-black mt-0.5 font-mono ${rhrStatsSummary.trend7dDelta === null ? 'text-slate-400' : rhrStatsSummary.trend7dDelta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                               {rhrStatsSummary.trend7dDelta === null ? '-' : `${rhrStatsSummary.trend7dDelta > 0 ? '+' : ''}${rhrStatsSummary.trend7dDelta} bpm`}
@@ -3430,7 +3430,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           </div>
                         </div>
                       )}
-                      <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
+                      <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
                         {visibleRhrData.length === 0 ? (
                           <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400 gap-2.5">
                             <span className="font-semibold text-slate-600 dark:text-slate-300">Keine Ruhepuls-Daten vorhanden.</span>
@@ -3512,20 +3512,20 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         </p>
                         {visibleStepsData.length > 0 && (
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ø Schritte / Tag</p>
                               <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">{stepsStatsSummary.avg.toLocaleString()}</p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">10k-Zieltage</p>
                               <p className="text-lg font-black text-slate-900 dark:text-white mt-0.5 font-mono">{stepsStatsSummary.goalDays}/{visibleStepsData.length} <span className="text-xs font-bold text-emerald-500">({stepsStatsSummary.goalPct}%)</span></p>
                             </div>
-                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Rekordtag</p>
                               <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5 font-mono">{stepsStatsSummary.maxSteps.toLocaleString()}</p>
                             </div>
                             {(stepsStatsSummary.totalDistanceKm > 0 || stepsStatsSummary.avgCalories > 0) && (
-                              <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                              <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                                   {stepsStatsSummary.totalDistanceKm > 0 && stepsStatsSummary.avgCalories > 0
                                     ? 'Distanz & Ø kcal'
@@ -3546,7 +3546,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                             )}
                           </div>
                         )}
-                        <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
+                        <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
                           {visibleStepsData.length === 0 ? (
                             <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400 gap-2.5">
                               <span className="font-semibold text-slate-600 dark:text-slate-300">
@@ -3625,25 +3625,25 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       <p className="text-xs text-slate-500">Dein Stress-Score (0–100) berechnet aus der Herzfrequenzvariabilität (HRV) inkl. 7-Tage-Schnitt.</p>
                       {visibleStressData.length > 0 && (
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ø Stress-Score</p>
                             <p className="text-lg font-black text-rose-600 dark:text-rose-400 mt-0.5 font-mono">{stressStatsSummary.avg} <span className="text-xs font-bold text-slate-400">/100</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Entspannte Tage (&le;25)</p>
                             <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">{stressStatsSummary.lowDays} <span className="text-xs font-bold text-slate-400">Tage</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Hoher Stress (&gt;50)</p>
                             <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 font-mono">{stressStatsSummary.highDays} <span className="text-xs font-bold text-slate-400">Tage</span></p>
                           </div>
-                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-850 border border-slate-100 dark:border-slate-800 shadow-xs">
+                          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-xs">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Min / Max Spanne</p>
                             <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5 font-mono">{stressStatsSummary.min}–{stressStatsSummary.max}</p>
                           </div>
                         </div>
                       )}
-                      <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-850 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
+                      <div className={`${variant === 'page' ? 'h-80 sm:h-96' : 'h-64'} w-full min-w-0 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800`}>
                         {visibleStressData.length === 0 ? (
                           <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400 gap-2.5">
                             <span className="font-semibold text-slate-600 dark:text-slate-300">Keine Stress-Daten vorhanden.</span>
@@ -3734,7 +3734,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           value={activitySearchQuery}
                           onChange={(e) => setActivitySearchQuery(e.target.value)}
                           placeholder="Aktivitäten nach Name, Typ oder Datum filtern..."
-                          className="w-full px-4 py-2 text-xs bg-slate-50 dark:bg-slate-850 border border-slate-150 dark:border-slate-800 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-700 dark:text-slate-300 placeholder-slate-400"
+                          className="w-full px-4 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-indigo-500 text-slate-700 dark:text-slate-300 placeholder-slate-400"
                         />
                         {activitySearchQuery && (
                           <button
@@ -3747,7 +3747,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                         )}
                       </div>
 
-                      <div className={`${variant === 'page' ? 'max-h-[55vh]' : 'max-h-[300px]'} overflow-y-auto border border-slate-150 dark:border-slate-800 rounded-2xl`}>
+                      <div className={`${variant === 'page' ? 'max-h-[55vh]' : 'max-h-[300px]'} overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-2xl`}>
                         {filteredActivities.length === 0 ? (
                           <div className="p-8 text-center text-xs text-slate-500">
                             Keine Aktivitäten gefunden, die dem Suchbegriff entsprechen.
@@ -3756,7 +3756,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           <>
                             <table className="w-full text-left border-collapse text-xs">
                               <thead className="sticky top-0 z-10">
-                                <tr className="bg-slate-50 dark:bg-slate-850 border-b border-slate-150 dark:border-slate-800 text-slate-400 font-bold uppercase tracking-wider">
+                                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-400 font-bold uppercase tracking-wider">
                                   <th className="p-3">Aktivität</th>
                                   <th className="p-3">Datum</th>
                                   <th className="p-3">Distanz</th>
@@ -3768,7 +3768,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                               </thead>
                               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                                 {filteredActivities.slice(0, activitiesVisibleCount).map((act) => (
-                                  <tr key={act.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-850/40">
+                                  <tr key={act.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
                                     <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
                                       <div className="flex flex-col gap-0.5">
                                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -3780,7 +3780,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                                             </span>
                                           )}
                                           {act.location && (
-                                            <span className="text-[9px] bg-indigo-55/70 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 font-bold px-1.5 py-0.5 rounded border border-indigo-100/30 dark:border-indigo-900/30 shrink-0" title="Standort">
+                                            <span className="text-[9px] bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 font-bold px-1.5 py-0.5 rounded border border-indigo-100/30 dark:border-indigo-900/30 shrink-0" title="Standort">
                                               📍 {act.location}
                                             </span>
                                           )}
@@ -3821,7 +3821,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                               </tbody>
                             </table>
                             {filteredActivities.length > activitiesVisibleCount && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 bg-slate-50 dark:bg-slate-850 border-t border-slate-150 dark:border-slate-800 text-xs text-slate-500">
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                                 <span>
                                   {Math.min(activitiesVisibleCount, filteredActivities.length)} von {filteredActivities.length} Aktivitäten angezeigt
                                 </span>
@@ -3878,7 +3878,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
 
                       {/* Diagram 4: 5-Axis Athlete Radar */}
                       {athleteRadarData.length > 0 && (
-                        <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
                           <div>
                             <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
                               <Activity className="w-3.5 h-3.5 text-orange-500" />
@@ -3924,7 +3924,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       )}
 
                       {!analyticsData ? (
-                        <div className="p-12 text-center bg-white dark:bg-slate-850 rounded-3xl border border-slate-150 dark:border-slate-800/80 flex flex-col items-center justify-center space-y-3">
+                        <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800/80 flex flex-col items-center justify-center space-y-3">
                           <AlertCircle className="w-8 h-8 text-slate-400" />
                           <p className="text-xs text-slate-500 max-w-sm">
                             Nicht genügend Daten für tiefe mathematische Korrelationen vorhanden oder Berechnungen laufen noch.
@@ -3936,7 +3936,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                       ) : (
                         <div className="space-y-6">
                           {/* Top row: Sleep-Stress-RHR Pearson Correlation */}
-                          <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
+                          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/60 pb-2">
                               <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                 Schlafqualität vs. Alltagsstress &amp; Ruhepuls
@@ -3997,7 +3997,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           </div>
 
                           {/* Middle row: Fitness Adaption & ACWR (RHR vs. Training Volume + Acute:Chronic Load Ratio) */}
-                          <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
+                          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
@@ -4083,7 +4083,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                               const hasWeekdayStress = weekdayRows.some((r: any) => Number(r.avgStress || 0) > 0);
                               if (!hasWeekdaySteps && !hasWeekdayStress) return null;
                               return (
-                                <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
+                                <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
                                   <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                     {hasWeekdaySteps && hasWeekdayStress
                                       ? 'Wochentags-Muster (Schritte & Stress)'
@@ -4120,7 +4120,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                             })()}
 
                             {/* Monthly Sleep Quality Trends */}
-                            <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
+                            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
                               <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                 Monatliche Schlafdauer, Tief- &amp; REM-Schlaf
                               </h5>
@@ -4154,7 +4154,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                             {/* Training Duration & Intensity Distribution */}
                             {analyticsData.trainingDistribution && (
-                              <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
+                              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
                                 <div>
                                   <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                     Trainingsdauer-Verteilung &amp; HF-Zonen ({analyticsData.trainingDistribution.hrTrackedCount || 0} Einheiten mit HF)
@@ -4191,7 +4191,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                             )}
 
                             {/* Aerobic Efficiency Factor Trend */}
-                            <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
+                            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4 min-w-0">
                               <div>
                                 <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                   Aerobe Effizienz (EF = Meter/Min pro Herzschlag)
@@ -4224,7 +4224,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           </div>
 
                           {/* Row 4: Sport efficiency card */}
-                          <div className="bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
+                          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-4">
                             <div>
                               <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider">
                                 Sportarten-Effizienz, Tempo &amp; Kalorienverbrauch
@@ -4311,7 +4311,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                           </div>
 
                           {/* Row 5: Multi-variable Performance Correlations Scatter plot */}
-                          <div className="bg-white dark:bg-slate-850 p-6 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-6">
+                          <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-6">
                             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                               <div>
                                 <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -4363,7 +4363,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                               {/* Scatter Chart Column */}
                               <div className="lg:col-span-8 flex flex-col space-y-2">
                                 {chartData.length === 0 ? (
-                                  <div className="h-64 bg-slate-50 dark:bg-slate-900/30 rounded-xl flex flex-col items-center justify-center text-center p-4 border border-slate-150 dark:border-slate-800">
+                                  <div className="h-64 bg-slate-50 dark:bg-slate-900/30 rounded-xl flex flex-col items-center justify-center text-center p-4 border border-slate-200 dark:border-slate-800">
                                     <AlertCircle className="w-7 h-7 text-slate-400 mb-2" />
                                     <p className="text-xs text-slate-500 font-bold">Keine ausreichenden Aktivitätsdaten vorhanden</p>
                                     <p className="text-[10px] text-slate-400 mt-1 max-w-xs">
@@ -4372,7 +4372,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                                   </div>
                                 ) : (
                                   <div className="h-72 w-full bg-slate-50/40 dark:bg-slate-900/10 rounded-xl p-2 border border-slate-100 dark:border-slate-800/80">
-                                    <ResponsiveContainer width="100%" height="100%">
+                                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                                       <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 10 }}>
                                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                                         <XAxis 
@@ -4474,7 +4474,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                             </div>
 
                             {/* Row 6: 4-Week Training Performance Development Chart */}
-                            <div className="bg-white dark:bg-slate-850 p-6 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-6">
+                            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs space-y-6">
                               <div>
                                 <h5 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
                                   <Sparkles className="w-3.5 h-3.5 text-orange-500" />
@@ -4490,7 +4490,7 @@ export const GarminDashboard: React.FC<GarminDashboardProps> = ({
                                   {/* Chart Section */}
                                   <div className="lg:col-span-8 flex flex-col space-y-2">
                                     <div className="h-72 w-full bg-slate-50/40 dark:bg-slate-900/10 rounded-xl p-2 border border-slate-100 dark:border-slate-800/80">
-                                      <ResponsiveContainer width="100%" height="100%">
+                                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                                         <LineChart data={last4WeeksActivities} margin={{ top: 20, right: 20, bottom: 20, left: 10 }}>
                                           <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                                           <XAxis 

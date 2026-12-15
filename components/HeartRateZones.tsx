@@ -364,7 +364,7 @@ export const HeartRateZones: React.FC<HeartRateZonesProps> = ({
       {/* User Max HR quick setting slider */}
       <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800/60 space-y-2">
         <div className="flex justify-between items-center text-xs">
-          <span className="font-bold text-slate-600 dark:text-slate-350 flex items-center gap-1.5">
+          <span className="font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
             <Heart className="w-4 h-4 text-rose-500 fill-rose-500/20" />
             Max. Puls (Max HR)
           </span>
@@ -383,7 +383,7 @@ export const HeartRateZones: React.FC<HeartRateZonesProps> = ({
 
       {/* Overview stats */}
       <div className="grid grid-cols-2 gap-2 text-center">
-        <div className="bg-slate-50/50 dark:bg-slate-950/15 p-2 rounded-xl border border-slate-100 dark:border-slate-850">
+        <div className="bg-slate-50/50 dark:bg-slate-950/15 p-2 rounded-xl border border-slate-100 dark:border-slate-800">
           <span className="text-[8px] uppercase tracking-wider font-extrabold text-slate-400 block mb-0.5">Ø Herzfrequenz</span>
           <div className="text-sm font-black text-slate-800 dark:text-slate-300 font-mono">
             {stats.avgHr} <span className="text-[9px] font-medium text-slate-500">bpm</span>
@@ -443,12 +443,12 @@ export const HeartRateZones: React.FC<HeartRateZonesProps> = ({
                 <span className="text-[10.5px] font-bold text-slate-800 dark:text-slate-200 truncate">
                   {z.name}
                 </span>
-                <span className="text-[9px] text-slate-450 font-mono tracking-tighter shrink-0">
+                <span className="text-[9px] text-slate-500 font-mono tracking-tighter shrink-0">
                   ({z.minPercent}-{z.maxPercent}%)
                 </span>
               </div>
               <div className="text-right shrink-0">
-                <div className="text-[11px] font-mono font-black text-slate-850 dark:text-slate-250">
+                <div className="text-[11px] font-mono font-black text-slate-900 dark:text-slate-200">
                   {formatSeconds(z.duration)}
                 </div>
                 <div className="text-[9px] font-mono text-slate-500 mt-[-2px]">

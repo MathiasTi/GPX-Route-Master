@@ -696,22 +696,35 @@ export const GarminPersonalApiPanel: React.FC<GarminPersonalApiPanelProps> = ({
 
       // Fallback: load from local SQLite points_json if already stored
       const fullRes = await apiFetch(getApiUrl(`/api/activity-track-full?id=${encodeURIComponent(act.id)}`));
-      const fullJson = await fullRes.json();
-      const rawPointsStr = fullJson.success && fullJson.points_json ? fullJson.points_json : act.points_json;
+      const fullJson = fullRes.ok ? await fullRes.json().catch(() => null) : null;
+      const rawPointsStr = fullJson?.success && fullJson.points_json ? fullJson.points_json : act.points_json;
       if (rawPointsStr) {
-        const pts = JSON.parse(rawPointsStr);
+        let pts: unknown = null;
+        if (typeof rawPointsStr === 'string') {
+          try {
+            pts = JSON.parse(rawPointsStr);
+          } catch {
+            pts = null;
+          }
+        } else if (Array.isArray(rawPointsStr)) {
+          pts = rawPointsStr;
+        }
         if (Array.isArray(pts) && pts.length > 0) {
           const mappedPts = pts
-            .map((p: any) => ({
-              lat: Number(Array.isArray(p) ? p[1] : p.lat ?? p.latitude),
-              lng: Number(Array.isArray(p) ? p[0] : p.lng ?? p.longitude),
-              ele: Number(Array.isArray(p) ? p[2] || 0 : p.ele ?? p.elevation ?? 0),
-              time: p.time ? new Date(p.time) : undefined,
-              hr: p.hr ?? p.heart_rate,
-              cad: p.cad ?? p.cadence,
-              power: p.power
-            }))
-            .filter((p: any) => !isNaN(p.lat) && !isNaN(p.lng));
+            .map((p: any) => {
+              const rawEle = Number(Array.isArray(p) ? p[2] ?? 0 : p?.ele ?? p?.elevation ?? 0);
+              const parsedTime = p?.time ? new Date(p.time) : undefined;
+              return {
+                lat: Number(Array.isArray(p) ? p[1] : p?.lat ?? p?.latitude),
+                lng: Number(Array.isArray(p) ? p[0] : p?.lng ?? p?.longitude),
+                ele: Number.isFinite(rawEle) ? rawEle : 0,
+                time: parsedTime && !Number.isNaN(parsedTime.getTime()) ? parsedTime : undefined,
+                hr: p?.hr ?? p?.heart_rate,
+                cad: p?.cad ?? p?.cadence,
+                power: p?.power
+              };
+            })
+            .filter((p: any) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
 
           if (mappedPts.length > 0) {
             const eleStats = calculateElevationStats(mappedPts);

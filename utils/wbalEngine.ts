@@ -1,8 +1,12 @@
 import { GPXPoint, GPXTrack } from '../types';
 import {
+  airDensityAtElevation,
   calculateDistance,
+  computeDistanceSmoothedElevations,
   estimateMedianSamplingIntervalSec,
+  hasGenuinePowerTelemetry,
   isRecordingPauseGap,
+  resolveSurfaceCrr,
 } from './gpxUtils';
 
 export interface WbalPoint {
@@ -98,7 +102,7 @@ export function computeTrackWbal(
   const wPrimeKj = Math.max(5, Math.min(45, options.wPrimeKj || 20));
   const wPrimeJoules = wPrimeKj * 1000;
   const riderWeightKg = Math.max(35, options.riderWeightKg || 75);
-  const bikeWeightKg = options.bikeWeightKg ?? (track.activityType === 'running' ? 0.5 : 9.0);
+  const bikeWeightKg = options.bikeWeightKg ?? (track.activityType === 'running' ? 0.5 : 8.5);
   const totalMassKg = riderWeightKg + bikeWeightKg;
   const defaultSpeedKmh = Math.max(5, options.estimatedSpeedKmh || (track.activityType === 'running' ? 11 : 24));
   const defaultSpeedMs = defaultSpeedKmh / 3.6;
@@ -121,8 +125,14 @@ export function computeTrackWbal(
     };
   }
 
-  const hasNativePower =
-    track.hasPower ?? points.some((p) => typeof p.power === 'number' && Number.isFinite(p.power) && p.power > 0);
+  const hasNativePower = hasGenuinePowerTelemetry(points);
+
+  const cumDistM = new Float64Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const stepKm = calculateDistance(points[i - 1], points[i]);
+    cumDistM[i] = cumDistM[i - 1] + (Number.isFinite(stepKm) && stepKm > 0 ? stepKm * 1000 : 0);
+  }
+  const smoothedEle = computeDistanceSmoothedElevations(points, cumDistM, 60);
 
   const series: WbalPoint[] = [];
   let currentWbalJ = wPrimeJoules;
@@ -146,9 +156,8 @@ export function computeTrackWbal(
   let matchMinWbalPct = 100;
 
   const g = 9.81;
-  const rho = 1.225;
   const cda = track.activityType === 'running' ? 0.42 : 0.32;
-  const crr = track.activityType === 'running' ? 0.008 : 0.0045;
+  const baseCrr = track.activityType === 'running' ? 0.008 : 0.0045;
   const medianDtSec = estimateMedianSamplingIntervalSec(points);
 
   for (let i = 0; i < points.length; i++) {
@@ -164,7 +173,7 @@ export function computeTrackWbal(
       if (!Number.isFinite(distStepKm) || distStepKm < 0) distStepKm = 0;
 
       const distM = distStepKm * 1000;
-      const dEle = (pt.ele || 0) - (prev.ele || 0);
+      const dEle = smoothedEle[i] - smoothedEle[i - 1];
       if (distM > 1) {
         grade = Math.max(-0.25, Math.min(0.28, dEle / distM));
       }
@@ -200,21 +209,29 @@ export function computeTrackWbal(
     if (isPauseGap) {
       powerW = 0;
       isEstimatedPower = !hasNativePower;
-    } else if (typeof pt.power === 'number' && Number.isFinite(pt.power) && pt.power >= 0) {
+    } else if (
+      hasNativePower &&
+      typeof pt.power === 'number' &&
+      Number.isFinite(pt.power) &&
+      pt.power >= 0 &&
+      pt.power <= 2500
+    ) {
       powerW = pt.power;
     } else {
       isEstimatedPower = true;
       const distM = distStepKm * 1000;
-      const vMs = i === 0 ? defaultSpeedMs : Math.max(0, Math.min(22, dt > 0 ? distM / dt : defaultSpeedMs));
+      const vMs = i === 0 ? defaultSpeedMs : Math.max(0, Math.min(28, dt > 0 ? distM / dt : defaultSpeedMs));
       if (i > 0 && vMs * 3.6 < 1.6) {
         powerW = 0;
       } else {
         const effectiveV = Math.max(1.2, vMs);
-        const fGravity = totalMassKg * g * grade;
-        const fRoll = totalMassKg * g * crr * Math.cos(Math.atan(grade));
+        const rho = airDensityAtElevation(smoothedEle[i]);
+        const ptCrr = resolveSurfaceCrr(pt.surface, baseCrr);
+        const fGravity = totalMassKg * g * Math.sin(Math.atan(grade));
+        const fRoll = totalMassKg * g * ptCrr * Math.cos(Math.atan(grade));
         const fAero = 0.5 * rho * cda * effectiveV * effectiveV;
         const rawWheelW = (fGravity + fRoll + fAero) * effectiveV;
-        powerW = grade < -0.04 ? 0 : Math.max(0, Math.min(ftp * 2.1, Math.round(rawWheelW / 0.97)));
+        powerW = grade < -0.04 ? 0 : Math.max(0, Math.min(ftp * 2.1, Math.round(rawWheelW / 0.972)));
       }
     }
 

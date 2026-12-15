@@ -553,7 +553,7 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
           </div>
 
           <div className="h-44 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart
                 data={metrics.performance.phenotype.axes}
                 layout="vertical"
@@ -782,7 +782,7 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
                     Q1 → Q4 Verlauf ({runningDeep.hasHr ? 'Kardiale Kosten & GAP-Pace' : 'GAP vs. Ist-Pace'})
                   </div>
                   <div className="h-40 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <LineChart
                         data={runningDeep.quarters.map((q) => ({
                           label: q.label,
@@ -1178,7 +1178,7 @@ export const SportsMetricsTab: React.FC<SportsMetricsTabProps> = ({
                     Q1 → Q4 Verlauf ({cyclingDeep.hasPower ? 'Normalized Power & Herzfrequenz' : 'Geschwindigkeit & Herzfrequenz'})
                   </div>
                   <div className="h-40 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <LineChart
                         data={cyclingDeep.quarters.map((q) => ({
                           label: q.label,

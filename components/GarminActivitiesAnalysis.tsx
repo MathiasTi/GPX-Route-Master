@@ -123,14 +123,20 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
   };
 
   const formatSpeed = (distanceKm: number, durationSec: number, type: string) => {
-    if (durationSec <= 0) return '0';
+    if (!Number.isFinite(durationSec) || durationSec <= 0 || !Number.isFinite(distanceKm) || distanceKm <= 0) {
+      return '–';
+    }
     const hours = durationSec / 3600;
     const speedKmh = distanceKm / hours;
     if (isRunningType(type)) {
-      // Pace: minutes per km
+      // Pace: minutes per km (with safe 60-second rollover)
       const paceMinPerKm = (durationSec / 60) / distanceKm;
-      const mins = Math.floor(paceMinPerKm);
-      const secs = Math.round((paceMinPerKm - mins) * 60);
+      let mins = Math.floor(paceMinPerKm);
+      let secs = Math.round((paceMinPerKm - mins) * 60);
+      if (secs === 60) {
+        mins += 1;
+        secs = 0;
+      }
       return `${mins}:${secs.toString().padStart(2, '0')} min/km`;
     }
     return `${speedKmh.toFixed(1)} km/h`;
@@ -384,36 +390,40 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
 
   const panelContent = (
       <motion.div 
+        role={embedded ? undefined : 'dialog'}
+        aria-modal={embedded ? undefined : true}
+        aria-label={embedded ? undefined : 'Garmin Aktivitäten-Analyse'}
         initial={embedded ? false : { opacity: 0, scale: 0.95, y: 15 }}
         animate={embedded ? undefined : { opacity: 1, scale: 1, y: 0 }}
         exit={embedded ? undefined : { opacity: 0, scale: 0.95, y: 15 }}
         className={
           embedded
-            ? 'relative w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 overflow-hidden flex flex-col font-sans cursor-default'
-            : 'relative w-full max-w-6xl h-[calc(100dvh-1rem)] sm:h-[90vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden flex flex-col font-sans cursor-default'
+            ? 'relative w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col font-sans cursor-default'
+            : 'relative w-full max-w-6xl h-[calc(100dvh-1rem)] sm:h-[90vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col font-sans cursor-default'
         }
         onClick={embedded ? undefined : (e) => e.stopPropagation()}
       >
         {/* Header (Modal only) */}
         {!embedded && (
-          <header className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-150 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 flex items-center justify-between gap-2 shrink-0">
+          <header className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
               <div className="p-2 sm:p-2.5 bg-orange-100 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-xl shrink-0">
                 <GitCompare className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
               <div className="min-w-0 flex-1">
-                <h1 className="text-sm sm:text-xl font-bold text-slate-850 dark:text-slate-100 truncate">
+                <h1 className="text-sm sm:text-xl font-bold text-slate-900 dark:text-slate-100 truncate">
                   Garmin Aktivitäten-Analyse
                 </h1>
-                <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
-                  Analysiere deine Läufe, Radtouren und Trainingsdaten aus der SQLite-Datenbank und vergleiche Einheiten direkt.
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                  Analysiere deine Läufe, Radtouren und Trainingsdaten und vergleiche Einheiten direkt.
                 </p>
               </div>
             </div>
             {onClose && (
               <button 
+                type="button"
                 onClick={onClose}
-                className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-150 dark:bg-slate-800 text-slate-600 dark:text-slate-350 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-all cursor-pointer shrink-0"
+                className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer shrink-0"
                 title="Schließen"
                 aria-label="Schließen"
               >
@@ -427,71 +437,105 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
         <AnimatePresence>
           {successMsg && (
             <motion.div 
+              role="status"
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="absolute top-16 left-6 right-6 z-50 p-4 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900/40 text-emerald-800 dark:text-emerald-350 rounded-2xl flex items-center gap-2 text-sm font-semibold shadow-md"
+              className="absolute top-16 left-4 right-4 sm:left-6 sm:right-6 z-50 px-4 py-3 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold shadow-md"
             >
-              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{successMsg}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate">{successMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuccessMsg(null)}
+                aria-label="Hinweis schließen"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </motion.div>
           )}
 
           {error && (
             <motion.div 
+              role="alert"
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="absolute top-16 left-6 right-6 z-50 p-4 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-350 rounded-2xl flex items-center gap-2 text-sm font-semibold shadow-md"
+              className="absolute top-16 left-4 right-4 sm:left-6 sm:right-6 z-50 px-4 py-3 bg-rose-50 dark:bg-rose-950/85 border border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-200 rounded-xl flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold shadow-md"
             >
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{error}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span className="break-words">{error}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { setError(null); fetchActivities(); }}
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-100 dark:bg-rose-900/60 hover:bg-rose-200 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Erneut versuchen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  aria-label="Fehlermeldung schließen"
+                  className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
 
          {/* Tabs navigation */}
-        <div className="px-6 py-2 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-between items-center shrink-0">
-          <div className="flex gap-2">
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap justify-between items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-0.5">
             <button
+              type="button"
               onClick={() => setActiveTab('calendar')}
-              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
+              className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'calendar'
-                  ? 'bg-amber-500 text-white shadow-md shadow-amber-500/10'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-750'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               <div className="flex items-center gap-1.5">
-                <Calendar className="w-4 h-4" />
-                <span>Kalender-Ansicht</span>
+                <Calendar className="w-4 h-4 shrink-0" />
+                <span>Kalender</span>
               </div>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('overview')}
-              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
+              className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'overview'
-                  ? 'bg-orange-500 text-white shadow-md shadow-orange-500/10'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-750'
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               <div className="flex items-center gap-1.5">
-                <BarChart2 className="w-4 h-4" />
-                <span>Analytische Trends</span>
+                <BarChart2 className="w-4 h-4 shrink-0" />
+                <span>Trends</span>
               </div>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('compare')}
-              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer relative ${
+              className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer relative whitespace-nowrap shrink-0 ${
                 activeTab === 'compare'
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/10'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-750'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               <div className="flex items-center gap-1.5">
-                <GitCompare className="w-4 h-4" />
-                <span>Aktivitäten vergleichen</span>
+                <GitCompare className="w-4 h-4 shrink-0" />
+                <span>Vergleichen</span>
                 {selectedToCompare.length > 0 && (
-                  <span className="bg-red-500 text-white text-[9px] font-extrabold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center">
+                  <span className="bg-rose-600 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center font-mono tabular-nums">
                     {selectedToCompare.length}
                   </span>
                 )}
@@ -499,29 +543,30 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
             </button>
             {!embedded && (
               <button
+                type="button"
                 onClick={() => setActiveTab('personal-api')}
-                className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
+                className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'personal-api'
-                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-500/10'
+                    ? 'bg-emerald-600 text-white shadow-xs'
                     : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
                 }`}
               >
                 <div className="flex items-center gap-1.5">
-                  <Key className="w-4 h-4" />
-                  <span>Personal API &amp; Cloud-Import</span>
+                  <Key className="w-4 h-4 shrink-0" />
+                  <span>Personal API &amp; Sync</span>
                 </div>
               </button>
             )}
           </div>
 
-          <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-1.5 shrink-0">
             <Database className="w-3.5 h-3.5" />
-            <span>SQLite Datenbank: <strong>{activities.length}</strong> Aktivitäten</span>
+            <span><strong className="text-slate-800 dark:text-slate-200">{activities.length}</strong> Aktivitäten</span>
           </div>
         </div>
 
         {/* Filter Toolbar (Visible in both tabs for better usability) */}
-        <div className="px-6 py-3 bg-slate-50/50 dark:bg-slate-850/20 border-b border-slate-100 dark:border-slate-800 shrink-0">
+        <div className="px-6 py-3 bg-slate-50/50 dark:bg-slate-800/20 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             {/* Search */}
             <div className="relative">
@@ -540,7 +585,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
             {/* Type */}
             <div className="flex items-center gap-1">
               <span className="text-[11px] font-bold text-slate-400 whitespace-nowrap mr-1">Typ:</span>
-              <div className="grid grid-cols-4 gap-1 w-full bg-slate-100 dark:bg-slate-850 p-1 rounded-xl">
+              <div className="grid grid-cols-4 gap-1 w-full bg-slate-100 dark:bg-slate-900 p-1 rounded-xl">
                 {(['all', 'cycling', 'running', 'other'] as const).map((t) => (
                   <button
                     key={t}
@@ -628,9 +673,19 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
               onCloseModal={onClose}
             />
           ) : isLoading && activities.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center space-y-3">
-              <RefreshCw className="w-8 h-8 text-orange-500 animate-spin" />
-              <p className="text-xs font-bold text-slate-500 dark:text-slate-400 animate-pulse">Lade Garmin-Aktivitäten aus SQLite...</p>
+            <div className="space-y-5 py-2" aria-busy="true" aria-label="Lade Garmin-Aktivitäten">
+              <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div key={idx} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl space-y-2 animate-pulse">
+                    <div className="h-2.5 w-16 mx-auto bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="h-6 w-20 mx-auto bg-slate-200 dark:bg-slate-800 rounded" />
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="h-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+                <div className="h-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+              </div>
             </div>
           ) : activeTab === 'calendar' ? (
             <GarminActivitiesCalendar 
@@ -639,43 +694,62 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
             />
           ) : filteredActivities.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-4">
-              <div className="p-4 bg-slate-100 dark:bg-slate-800 rounded-full text-slate-400 dark:text-slate-500">
-                <Database className="w-10 h-10" />
+              <div className="p-4 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-full text-slate-500 dark:text-slate-400">
+                <Database className="w-8 h-8" />
               </div>
               <div className="max-w-md space-y-1.5">
-                <h3 className="font-bold text-slate-850 dark:text-slate-200 text-base">Keine passenden Aktivitäten gefunden</h3>
+                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">Keine passenden Aktivitäten gefunden</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Überprüfe deine Filter oder synchronisiere deine Aktivitäten im Tab <strong>Garmin Personal API</strong> (oder über <strong>Garmin Fitness &amp; Gesundheit</strong>), falls noch keine Daten vorhanden sind.
+                  {(searchQuery || typeFilter !== 'all' || minDistance !== '' || maxDistance !== '' || startDate || endDate || minAscent !== '')
+                    ? 'Deine aktiven Filter schließen alle gespeicherten Aktivitäten aus.'
+                    : 'Synchronisiere deine Aktivitäten im Tab Personal API & Sync, um Trends und Vergleiche anzuzeigen.'}
                 </p>
               </div>
+              {(searchQuery || typeFilter !== 'all' || minDistance !== '' || maxDistance !== '' || startDate || endDate || minAscent !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setTypeFilter('all');
+                    setMinDistance('');
+                    setMaxDistance('');
+                    setStartDate('');
+                    setEndDate('');
+                    setMinAscent('');
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+                >
+                  Alle Filter zurücksetzen
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-6">
               {/* Filtered statistics cards */}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Aktivitäten</span>
-                  <span className="text-xl font-black text-slate-800 dark:text-slate-100">{stats.count}</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Aktivitäten</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">{stats.count}</span>
                 </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Strecke gesamt</span>
-                  <span className="text-xl font-black text-slate-800 dark:text-slate-100">{Math.round(stats.distance).toLocaleString('de-DE')} km</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Strecke gesamt</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">{Math.round(stats.distance).toLocaleString('de-DE')} km</span>
                 </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Dauer gesamt</span>
-                  <span className="text-xs font-black text-slate-800 dark:text-slate-100 max-w-full truncate">{Math.round(stats.duration / 3600)} Std.</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Dauer gesamt</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">{Math.round(stats.duration / 3600)} Std.</span>
                 </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Höhenmeter</span>
-                  <span className="text-xl font-black text-emerald-600 dark:text-emerald-400">+{Math.round(stats.ascent).toLocaleString('de-DE')}m</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Höhenmeter</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">+{Math.round(stats.ascent).toLocaleString('de-DE')} m</span>
                 </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Kalorien</span>
-                  <span className="text-xl font-black text-orange-600 dark:text-orange-400">{Math.round(stats.calories).toLocaleString('de-DE')} kcal</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Kalorien</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-orange-600 dark:text-orange-400">{Math.round(stats.calories).toLocaleString('de-DE')} kcal</span>
                 </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center shadow-xs">
-                  <span className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-wider mb-1">Ø Herzfrequenz</span>
-                  <span className="text-xl font-black text-rose-500">{stats.avgHr > 0 ? `${stats.avgHr} bpm` : '--'}</span>
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl flex flex-col items-center text-center justify-center">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider mb-1">Ø Herzfrequenz</span>
+                  <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">{stats.avgHr > 0 ? `${stats.avgHr} bpm` : '—'}</span>
                 </div>
               </div>
 
@@ -685,13 +759,13 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                   {/* Recharts trend graphs */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* Graph 1: Distance & Altitude over time */}
-                    <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-150 dark:border-slate-800/80 shadow-xs">
-                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 flex items-center gap-1.5">
+                    <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-4 flex items-center gap-1.5">
                         <Activity className="w-4 h-4 text-orange-500" />
-                        Aktivitäts-Distanz & Höhenmeter Verlauf
+                        Aktivitäts-Distanz &amp; Höhenmeter Verlauf
                       </h3>
                       <div className="h-64 font-mono text-[10px]">
-                        <ResponsiveContainer width="100%" height="100%">
+                        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                           <AreaChart data={chartTimelineData}>
                             <defs>
                               <linearGradient id="colorDistance" x1="0" y1="0" x2="0" y2="1">
@@ -723,13 +797,13 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                     </div>
 
                     {/* Graph 2: Speed and Avg HR correlation over time */}
-                    <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-150 dark:border-slate-800/80 shadow-xs">
+                    <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800/80 shadow-xs">
                       <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 flex items-center gap-1.5">
                         <TrendingUp className="w-4 h-4 text-indigo-500" />
                         Geschwindigkeit & Ø Puls im Verlauf
                       </h3>
                       <div className="h-64 font-mono text-[10px]">
-                        <ResponsiveContainer width="100%" height="100%">
+                        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                           <LineChart data={chartTimelineData}>
                             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" className="dark:stroke-slate-800" />
                             <XAxis dataKey="dateStr" stroke="#94a3b8" />
@@ -752,8 +826,8 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                   </div>
 
                   {/* Activities list/table for loading/comparing */}
-                  <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-150 dark:border-slate-800/80 overflow-hidden shadow-xs">
-                    <div className="p-5 border-b border-slate-150 dark:border-slate-800 flex justify-between items-center">
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800/80 overflow-hidden shadow-xs">
+                    <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
                       <div>
                         <h3 className="font-bold text-slate-800 dark:text-slate-100 text-sm">
                           Datenbank-Aktivitäten ({filteredActivities.length})
@@ -785,7 +859,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
 
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-400 font-extrabold uppercase tracking-wider border-b border-slate-150 dark:border-slate-800">
+                        <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-400 font-extrabold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
                           <tr>
                             <th className="p-4 w-12 text-center">Vergleich</th>
                             <th className="p-4">Aktivität</th>
@@ -808,7 +882,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                             return (
                               <tr 
                                 key={act.id}
-                                className={`hover:bg-slate-50/70 dark:hover:bg-slate-850/10 transition-colors ${
+                                className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/10 transition-colors ${
                                   isSelected ? 'bg-indigo-500/[0.04] dark:bg-indigo-500/[0.02]' : ''
                                 }`}
                               >
@@ -825,12 +899,12 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                                     <Check className="w-3.5 h-3.5 stroke-[3]" />
                                   </button>
                                 </td>
-                                <td className="p-4 font-sans text-slate-850 dark:text-slate-150 font-bold max-w-xs truncate">
+                                <td className="p-4 font-sans text-slate-900 dark:text-slate-100 font-bold max-w-xs truncate">
                                   <div className="flex flex-col">
                                     <span title={act.name} className="truncate">{act.name}</span>
                                     {act.location && (
                                       <span className="text-[10px] text-slate-400 font-medium flex items-center gap-0.5 mt-0.5">
-                                        <MapPin className="w-3 h-3 text-slate-350" />
+                                        <MapPin className="w-3 h-3 text-slate-300" />
                                         {act.location}
                                       </span>
                                     )}
@@ -896,7 +970,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                         </tbody>
                       </table>
                       {filteredActivities.length > visibleRowsCount && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-50/70 dark:bg-slate-900/40 border-t border-slate-150 dark:border-slate-800 text-xs text-slate-500">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-50/70 dark:bg-slate-900/40 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                           <span>
                             {Math.min(visibleRowsCount, filteredActivities.length)} von {filteredActivities.length} Aktivitäten angezeigt
                           </span>
@@ -927,7 +1001,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
               {activeTab === 'compare' && (
                 <div className="space-y-6">
                   {comparedActivities.length < 2 ? (
-                    <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 p-8 rounded-3xl text-center flex flex-col items-center justify-center space-y-4">
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 rounded-2xl text-center flex flex-col items-center justify-center space-y-4">
                       <div className="p-4 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-full">
                         <GitCompare className="w-8 h-8" />
                       </div>
@@ -949,13 +1023,13 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                       {/* Compare Stats Comparison Bar Chart */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         {/* Bar Chart 1: Distance Comparison */}
-                        <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-150 dark:border-slate-800/80 shadow-xs">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800/80 shadow-xs">
                           <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 flex items-center gap-1.5">
                             <Activity className="w-4 h-4 text-orange-500" />
                             Gegenüberstellung: Distanz & Höhenmeter
                           </h3>
                           <div className="h-64 font-mono text-[10px]">
-                            <ResponsiveContainer width="100%" height="100%">
+                            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                               <BarChart data={comparedActivities.map(act => ({
                                 name: act.name.length > 15 ? act.name.substring(0, 15) + '...' : act.name,
                                 'Distanz (km)': parseFloat(act.distance.toFixed(1)),
@@ -975,13 +1049,13 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                         </div>
 
                         {/* Bar Chart 2: Speed and Calories Comparison */}
-                        <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-150 dark:border-slate-800/80 shadow-xs">
+                        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800/80 shadow-xs">
                           <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 flex items-center gap-1.5">
                             <Flame className="w-4 h-4 text-rose-500" />
                             Ø Puls & Geschwindigkeit im Vergleich
                           </h3>
                           <div className="h-64 font-mono text-[10px]">
-                            <ResponsiveContainer width="100%" height="100%">
+                            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                               <BarChart data={comparedActivities.map(act => {
                                 const speedKmh = getNumericSpeedKmh(act.distance, act.duration);
                                 return {
@@ -1005,15 +1079,15 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                       </div>
 
                       {/* Side-by-side table */}
-                      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-150 dark:border-slate-800 overflow-hidden shadow-sm">
-                        <div className="p-5 border-b border-slate-150 dark:border-slate-800 flex justify-between items-center">
+                      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
                           <div>
-                            <h3 className="font-bold text-slate-850 dark:text-slate-100 text-sm">Vergleichsmatrix</h3>
+                            <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Vergleichsmatrix</h3>
                             <p className="text-[11px] text-slate-500">
                               Direkter Kennzahlen-Vergleich. Grüne Hervorhebungen zeigen Bestwerte an.
                             </p>
                           </div>
-                          <span className="text-[10px] font-mono bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200/50 dark:border-indigo-900/30 text-indigo-750 dark:text-indigo-400 px-3 py-1 rounded-lg">
+                          <span className="text-[10px] font-mono bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200/50 dark:border-indigo-900/30 text-indigo-700 dark:text-indigo-400 px-3 py-1 rounded-lg">
                             {comparedActivities.length} Aktivitäten ausgewählt
                           </span>
                         </div>
@@ -1021,12 +1095,12 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                         <div className="overflow-x-auto">
                           <table className="w-full text-left text-xs border-collapse">
                             <thead>
-                              <tr className="bg-slate-50 dark:bg-slate-900/60 text-slate-400 font-extrabold uppercase tracking-wider border-b border-slate-150 dark:border-slate-800">
+                              <tr className="bg-slate-50 dark:bg-slate-900/60 text-slate-400 font-extrabold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
                                 <th className="p-4 w-44">Parameter</th>
                                 {comparedActivities.map(act => (
                                   <th key={act.id} className="p-4 border-l border-slate-100 dark:border-slate-800/80 min-w-[150px]">
                                     <div className="flex flex-col">
-                                      <span className="text-slate-850 dark:text-slate-150 font-black truncate max-w-[200px]" title={act.name}>
+                                      <span className="text-slate-900 dark:text-slate-100 font-black truncate max-w-[200px]" title={act.name}>
                                         {act.name}
                                       </span>
                                       <span className="text-[10px] font-medium text-slate-400 mt-0.5">
@@ -1084,7 +1158,7 @@ export const GarminActivitiesAnalysis: React.FC<GarminActivitiesAnalysisProps> =
                                       }`}
                                     >
                                       {formatDuration(act.duration)}
-                                      {isBest && <span className="text-[8px] uppercase tracking-wider font-extrabold ml-1.5 px-1 py-0.5 bg-emerald-500/20 rounded text-emerald-750 dark:text-emerald-450">Kürzeste</span>}
+                                      {isBest && <span className="text-[8px] uppercase tracking-wider font-extrabold ml-1.5 px-1 py-0.5 bg-emerald-500/20 rounded text-emerald-700 dark:text-emerald-400">Kürzeste</span>}
                                     </td>
                                   );
                                 })}

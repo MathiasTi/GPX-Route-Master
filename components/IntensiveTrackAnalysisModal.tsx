@@ -30,7 +30,7 @@ import {
   isRecordingPauseGap
 } from '../utils/gpxUtils';
 import { triggerHaptic } from '../utils/haptics';
-import { useAppPreferences } from '../utils/appSettings';
+import { useAppPreferences, resolveEffectiveCpWatts } from '../utils/appSettings';
 import { apiFetch, getApiUrl } from '../utils/api';
 import { PowerPhysicsTab } from './analysis/PowerPhysicsTab';
 import { ZonesTab } from './analysis/ZonesTab';
@@ -373,7 +373,7 @@ const IntensiveElevationChart: React.FC<IntensiveElevationChartProps> = ({
       </div>
 
       <div className="h-52 w-full">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
           <ComposedChart
             data={data}
             margin={{ top: 12, right: activeOverlayConfig ? 4 : 12, left: -20, bottom: 0 }}
@@ -758,9 +758,12 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
 
   // Default Critical Pace for running metrics & pacing
   const defaultCsPaceSecKm = useMemo(() => {
+    if (Number.isFinite(appPrefs.criticalPaceSecKm) && appPrefs.criticalPaceSecKm >= 150 && appPrefs.criticalPaceSecKm <= 600) {
+      return appPrefs.criticalPaceSecKm;
+    }
     const csMs = deriveDefaultCriticalSpeedMs(track);
     return Math.max(170, Math.min(540, Math.round(1000 / Math.max(1.5, csMs))));
-  }, [track]);
+  }, [track, appPrefs.criticalPaceSecKm]);
 
   const [runningCsPaceSecKm, setRunningCsPaceSecKm] = useState<number>(defaultCsPaceSecKm);
   const [runningTargetEffortPct, setRunningTargetEffortPct] = useState<number>(88);
@@ -779,9 +782,9 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     if (activityType !== 'running') return null;
     return computePauseAwareRunningMetrics(
       { ...track, activityType: 'running' },
-      { criticalPaceSecKm: runningCsPaceSecKm, dPrimeMeters: 200 }
+      { criticalPaceSecKm: runningCsPaceSecKm, dPrimeMeters: appPrefs.dPrimeMeters }
     );
-  }, [track, activityType, runningCsPaceSecKm]);
+  }, [track, activityType, runningCsPaceSecKm, appPrefs.dPrimeMeters]);
 
   // Compute Analysis
   const analysis: IntensiveAnalysisResult = useMemo(() => {
@@ -1411,6 +1414,8 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
     const cda = subType === 'road' ? 0.31 : 0.36;
     return runPacingSimulation(track, {
       ftpWatts: customFtp,
+      cpWatts: resolveEffectiveCpWatts(customFtp, appPrefs.cpWatts),
+      wPrimeKj: appPrefs.wPrimeKj,
       riderWeightKg: customWeight,
       bikeWeightKg: appPrefs.bikeWeight,
       cda,
@@ -1420,19 +1425,19 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
       strategy: pacingStrategy,
       segmentLengthKm: pacingSplitKm
     });
-  }, [activeTab, track, customFtp, customWeight, appPrefs.bikeWeight, subType, activityType, pacingWindKmh, pacingIfPct, pacingStrategy, pacingSplitKm]);
+  }, [activeTab, track, customFtp, appPrefs.cpWatts, appPrefs.wPrimeKj, customWeight, appPrefs.bikeWeight, subType, activityType, pacingWindKmh, pacingIfPct, pacingStrategy, pacingSplitKm]);
 
   const runningPacingSim = useMemo(() => {
     if (activeTab !== 'tactics' || activityType !== 'running') return null;
     return runRunningPacingSimulation(track, {
       criticalPaceSecKm: runningCsPaceSecKm,
-      dPrimeMeters: 200,
+      dPrimeMeters: appPrefs.dPrimeMeters,
       strategy: pacingStrategy,
       targetEffortPct: runningTargetEffortPct,
       subType: subType === 'trail' ? 'trail' : 'road',
       segmentLengthKm: pacingSplitKm
     });
-  }, [activeTab, activityType, track, runningCsPaceSecKm, pacingStrategy, runningTargetEffortPct, subType, pacingSplitKm]);
+  }, [activeTab, activityType, track, runningCsPaceSecKm, appPrefs.dPrimeMeters, pacingStrategy, runningTargetEffortPct, subType, pacingSplitKm]);
 
   const handleCopySummary = () => {
     triggerHaptic();
@@ -1534,6 +1539,9 @@ GPX Route Master Pro`;
       onClick={onClose}
     >
       <motion.div 
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Detailanalyse: ${analysis.trackName}`}
         initial={{ scale: 0.95, y: 15 }}
         animate={{ scale: 1, y: 0 }}
         exit={{ scale: 0.95, y: 15 }}
@@ -2590,7 +2598,7 @@ GPX Route Master Pro`;
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
                   {/* Recharts Visual Bar Chart */}
                   <div className="lg:col-span-7 h-56 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 p-3">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <ComposedChart
                         data={hrZoneAnalysis.zones}
                         margin={{ top: 10, right: 10, left: -15, bottom: 0 }}

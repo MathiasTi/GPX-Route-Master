@@ -37,6 +37,8 @@ import { runTrainingStudioAndScienceTests } from '../tests/trainingStudioAndScie
 import { runGarminConnectPasteKitTests } from '../tests/garminConnectPasteKit.test';
 import { runRouteCutterAndVoiceTests } from '../tests/routeCutterAndVoice.test';
 import { runPerformanceAndResilienceTests } from '../tests/performanceAndResilience.test';
+import { runAnalyticsAccuracyAndUnificationTests } from '../tests/analyticsAccuracyAndUnification.test';
+import { runQoLAndAccuracyUpgradeTests } from '../tests/qolAndAccuracyUpgrade.test';
 
 async function main() {
   try {
@@ -81,8 +83,10 @@ async function main() {
     const garminConnectPasteKitSuccess = runGarminConnectPasteKitTests();
     const routeCutterAndVoiceSuccess = runRouteCutterAndVoiceTests();
     const performanceAndResilienceSuccess = await runPerformanceAndResilienceTests();
+    const analyticsAccuracySuccess = runAnalyticsAccuracyAndUnificationTests();
+    const qolAndAccuracySuccess = runQoLAndAccuracyUpgradeTests();
 
-    if (!gpxSuccess || !perfSuccess || !storageSuccess || !intensiveSuccess || !navSuccess || !anomalySuccess || !benchmarkSuccess || !securitySuccess || !hoverPreviewSuccess || !glossarySuccess || !shortcutsSuccess || !workspaceDashboardSuccess || !cleanArchSuccess || !portsAdaptersSuccess || !offlineCacheSuccess || !pointMetricsSuccess || !safeJsonSuccess || !safeTimeSuccess || !mobilePillSuccess || !powerZonesSuccess || !garminSessionKeySuccess || !activitiesCatalogSuccess || !urlImporterSuccess || !komootVersioningSuccess || !mapZoomSuccess || !garminStepsSyncSuccess || !workspaceQoLSuccess || !mobileAndRoutingSuccess || !sportsMetricsSuccess || !trainingPlanAndFtpSuccess || !dailyWorkoutAndFitSuccess || !analysisReportAndClimbHistorySuccess || !dualSportAdviceAndBugFixesSuccess || !autoDeployAndBuildMetadataSuccess || !advancedTrainingAnalyticsSuccess || !trainingStudioAndScienceSuccess || !garminConnectPasteKitSuccess || !routeCutterAndVoiceSuccess || !performanceAndResilienceSuccess) {
+    if (!gpxSuccess || !perfSuccess || !storageSuccess || !intensiveSuccess || !navSuccess || !anomalySuccess || !benchmarkSuccess || !securitySuccess || !hoverPreviewSuccess || !glossarySuccess || !shortcutsSuccess || !workspaceDashboardSuccess || !cleanArchSuccess || !portsAdaptersSuccess || !offlineCacheSuccess || !pointMetricsSuccess || !safeJsonSuccess || !safeTimeSuccess || !mobilePillSuccess || !powerZonesSuccess || !garminSessionKeySuccess || !activitiesCatalogSuccess || !urlImporterSuccess || !komootVersioningSuccess || !mapZoomSuccess || !garminStepsSyncSuccess || !workspaceQoLSuccess || !mobileAndRoutingSuccess || !sportsMetricsSuccess || !trainingPlanAndFtpSuccess || !dailyWorkoutAndFitSuccess || !analysisReportAndClimbHistorySuccess || !dualSportAdviceAndBugFixesSuccess || !autoDeployAndBuildMetadataSuccess || !advancedTrainingAnalyticsSuccess || !trainingStudioAndScienceSuccess || !garminConnectPasteKitSuccess || !routeCutterAndVoiceSuccess || !performanceAndResilienceSuccess || !analyticsAccuracySuccess || !qolAndAccuracySuccess) {
       console.error('❌ One or more test suites failed.');
       process.exit(1);
     } else {

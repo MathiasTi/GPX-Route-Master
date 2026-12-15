@@ -1,10 +1,12 @@
+import { parseLocalCalendarDate } from './trainingLoadEngine';
+
 export type SeasonMetricKey = 'distanceKm' | 'ascentM' | 'durationHours' | 'tss';
 
 export interface SeasonActivityInput {
   id: string;
   name: string;
   date: string;
-  sport: 'cycling' | 'running';
+  sport: 'cycling' | 'running' | 'other';
   distanceKm: number;
   durationSec: number;
   ascentM: number;
@@ -83,25 +85,25 @@ export interface PolarizedDistributionResult {
   status: PolarizationStatus;
   statusLabel: string;
   coachingNote: string;
+  sensorSessions?: number;
+  estimatedSessions?: number;
+  estimatedSharePct?: number;
 }
 
 const MONTH_LABELS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
 
-function getDayOfYear(d: Date): number {
-  const start = Date.UTC(d.getUTCFullYear(), 0, 1);
-  const curr = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  return Math.max(1, Math.min(366, Math.floor((curr - start) / 86400000) + 1));
-}
-
-function getIsoWeekInfo(d: Date): { weekKey: string; weekLabel: string; weekStartIso: string } {
-  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+function getIsoWeekInfoFromLocalParts(year: number, month: number, day: number): {
+  weekKey: string;
+  weekLabel: string;
+  weekStartIso: string;
+} {
+  const utc = new Date(Date.UTC(year, month, day));
   const dayNum = utc.getUTCDay() || 7;
   utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
   const weekNo = Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 
-  // Monday of that ISO week
-  const monday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const monday = new Date(Date.UTC(year, month, day));
   const mondayOffset = (monday.getUTCDay() || 7) - 1;
   monday.setUTCDate(monday.getUTCDate() - mondayOffset);
   const weekStartIso = monday.toISOString().slice(0, 10);
@@ -139,16 +141,17 @@ export function computeSeasonComparison(
   const sportFilter = options.sportFilter || 'all';
   const metric: SeasonMetricKey = options.metric || 'distanceKm';
 
-  const filtered = activities.filter((a) => {
-    if (!a.date) return false;
-    if (sportFilter !== 'all' && a.sport !== sportFilter) return false;
-    const t = new Date(a.date).getTime();
-    return Number.isFinite(t);
-  });
+  const filtered = activities
+    .map((a) => ({ act: a, cal: parseLocalCalendarDate(a.date) }))
+    .filter((entry): entry is { act: SeasonActivityInput; cal: NonNullable<ReturnType<typeof parseLocalCalendarDate>> } => {
+      if (!entry.cal) return false;
+      if (sportFilter !== 'all' && entry.act.sport !== sportFilter) return false;
+      return true;
+    });
 
   const yearSet = new Set<number>();
-  for (const a of filtered) {
-    yearSet.add(new Date(a.date).getUTCFullYear());
+  for (const { cal } of filtered) {
+    yearSet.add(cal.year);
   }
 
   const availableYears = Array.from(yearSet).sort((a, b) => b - a);
@@ -181,18 +184,17 @@ export function computeSeasonComparison(
       ? options.compareYear
       : availableYears.find((y) => y !== primaryYear) ?? null;
 
-  // Determine YTD cutoff day: if primaryYear is the latest calendar year, use max activity day in primaryYear (or today)
+  // Determine YTD cutoff day using local calendar date
   const refDate = options.referenceDate || new Date();
+  const refCal = parseLocalCalendarDate(refDate)!;
   let ytdCutoffDay = 365;
-  if (primaryYear === refDate.getUTCFullYear()) {
-    ytdCutoffDay = getDayOfYear(refDate);
+  if (primaryYear === refCal.year) {
+    ytdCutoffDay = refCal.dayOfYear;
   } else {
     let maxDayInPrimary = 1;
-    for (const a of filtered) {
-      const d = new Date(a.date);
-      if (d.getUTCFullYear() === primaryYear) {
-        const doy = getDayOfYear(d);
-        if (doy > maxDayInPrimary) maxDayInPrimary = doy;
+    for (const { cal } of filtered) {
+      if (cal.year === primaryYear && cal.dayOfYear > maxDayInPrimary) {
+        maxDayInPrimary = cal.dayOfYear;
       }
     }
     ytdCutoffDay = maxDayInPrimary >= 350 ? 365 : maxDayInPrimary;
@@ -216,11 +218,10 @@ export function computeSeasonComparison(
     });
   }
 
-  for (const act of filtered) {
-    const d = new Date(act.date);
-    const yr = d.getUTCFullYear();
-    const doy = getDayOfYear(d);
-    const month = d.getUTCMonth();
+  for (const { act, cal } of filtered) {
+    const yr = cal.year;
+    const doy = cal.dayOfYear;
+    const month = cal.month;
     const val = extractMetricValue(act, metric);
 
     dailyMap.get(yr)![doy] += val;
@@ -278,7 +279,7 @@ export function computeSeasonComparison(
 
     for (const yr of selectedYears) {
       // Do not plot flat future line beyond YTD cutoff for the current incomplete calendar year
-      if (yr === refDate.getUTCFullYear() && doy > ytdCutoffDay) {
+      if (yr === refCal.year && doy > ytdCutoffDay) {
         continue;
       }
       const rawVal = prefixByYear.get(yr)![doy];
@@ -346,14 +347,14 @@ export function computePolarizedDistribution(
   const rhr = Math.max(35, Math.min(maxHr - 40, options.rhr || 55));
   const maxWeeks = options.maxWeeks || 16;
 
-  const filtered = activities.filter((a) => {
-    if (!a.date || !(Number(a.durationSec) > 0)) return false;
-    if (sportFilter !== 'all' && a.sport !== sportFilter) return false;
-    const d = new Date(a.date);
-    if (!Number.isFinite(d.getTime())) return false;
-    if (options.yearFilter && d.getUTCFullYear() !== options.yearFilter) return false;
-    return true;
-  });
+  const filtered = activities
+    .map((a) => ({ act: a, cal: parseLocalCalendarDate(a.date) }))
+    .filter((entry): entry is { act: SeasonActivityInput; cal: NonNullable<ReturnType<typeof parseLocalCalendarDate>> } => {
+      if (!entry.cal || !(Number(entry.act.durationSec) > 0)) return false;
+      if (sportFilter !== 'all' && entry.act.sport !== sportFilter) return false;
+      if (options.yearFilter && entry.cal.year !== options.yearFilter) return false;
+      return true;
+    });
 
   const weekBuckets = new Map<
     string,
@@ -365,6 +366,8 @@ export function computePolarizedDistribution(
       modMin: number;
       highMin: number;
       sessions: number;
+      sensorSessions: number;
+      estimatedSessions: number;
     }
   >();
 
@@ -374,14 +377,14 @@ export function computePolarizedDistribution(
   const pwrLowMax = ftp * 0.75;
   const pwrModMax = ftp * 0.90;
 
-  for (const act of filtered) {
-    const d = new Date(act.date);
-    const { weekKey, weekLabel, weekStartIso } = getIsoWeekInfo(d);
+  for (const { act, cal } of filtered) {
+    const { weekKey, weekLabel, weekStartIso } = getIsoWeekInfoFromLocalParts(cal.year, cal.month, cal.day);
     const durMin = Math.max(1, (Number(act.durationSec) || 0) / 60);
 
     let lowShare = 0;
     let modShare = 0;
     let highShare = 0;
+    let usedSensor = false;
 
     if (act.sport === 'cycling' && Array.isArray(act.powerSamples) && act.powerSamples.length >= 10) {
       let lowCnt = 0;
@@ -398,6 +401,7 @@ export function computePolarizedDistribution(
         lowShare = lowCnt / tot;
         modShare = modCnt / tot;
         highShare = highCnt / tot;
+        usedSensor = true;
       }
     } else if (Array.isArray(act.hrSamples) && act.hrSamples.length >= 10) {
       let lowCnt = 0;
@@ -414,8 +418,10 @@ export function computePolarizedDistribution(
         lowShare = lowCnt / tot;
         modShare = modCnt / tot;
         highShare = highCnt / tot;
+        usedSensor = true;
       }
     } else if (typeof act.avgHr === 'number' && act.avgHr > 40) {
+      usedSensor = true;
       // Distribute session smoothly around average HR
       if (act.avgHr < hrLowMax) {
         lowShare = 0.92;
@@ -456,12 +462,16 @@ export function computePolarizedDistribution(
       lowMin: 0,
       modMin: 0,
       highMin: 0,
-      sessions: 0
+      sessions: 0,
+      sensorSessions: 0,
+      estimatedSessions: 0
     };
     bucket.lowMin += durMin * lowShare;
     bucket.modMin += durMin * modShare;
     bucket.highMin += durMin * highShare;
     bucket.sessions += 1;
+    if (usedSensor) bucket.sensorSessions += 1;
+    else bucket.estimatedSessions += 1;
     weekBuckets.set(weekKey, bucket);
   }
 
@@ -494,6 +504,9 @@ export function computePolarizedDistribution(
   const totalHigh = sortedWeeks.reduce((acc, w) => acc + w.highMin, 0);
   const totalMinutes = Math.round(totalLow + totalMod + totalHigh);
   const totalSessions = sortedWeeks.reduce((acc, w) => acc + w.sessions, 0);
+  const sensorSessions = sortedWeeks.reduce((acc, w) => acc + w.sensorSessions, 0);
+  const estimatedSessions = sortedWeeks.reduce((acc, w) => acc + w.estimatedSessions, 0);
+  const estimatedSharePct = totalSessions > 0 ? Math.round((estimatedSessions / totalSessions) * 100) : 0;
 
   if (totalMinutes < 30 || totalSessions < 2) {
     return {
@@ -506,7 +519,10 @@ export function computePolarizedDistribution(
       polarizationIndex: null,
       status: 'insufficient_data',
       statusLabel: 'Zu wenig Daten',
-      coachingNote: 'Mindestens 2 Aktivitäten im gewählten Zeitraum erforderlich, um die 80/20-Verteilung zu bewerten.'
+      coachingNote: 'Mindestens 2 Aktivitäten im gewählten Zeitraum erforderlich, um die 80/20-Verteilung zu bewerten.',
+      sensorSessions,
+      estimatedSessions,
+      estimatedSharePct
     };
   }
 
@@ -570,6 +586,9 @@ export function computePolarizedDistribution(
     polarizationIndex,
     status,
     statusLabel,
-    coachingNote
+    coachingNote,
+    sensorSessions,
+    estimatedSessions,
+    estimatedSharePct
   };
 }

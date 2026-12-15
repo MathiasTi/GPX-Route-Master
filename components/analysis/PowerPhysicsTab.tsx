@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { GPXTrack } from '../../types';
 import {
+  airDensityAtElevation,
   calculateDistance,
   estimateMedianSamplingIntervalSec,
   isRecordingPauseGap,
@@ -32,7 +33,7 @@ import {
 import { resolveTrackPointSpeedsKmh } from '../../domain/telemetry/pointMetricsEngine';
 import { NumericProfileInput } from '../NumericProfileInput';
 import { triggerHaptic } from '../../utils/haptics';
-import { useAppPreferences } from '../../utils/appSettings';
+import { useAppPreferences, resolveEffectiveCpWatts } from '../../utils/appSettings';
 
 interface PowerPhysicsTabProps {
   track: GPXTrack;
@@ -88,7 +89,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
   const [ridingPosition, setRidingPosition] = useState<'drops' | 'hoods' | 'tops'>('hoods');
   const [windSpeedKmh, setWindSpeedKmh] = useState<number>(0);
   const [ftpValue, setFtpValue] = useState<number>(initialFtp);
-  const [wPrimeKj, setWPrimeKj] = useState<number>(20);
+  const [wPrimeKj, setWPrimeKj] = useState<number>(appPrefs.wPrimeKj || 20);
   const [bikeWeight, setBikeWeight] = useState<number>(resolvedDefaultBikeWeight);
 
   React.useEffect(() => {
@@ -102,21 +103,30 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
   React.useEffect(() => {
     setFtpValue(initialFtp);
   }, [initialFtp]);
+  React.useEffect(() => {
+    setWPrimeKj(appPrefs.wPrimeKj || 20);
+  }, [appPrefs.wPrimeKj]);
   const [hoverWbalIdx, setHoverWbalIdx] = useState<number | null>(null);
 
   // Running parameters (Critical Speed in sec/km & D' in meters)
   const defaultCsPaceSec = useMemo(() => {
+    if (Number.isFinite(appPrefs.criticalPaceSecKm) && appPrefs.criticalPaceSecKm >= 150 && appPrefs.criticalPaceSecKm <= 600) {
+      return appPrefs.criticalPaceSecKm;
+    }
     const csMs = deriveDefaultCriticalSpeedMs(track);
     return Math.max(165, Math.min(480, Math.round(1000 / csMs)));
-  }, [track]);
+  }, [track, appPrefs.criticalPaceSecKm]);
   const [criticalPaceSecKm, setCriticalPaceSecKm] = useState<number>(defaultCsPaceSec);
-  const [dPrimeMeters, setDPrimeMeters] = useState<number>(200);
+  const [dPrimeMeters, setDPrimeMeters] = useState<number>(appPrefs.dPrimeMeters || 200);
   const [hoverDbalIdx, setHoverDbalIdx] = useState<number | null>(null);
 
-  // Sync default CS when switching tracks
+  // Sync default CS & D' when switching tracks or updating unified Athlete Profile
   React.useEffect(() => {
     setCriticalPaceSecKm(defaultCsPaceSec);
   }, [defaultCsPaceSec]);
+  React.useEffect(() => {
+    setDPrimeMeters(appPrefs.dPrimeMeters || 200);
+  }, [appPrefs.dPrimeMeters]);
 
   const handleBikeTypeChange = (type: 'road' | 'gravel' | 'mtb') => {
     setBikeType(type);
@@ -144,7 +154,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
   // Cycling W'bal (strictly cycling + real power or timestamps)
   const wbalAnalysis = useMemo(() => {
     if (!capabilities.hasWbalData) return null;
-    const cpWatts = Math.max(80, Math.round(ftpValue * 0.96));
+    const cpWatts = resolveEffectiveCpWatts(ftpValue, appPrefs.cpWatts);
     return computeTrackWbal(track, {
       cpWatts,
       wPrimeKj,
@@ -152,7 +162,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
       bikeWeightKg: bikeWeight,
       estimatedSpeedKmh: trackAvgSpeedKmh || 24,
     });
-  }, [capabilities.hasWbalData, track, ftpValue, wPrimeKj, riderWeight, bikeWeight, trackAvgSpeedKmh]);
+  }, [capabilities.hasWbalData, track, ftpValue, appPrefs.cpWatts, wPrimeKj, riderWeight, bikeWeight, trackAvgSpeedKmh]);
 
   // Cycling pause-aware drag & resistance modeling
   const physics = useMemo(() => {
@@ -228,7 +238,10 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
       const pClimb = Math.max(0, fClimb * v);
       const pRoll = crr * totalMassKg * g * Math.cos(Math.atan(grade)) * v;
       const vAir = v + windSpeedMs;
-      const fAero = 0.5 * airDensity * cda * vAir * Math.abs(vAir);
+      const localAirDensity = capabilities.hasRealElevation
+        ? airDensityAtElevation(p2.ele || 0)
+        : airDensity;
+      const fAero = 0.5 * localAirDensity * cda * vAir * Math.abs(vAir);
       const pAero = Math.max(0, fAero * v);
 
       // Gravity assists on mild descents; steep descents (grade < -6%) require zero pedaling work
@@ -365,7 +378,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
     return (
       <div className="space-y-6">
         {/* Critical Speed & D' Configuration Card */}
-        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/80 pb-3">
             <div className="flex items-center gap-2">
               <Gauge className="w-5 h-5 text-emerald-500" />
@@ -1034,7 +1047,7 @@ export const PowerPhysicsTab: React.FC<PowerPhysicsTabProps> = ({
   return (
     <div className="space-y-6">
       {/* Simulation Controls Card */}
-      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
+      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/80 pb-3">
           <div className="flex items-center gap-2">
             <Zap className="w-5 h-5 text-amber-500" />

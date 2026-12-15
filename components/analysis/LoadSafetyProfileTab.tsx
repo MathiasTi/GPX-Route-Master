@@ -30,19 +30,23 @@ import {
   type LongitudinalActivityInput,
   type LongitudinalDailyPoint
 } from '../../utils/sportsMetricsEngine';
+import { toLocalIsoDay } from '../../utils/trainingLoadEngine';
+import type { TrainingVitalsSnapshot } from '../../utils/trainingPlanEngine';
 
 export interface LoadSafetyProfileTabProps {
   activities: LongitudinalActivityInput[];
   dailySeries: LongitudinalDailyPoint[];
   ftp: number;
   weightKg: number;
+  vitals?: TrainingVitalsSnapshot | null;
 }
 
 export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
   activities,
   dailySeries,
   ftp,
-  weightKg
+  weightKg,
+  vitals
 }) => {
   const [efSportFilter, setEfSportFilter] = useState<'all' | 'cycling' | 'running'>('all');
 
@@ -55,15 +59,17 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
     if (efSportFilter === 'all' || dailySeries.length === 0) return dailySeries;
     const tssByDay = new Map<string, number>();
     for (const act of filteredActivities) {
-      if (!act.date) continue;
-      tssByDay.set(act.date, (tssByDay.get(act.date) || 0) + (Number(act.tss) || 0));
+      const dayKey = toLocalIsoDay(act.date);
+      if (!dayKey) continue;
+      tssByDay.set(dayKey, (tssByDay.get(dayKey) || 0) + (Number(act.tss) || 0));
     }
     let ctl = 0;
     let atl = 0;
     const ctlAlpha = 1 - Math.exp(-1 / 42);
     const atlAlpha = 1 - Math.exp(-1 / 7);
     return dailySeries.map((pt) => {
-      const tssDay = tssByDay.get(pt.date) || 0;
+      const ptKey = toLocalIsoDay(pt.date) || pt.date;
+      const tssDay = tssByDay.get(ptKey) || 0;
       ctl = ctl + (tssDay - ctl) * ctlAlpha;
       atl = atl + (tssDay - atl) * atlAlpha;
       return {
@@ -82,9 +88,10 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
       computeLongitudinalFitnessMetrics(filteredActivities, scopedDailySeries, {
         ftp,
         weightKg,
-        sportFilter: efSportFilter
+        sportFilter: efSportFilter,
+        vitals
       }),
-    [filteredActivities, scopedDailySeries, ftp, weightKg, efSportFilter]
+    [filteredActivities, scopedDailySeries, ftp, weightKg, efSportFilter, vitals]
   );
 
   const acwrDisplay = {
@@ -171,7 +178,7 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
         {/* ACWR */}
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>ACWR (7T / 28T)</span>
+            <span>ACWR (EWMA 7T / 42T)</span>
             {metrics.acwr.status === 'high_risk' ? (
               <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
             ) : (
@@ -222,20 +229,42 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
           </div>
         </div>
 
-        {/* Recovery Time */}
+        {/* Composite Recovery Time */}
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>Erholungszeit</span>
+            <span>Erholung &amp; Bereitschaft</span>
             <Timer className="w-3.5 h-3.5 text-slate-400" />
           </div>
-          <div className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100">
+          <div
+            className={`font-mono tabular-nums text-2xl font-bold ${
+              metrics.recovery.readinessLabel === 'very_hard'
+                ? 'text-rose-600 dark:text-rose-400'
+                : metrics.recovery.readinessLabel === 'hard'
+                ? 'text-amber-600 dark:text-amber-400'
+                : metrics.recovery.readinessLabel === 'moderate'
+                ? 'text-indigo-600 dark:text-indigo-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
             {metrics.recovery.estimatedHours} h
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {metrics.recovery.latestSessionTss > 0
-              ? `Letzte Einheit: ${metrics.recovery.latestSessionTss} TSS`
-              : 'Aktuell vollständig erholt'}
+          <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+            {metrics.recovery.statusText}
           </div>
+          {metrics.recovery.factors.length > 0 ? (
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+              {metrics.recovery.factors
+                .slice(0, 3)
+                .map((f) => `${f.label}: ${f.detail}`)
+                .join(' · ')}
+            </div>
+          ) : (
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {metrics.recovery.latestSessionTss > 0
+                ? `Letzte Einheit: ${metrics.recovery.latestSessionTss} TSS`
+                : 'Keine akute Restmüdigkeit'}
+            </div>
+          )}
         </div>
       </div>
 
@@ -256,7 +285,7 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
 
           {recentAcwrSeries.length >= 3 ? (
             <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <ComposedChart data={recentAcwrSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                   <XAxis dataKey="formattedDate" tick={{ fontSize: 10, fill: '#64748b' }} minTickGap={18} />
@@ -318,7 +347,7 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
 
           {recentEfPoints.length >= 2 ? (
             <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <LineChart data={recentEfPoints} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                   <XAxis dataKey="formattedDate" tick={{ fontSize: 10, fill: '#64748b' }} minTickGap={16} />
@@ -458,7 +487,7 @@ export const LoadSafetyProfileTab: React.FC<LoadSafetyProfileTabProps> = ({
           </div>
 
           <div className="h-48 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart
                 data={metrics.athleteProfile.phenotype.axes}
                 layout="vertical"

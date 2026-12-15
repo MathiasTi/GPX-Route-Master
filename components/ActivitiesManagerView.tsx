@@ -1364,7 +1364,7 @@ export const ActivitiesManagerView: React.FC<ActivitiesManagerViewProps> = ({
         className="flex-1 overflow-y-auto relative"
       >
         {errorMsg ? (
-          <div className="max-w-lg mx-auto my-12 p-6 bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900 rounded-xl text-center space-y-3">
+          <div role="alert" className="max-w-lg mx-auto my-12 p-6 bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/70 rounded-2xl text-center space-y-3">
             <AlertTriangle size={28} className="mx-auto text-rose-500" />
             <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Aktivitäten konnten nicht geladen werden
@@ -1373,13 +1373,13 @@ export const ActivitiesManagerView: React.FC<ActivitiesManagerViewProps> = ({
             <button
               type="button"
               onClick={() => fetchCatalogPage(0, false)}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+              className="min-h-[40px] px-4 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
             >
               Erneut versuchen
             </button>
           </div>
         ) : isInitialLoading ? (
-          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80" aria-busy="true" aria-label="Lade Aktivitäten">
             {Array.from({ length: 12 }).map((_, idx) => (
               <div
                 key={idx}

@@ -23,7 +23,7 @@ import { computePauseAwareRunningMetrics, formatPaceSeconds } from '../utils/run
 import { Download, CheckCircle2, Sparkles, AlertTriangle, Wrench, Layers, RefreshCw, Check, Scissors, FilePlus, Heart, Zap, RotateCcw, Crosshair, Video, ArrowLeftRight, SlidersHorizontal, ChevronDown, MoreHorizontal } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { resolveBottomSheetSnap } from '../utils/mobileSheet';
-import { useAppPreferences } from '../utils/appSettings';
+import { useAppPreferences, resolveEffectiveCpWatts } from '../utils/appSettings';
 import {
   formatDistance,
   formatElevation,
@@ -671,16 +671,20 @@ const ElevationProfile: React.FC<ElevationProfileProps> = ({
   const wbalResult = useMemo(() => {
     if (!showWbal || !capabilities.hasWbalData) return null;
     return computeTrackWbal(track, {
-      cpWatts: Math.max(80, Math.round((ftp || 220) * 0.96)),
-      wPrimeKj: 20
+      cpWatts: resolveEffectiveCpWatts(ftp || 220, appPrefs.cpWatts),
+      wPrimeKj: appPrefs.wPrimeKj,
+      bikeWeightKg: appPrefs.bikeWeight,
     });
-  }, [track, ftp, showWbal, capabilities.hasWbalData]);
+  }, [track, ftp, appPrefs.cpWatts, appPrefs.wPrimeKj, appPrefs.bikeWeight, showWbal, capabilities.hasWbalData]);
 
   // Compute pause-aware Running GAP & D'bal series when overlay is enabled
   const runningMetricsResult = useMemo(() => {
     if (!(showWbal || showGap) || (!capabilities.hasDbalData && !capabilities.hasGapData)) return null;
-    return computePauseAwareRunningMetrics(track);
-  }, [track, showWbal, showGap, capabilities.hasDbalData, capabilities.hasGapData]);
+    return computePauseAwareRunningMetrics(track, {
+      criticalPaceSecKm: appPrefs.criticalPaceSecKm,
+      dPrimeMeters: appPrefs.dPrimeMeters,
+    });
+  }, [track, appPrefs.criticalPaceSecKm, appPrefs.dPrimeMeters, showWbal, showGap, capabilities.hasDbalData, capabilities.hasGapData]);
 
   const lookupWbalAtDist = useCallback((distKm: number): { wbalPct?: number; wbalKj?: number } => {
     if (!wbalResult || wbalResult.series.length === 0) return {};

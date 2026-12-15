@@ -180,7 +180,7 @@ export const RawDataTab: React.FC<RawDataTabProps> = ({ track, onSelectPoint }) 
   return (
     <div className="space-y-4">
       {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
         <div className="flex items-center gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -348,7 +348,7 @@ export const RawDataTab: React.FC<RawDataTabProps> = ({ track, onSelectPoint }) 
 
         {/* Pagination Footer */}
         {totalPages > 1 && (
-          <div className="p-3 bg-slate-50 dark:bg-slate-850 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+          <div className="p-3 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
             <span className="text-slate-500 dark:text-slate-400">
               Seite {currentPage} von {totalPages}
             </span>

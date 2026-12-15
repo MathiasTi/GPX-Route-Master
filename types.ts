@@ -33,6 +33,7 @@ export interface PowerStats {
   tss?: number;
   variabilityIndex?: number;
   work?: number; // in kJ
+  isEstimated?: boolean;
 }
 
 export interface SurfaceSegment {

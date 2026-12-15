@@ -1027,14 +1027,14 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
 
         {/* Core 6 KPIs */}
         <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 print-avoid-break">
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
             <span className="text-[11px] text-slate-500 block">Distanz</span>
             <span className="text-base font-black text-slate-900 dark:text-white print:text-slate-900 font-mono tabular-nums">
               {analysis.totalDistanceKm} km
             </span>
           </div>
           {capabilities.hasRealElevation && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
               <span className="text-[11px] text-slate-500 block">Höhenmeter</span>
               <span className="text-base font-black text-emerald-600 dark:text-emerald-400 print:text-emerald-700 font-mono tabular-nums">
                 +{Math.round(analysis.totalAscentMeters)} m
@@ -1042,14 +1042,14 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
             </div>
           )}
           {capabilities.hasRealElevation && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
               <span className="text-[11px] text-slate-500 block">Abstieg</span>
               <span className="text-base font-black text-rose-600 dark:text-rose-400 print:text-rose-700 font-mono tabular-nums">
                 -{Math.round(analysis.totalDescentMeters)} m
               </span>
             </div>
           )}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
             <span className="text-[11px] text-slate-500 block">
               {isRun ? 'Laufzeit (Netto)' : 'Fahrzeit (Netto)'}
             </span>
@@ -1057,7 +1057,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               {formatSecondsToTime(analysis.estimatedMovingTimeSeconds)}
             </span>
           </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
             <span className="text-[11px] text-slate-500 block">{isRun ? 'Ø Pace' : 'Ø Tempo'}</span>
             <span className="text-base font-black text-indigo-600 dark:text-indigo-400 print:text-indigo-700 font-mono tabular-nums">
               {isRun
@@ -1068,7 +1068,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
             </span>
           </div>
           {capabilities.hasRealElevation && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
               <span className="text-[11px] text-slate-500 block">Höchster Punkt</span>
               <span className="text-base font-black text-slate-900 dark:text-white print:text-slate-900 font-mono tabular-nums">
                 {Math.round(analysis.maxElevation)} m
@@ -1106,7 +1106,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               {takeaways.map((t) => (
                 <div
                   key={t.id}
-                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-1"
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-semibold text-slate-500 dark:text-slate-400 print:text-slate-600">
@@ -1135,7 +1135,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               Sport- &amp; Leistungsmetriken
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                 <span className="font-sans text-[11px] text-slate-500 block">Effizienz-Faktor (EF)</span>
                 <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                   {sportsMetrics.efficiency.ef !== null
@@ -1143,7 +1143,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
                     : '–'}
                 </span>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                 <span className="font-sans text-[11px] text-slate-500 block">
                   Entkopplung ({sportsMetrics.efficiency.decouplingLabel || 'Pw:Hr'})
                 </span>
@@ -1153,13 +1153,13 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
                     : '–'}
                 </span>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                 <span className="font-sans text-[11px] text-slate-500 block">Haltbarkeit (Q4/Q1)</span>
                 <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                   {sportsMetrics.durability.retentionPct !== null ? `${sportsMetrics.durability.retentionPct}%` : '–'}
                 </span>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                 <span className="font-sans text-[11px] text-slate-500 block">Belastung &amp; Erholung</span>
                 <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                   {isRun && runningMetrics?.rTss !== null && runningMetrics?.rTss !== undefined
@@ -1170,7 +1170,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               </div>
 
               {sportsMetrics.climbing.avgVam !== null && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">Ø Kletter-VAM</span>
                   <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                     {sportsMetrics.climbing.avgVam} m/h
@@ -1179,7 +1179,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               )}
 
               {sportsMetrics.climbing.climbingWkg !== null && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">Kletter-W/kg</span>
                   <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                     {sportsMetrics.climbing.climbingWkg.toFixed(2)} W/kg
@@ -1188,7 +1188,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               )}
 
               {!isRun && sportsMetrics.efficiency.normalizedPower !== null && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">Normalized Power</span>
                   <span className="text-sm font-black text-slate-900 dark:text-white print:text-slate-900">
                     {sportsMetrics.efficiency.normalizedPower} W
@@ -1197,7 +1197,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               )}
 
               {isRun && runningMetrics?.avgGapPaceFormatted && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">GAP (Minetti)</span>
                   <span className="text-sm font-black text-emerald-700 dark:text-emerald-400 print:text-emerald-700">
                     {runningMetrics.avgGapPaceFormatted} /km
@@ -1206,7 +1206,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               )}
 
               {sportsMetrics.performance.estimatedVo2Max !== null && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">VO2max (geschätzt)</span>
                   <span className="text-sm font-black text-indigo-600 dark:text-indigo-400 print:text-indigo-700">
                     {sportsMetrics.performance.estimatedVo2Max.toFixed(1)} ml/kg/min
@@ -1215,7 +1215,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               )}
 
               {sportsMetrics.efficiency.avgHr !== null && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200">
                   <span className="font-sans text-[11px] text-slate-500 block">Ø Herzfrequenz</span>
                   <span className="text-sm font-black text-rose-600 dark:text-rose-400 print:text-rose-700">
                     {sportsMetrics.efficiency.avgHr} bpm
@@ -1446,7 +1446,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
         {/* Nutrition & Hydration Plan */}
         {sections.nutrition && (
           <section className="grid grid-cols-1 sm:grid-cols-2 gap-4 print-avoid-break">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-2">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-2">
               <h3 className="text-xs font-bold text-slate-600 dark:text-slate-300 print:text-slate-700 flex items-center gap-1.5">
                 <Flame className="w-3.5 h-3.5 text-orange-500" />
                 <span>Energie- &amp; Verpflegungsbedarf</span>
@@ -1473,7 +1473,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-2">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 space-y-2">
               <h3 className="text-xs font-bold text-slate-600 dark:text-slate-300 print:text-slate-700 flex items-center gap-1.5">
                 <Droplets className="w-3.5 h-3.5 text-sky-500" />
                 <span>Hydratation &amp; Elektrolyte ({temperatureC}°C)</span>
@@ -1509,7 +1509,7 @@ export const PrintReportTab: React.FC<PrintReportTabProps> = ({
               <NotebookPen className="w-3.5 h-3.5 text-indigo-500" />
               <span>Athleten- &amp; Coach-Notizen</span>
             </h2>
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 text-xs text-slate-700 dark:text-slate-200 print:text-slate-800 whitespace-pre-wrap leading-relaxed">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 print:bg-slate-50 border border-slate-200/80 dark:border-slate-800 print:border-slate-200 text-xs text-slate-700 dark:text-slate-200 print:text-slate-800 whitespace-pre-wrap leading-relaxed">
               {athleteNotes}
             </div>
           </section>

@@ -270,6 +270,9 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
       onClick={onClose}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Über GPX Route Master"
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
@@ -277,7 +280,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-150 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/25 gap-2 shrink-0">
+        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/25 gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <BrandLogo size={34} variant="badge" />
             <div className="min-w-0 flex-1">
@@ -610,14 +613,14 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
           </div>
 
           {/* New version registration button / form */}
-          <div className="border border-slate-150 dark:border-slate-800/80 rounded-xl overflow-hidden shadow-2xs">
+          <div className="border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden shadow-2xs">
             <button
               onClick={() => {
                 setShowForm(!showForm);
                 setSubmitError(null);
                 setSuccessMsg(null);
               }}
-              className="w-full flex items-center justify-between p-3.5 bg-slate-50 dark:bg-slate-950/25 hover:bg-slate-100 dark:hover:bg-slate-950/50 transition-colors font-semibold text-xs text-slate-700 dark:text-slate-300 uppercase tracking-wider border-b border-slate-100 dark:border-slate-850 cursor-pointer"
+              className="w-full flex items-center justify-between p-3.5 bg-slate-50 dark:bg-slate-950/25 hover:bg-slate-100 dark:hover:bg-slate-950/50 transition-colors font-semibold text-xs text-slate-700 dark:text-slate-300 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800 cursor-pointer"
             >
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-500" />
@@ -669,7 +672,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
                   </div>
 
                   {submitError && (
-                    <p className="text-[10px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-955/20 border border-red-200 dark:border-red-900/40 p-2.5 rounded-lg">
+                    <p className="text-[10px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 p-2.5 rounded-lg">
                       ⚠️ {submitError}
                     </p>
                   )}
@@ -694,8 +697,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
           </div>
 
           {successMsg && (
-            <div className="p-3 bg-green-50 dark:bg-green-955/20 border border-green-200 dark:border-green-900/40 text-green-700 dark:text-green-400 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-2xs">
-              <Check className="w-4 h-4 shrink-0 text-green-550" />
+            <div className="p-3 bg-green-50 dark:bg-emerald-950/20 border border-green-200 dark:border-green-900/40 text-green-700 dark:text-green-400 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-2xs">
+              <Check className="w-4 h-4 shrink-0 text-emerald-600" />
               <span>{successMsg}</span>
             </div>
           )}
@@ -729,7 +732,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
                           v{ver.version}
                         </span>
                         {idx === 0 && (
-                          <span className="text-[8px] bg-emerald-50 dark:bg-emerald-955/25 text-emerald-600 dark:text-emerald-400 font-extrabold px-1.5 py-0.5 rounded border border-emerald-150 dark:border-emerald-900/30 uppercase tracking-wider">
+                          <span className="text-[8px] bg-emerald-50 dark:bg-emerald-950/25 text-emerald-600 dark:text-emerald-400 font-extrabold px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-900/30 uppercase tracking-wider">
                             Aktuell aktiv
                           </span>
                         )}
@@ -738,7 +741,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
                           {formatDate(ver.updated_at)}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-650 dark:text-slate-400 leading-relaxed font-medium">
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed font-medium">
                         {ver.changelog}
                       </p>
                     </div>
@@ -750,7 +753,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onVersionUpdate
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-150 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20 flex flex-col sm:flex-row justify-between items-center text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wide gap-2">
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20 flex flex-col sm:flex-row justify-between items-center text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wide gap-2">
           <span>Persistenz: SQLite (data/gpx_library.db)</span>
           {(() => {
             const bDate = (typeof process !== 'undefined' && process.env && (process.env as any).VITE_BUILD_DATE) || '';

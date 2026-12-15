@@ -52,12 +52,14 @@ import {
 } from '../utils/ftpEstimator';
 import { GarminPersonalApiPanel } from './GarminPersonalApiPanel';
 import { FreeMetricInput } from './FreeMetricInput';
+import { formatPaceSeconds } from '../utils/runningMetricsEngine';
 import {
   AppPreferences,
   AppLanguage,
   UiStyleId,
   UiDensity,
   UiRadius,
+  resolveEffectiveCpWatts,
   ColorMode,
   UnitSystem,
   DefaultWorkspaceView,
@@ -817,14 +819,17 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={preferences.enableAnimations}
+                  aria-label={t('Animationen umschalten', 'Toggle animations')}
                   onClick={() => onUpdatePreferences({ enableAnimations: !preferences.enableAnimations })}
-                  className={`w-12 h-6.5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
                     preferences.enableAnimations ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
                   }`}
                 >
                   <span
-                    className={`block w-5.5 h-5.5 rounded-full bg-white shadow transition-transform ${
-                      preferences.enableAnimations ? 'translate-x-5.5' : 'translate-x-0'
+                    className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      preferences.enableAnimations ? 'translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>
@@ -968,9 +973,17 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
-                  HF-Reserve: {Math.max(0, Math.round(userMaxHr - preferences.rhrBaseline))} bpm
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                    CP {resolveEffectiveCpWatts(ftp, preferences.cpWatts)} W · W&apos; {preferences.wPrimeKj.toFixed(1)} kJ
+                  </span>
+                  <span className="text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                    CS {formatPaceSeconds(preferences.criticalPaceSecKm)}/km · D&apos; {preferences.dPrimeMeters} m
+                  </span>
+                  <span className="text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                    HF-Reserve: {Math.max(0, Math.round(userMaxHr - preferences.rhrBaseline))} bpm
+                  </span>
+                </div>
               </div>
 
               {/* Download Athlete Values from Garmin */}
@@ -1117,15 +1130,37 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                           </span>
                         )}
                       </div>
-                      {ftpEstimateReport.recommendedFtp !== null && (
-                        <button
-                          type="button"
-                          onClick={() => onUpdateFtp(ftpEstimateReport.recommendedFtp!)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] cursor-pointer shrink-0"
-                        >
-                          {t('FTP übernehmen', 'Apply FTP')} ({ftpEstimateReport.recommendedFtp} W)
-                        </button>
-                      )}
+                      {ftpEstimateReport.recommendedFtp !== null && (() => {
+                        const cpCand = ftpEstimateReport.candidates.find(
+                          (c) => c.method === 'critical_power' && c.cpWatts && c.wPrimeKj
+                        );
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateFtp(ftpEstimateReport.recommendedFtp!)}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] cursor-pointer"
+                            >
+                              {t('FTP übernehmen', 'Apply FTP')} ({ftpEstimateReport.recommendedFtp} W)
+                            </button>
+                            {cpCand && cpCand.cpWatts && cpCand.wPrimeKj && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateFtp(ftpEstimateReport.recommendedFtp!);
+                                  onUpdatePreferences({
+                                    cpWatts: cpCand.cpWatts,
+                                    wPrimeKj: cpCand.wPrimeKj,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                {t("CP & W' übernehmen", "Apply CP & W'")} ({cpCand.cpWatts} W / {cpCand.wPrimeKj} kJ)
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {ftpEstimateReport.candidates.length > 0 && (
@@ -1291,6 +1326,138 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   />
                 </label>
               </div>
+              {/* Unified Cycling & Running Physiology Profile (CP, W', CS, D') */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      {t('Physiologie-Profil für alle Simulatoren (CP, W\', CS, D\')', 'Unified Physiology Profile (CP, W\', CS, D\')')}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t(
+                        'Wird automatisch in Höhenprofil-Overlays, W\'bal/D\'bal-Kurven, Power-Physik und Pacing-Simulatoren synchronisiert.',
+                        'Automatically synced across elevation overlays, W\'bal/D\'bal curves, power physics, and pacing simulators.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {t('Critical Power (W)', 'Critical Power (W)')}
+                      </span>
+                      {preferences.cpWatts !== null ? (
+                        <button
+                          type="button"
+                          onClick={() => onUpdatePreferences({ cpWatts: null })}
+                          className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                        >
+                          {t('Auto 96%', 'Auto 96%')}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-mono text-slate-400">96% FTP</span>
+                      )}
+                    </div>
+                    <FreeMetricInput
+                      value={resolveEffectiveCpWatts(ftp, preferences.cpWatts)}
+                      allowDecimal={false}
+                      onCommit={(val) =>
+                        onUpdatePreferences({
+                          cpWatts: Math.max(60, Math.min(700, Math.round(val))),
+                        })
+                      }
+                      ariaLabel={t('Critical Power (Watt)', 'Critical Power (Watts)')}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-sm font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-400"
+                    />
+                  </div>
+
+                  <label className="space-y-1.5 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t("W' Kapazität (kJ)", "W' Capacity (kJ)")}
+                    </span>
+                    <FreeMetricInput
+                      value={preferences.wPrimeKj}
+                      allowDecimal={true}
+                      precision={1}
+                      onCommit={(val) =>
+                        onUpdatePreferences({
+                          wPrimeKj: Number(Math.max(5, Math.min(45, val)).toFixed(1)),
+                        })
+                      }
+                      ariaLabel={t("Anaerobe Kapazität W' (kJ)", "Anaerobic capacity W' (kJ)")}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-400"
+                    />
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {t('Critical Speed', 'Critical Speed')}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatPaceSeconds(preferences.criticalPaceSecKm)} /km
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePreferences({
+                            criticalPaceSecKm: Math.max(150, preferences.criticalPaceSecKm - 5),
+                          })
+                        }
+                        className="px-2 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title={t('5 Sekunden schneller', '5 seconds faster')}
+                      >
+                        −5s
+                      </button>
+                      <FreeMetricInput
+                        value={preferences.criticalPaceSecKm}
+                        allowDecimal={false}
+                        onCommit={(val) =>
+                          onUpdatePreferences({
+                            criticalPaceSecKm: Math.max(150, Math.min(600, Math.round(val))),
+                          })
+                        }
+                        ariaLabel={t('Critical Speed (Sekunden pro km)', 'Critical Speed (seconds per km)')}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-sm font-bold text-center text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePreferences({
+                            criticalPaceSecKm: Math.min(600, preferences.criticalPaceSecKm + 5),
+                          })
+                        }
+                        className="px-2 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title={t('5 Sekunden langsamer', '5 seconds slower')}
+                      >
+                        +5s
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="space-y-1.5 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t("D' Lauf-Reserve (m)", "D' Running Reserve (m)")}
+                    </span>
+                    <FreeMetricInput
+                      value={preferences.dPrimeMeters}
+                      allowDecimal={false}
+                      onCommit={(val) =>
+                        onUpdatePreferences({
+                          dPrimeMeters: Math.max(60, Math.min(500, Math.round(val))),
+                        })
+                      }
+                      ariaLabel={t("Anaerobe Lauf-Reserve D' (Meter)", "Anaerobic running reserve D' (meters)")}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-400"
+                    />
+                  </label>
+                </div>
+              </div>
+
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {t(
                   'Alle Werte lassen sich frei eingeben (Punkt oder Komma) und werden mit Enter oder beim Verlassen des Feldes übernommen.',
@@ -1443,14 +1610,17 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       </div>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        aria-label={item.title}
                         onClick={() => onUpdatePreferences({ [item.key]: !enabled })}
-                        className={`w-12 h-6.5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                        className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
                           enabled ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
                         }`}
                       >
                         <span
-                          className={`block w-5.5 h-5.5 rounded-full bg-white shadow transition-transform ${
-                            enabled ? 'translate-x-5.5' : 'translate-x-0'
+                          className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            enabled ? 'translate-x-5' : 'translate-x-0'
                           }`}
                         />
                       </button>

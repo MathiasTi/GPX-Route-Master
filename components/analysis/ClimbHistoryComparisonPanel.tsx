@@ -462,7 +462,7 @@ export const ClimbHistoryComparisonPanel: React.FC<ClimbHistoryComparisonPanelPr
               </div>
 
               <div className="h-48 w-full min-w-0">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <ComposedChart data={comparisonSeries} margin={{ top: 8, right: 12, left: -10, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94a3b8" strokeOpacity={0.2} />
                     <XAxis dataKey="progressPct" unit="%" tick={{ fontSize: 10 }} />
@@ -624,7 +624,7 @@ export const ClimbHistoryComparisonPanel: React.FC<ClimbHistoryComparisonPanelPr
                 </span>
               </div>
               <div className="h-32 w-full min-w-0">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <ComposedChart data={progressionSeries} margin={{ top: 6, right: 10, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94a3b8" strokeOpacity={0.2} />
                     <XAxis dataKey="date" tick={{ fontSize: 10 }} />

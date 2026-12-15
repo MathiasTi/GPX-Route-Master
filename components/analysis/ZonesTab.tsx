@@ -646,7 +646,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
       </div>
 
       {/* Sub-Header / Toggle & Parameters */}
-      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
+      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/80 pb-3">
           <div className="flex items-center gap-2">
             {zoneView === 'pace' ? (
@@ -911,7 +911,7 @@ export const ZonesTab: React.FC<ZonesTabProps> = ({
             </div>
 
             <div className="h-48 w-full pt-1">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <BarChart
                   data={hrDistribution.map((z) => ({
                     ...z,

@@ -31,6 +31,16 @@ import type { TrainingVitalsSnapshot } from '../utils/trainingPlanEngine';
 import { SeasonPolarizationTab } from './analysis/SeasonPolarizationTab';
 import { PrAndHausrundenTab, type PrAndHausrundenActivity } from './analysis/PrAndHausrundenTab';
 import type { SeasonActivityInput } from '../utils/seasonAndPolarizationEngine';
+import {
+  calendarDaysBetween,
+  classifyActivityCategory,
+  computeDatasetQualityReport,
+  computeUnifiedActivityLoad,
+  computeUnifiedBanisterSeries,
+  extractActivitySamples,
+  formatLocalIsoDay,
+  toLocalIsoDay
+} from '../utils/trainingLoadEngine';
 
 export type FitnessDashboardTab = 'ctl' | 'load_safety' | 'season_8020' | 'prs_routes' | 'power' | 'zones' | 'activities';
 
@@ -293,160 +303,138 @@ export default function FitnessPerformanceAnalysis({
   const parsedActivitiesTelemetry = useMemo(() => {
     const peakDurations = [1, 5, 15, 60, 300, 480, 1200, 3600];
     return activities
-      .filter(act => !isStopWatchType(act.type))
-      .map(act => {
-      let points: any[] = [];
-      if (act.points_json) {
-        try {
-          const parsed = JSON.parse(act.points_json);
-          if (Array.isArray(parsed)) points = parsed;
-        } catch (e) {}
-      }
+      .map(act => ({ act, classification: classifyActivityCategory(act.type, act.name) }))
+      .filter(({ classification }) => !classification.isStopWatch)
+      .map(({ act, classification }) => {
+        let points: any[] = [];
+        if (act.points_json) {
+          try {
+            const parsed = JSON.parse(act.points_json);
+            if (Array.isArray(parsed)) points = parsed;
+          } catch (e) {}
+        }
 
-      const powerSamples: number[] = [];
-      const hrSamples: number[] = [];
-      let powerSum = 0;
-      let hrSum = 0;
+        const extracted = extractActivitySamples(points, {
+          allowPower: classification.isCogganPowerEligible
+        });
+        const { powerSamples, hrSamples, powerSum, hrSum, hrSpikeCount, powerSpikeCount } = extracted;
 
-      for (let i = 0; i < points.length; i++) {
-        const p = points[i];
-        if (p?.power !== undefined && p?.power !== null && p.power >= 0) {
-          const pw = Number(p.power);
-          if (Number.isFinite(pw)) {
-            powerSamples.push(pw);
-            powerSum += pw;
+        const safeDuration = Number.isFinite(Number(act.duration)) && Number(act.duration) > 0 ? Number(act.duration) : 0;
+        const precomputedPower = act.powerTelemetry?.hasPower ? act.powerTelemetry : null;
+        const hasRawPower = Boolean(precomputedPower) || powerSamples.length > 5;
+        // Gate running wrist power, other sports & e-bike motor power out of Coggan cycling NP / FTP TSS / MMP / zones
+        const hasPower = classification.isCogganPowerEligible && hasRawPower;
+        const hasHr = hrSamples.length > 5;
+        const avgHrSampled = hrSamples.length > 0 ? hrSum / hrSamples.length : 0;
+        const avgPowerSampled = powerSamples.length > 0 ? powerSum / powerSamples.length : 0;
+
+        let calculatedNp = 0;
+        let calculatedVi = 1.0;
+        const peaks: Record<number, number> = {};
+
+        if (hasPower && precomputedPower) {
+          calculatedNp = precomputedPower.np;
+          calculatedVi = precomputedPower.variabilityIndex || 1.0;
+          for (const d of peakDurations) {
+            const peakVal = precomputedPower.peaks?.[d];
+            if (peakVal && peakVal > 0) {
+              peaks[d] = peakVal;
+            }
+          }
+        } else if (hasPower) {
+          // Infer average sampling interval when client points are downsampled or smart-recorded
+          const dtSec =
+            points.length > 1 && safeDuration > 0
+              ? Math.max(1, safeDuration / Math.max(1, points.length - 1))
+              : 1;
+          const windowSize = Math.max(1, Math.round(30 / dtSec));
+          let rollSum = 0;
+          let sum4th = 0;
+          let rollCount = 0;
+          const powers = new Float64Array(points.length);
+          for (let i = 0; i < points.length; i++) {
+            const rawPt = points[i];
+            const rawPwr = Array.isArray(rawPt) ? Number(rawPt[4]) : Number(rawPt?.power);
+            const pwr = Number.isFinite(rawPwr) && rawPwr >= 0 && rawPwr <= 2500 ? rawPwr : 0;
+            powers[i] = pwr;
+            rollSum += pwr;
+            if (i >= windowSize) {
+              rollSum -= powers[i - windowSize];
+            }
+            if (i >= windowSize - 1 || points.length < windowSize) {
+              const rolledAvg = rollSum / Math.min(windowSize, i + 1);
+              sum4th += rolledAvg * rolledAvg * rolledAvg * rolledAvg;
+              rollCount++;
+            }
+          }
+          calculatedNp = rollCount > 0 ? Math.round(Math.pow(sum4th / rollCount, 0.25)) : 0;
+          calculatedVi = avgPowerSampled > 0 ? calculatedNp / avgPowerSampled : 1.0;
+
+          // Sliding window peaks for Power Duration MMP (1s, 5s, 15s, 1m, 5m, 20m, 1h)
+          for (const d of peakDurations) {
+            const winPts = Math.max(1, Math.round(d / dtSec));
+            if ((safeDuration < d * 0.9 && points.length < d) || powers.length < winPts) continue;
+            let currentSum = 0;
+            for (let i = 0; i < winPts; i++) currentSum += powers[i];
+            let maxSum = currentSum;
+            for (let i = winPts; i < powers.length; i++) {
+              currentSum += powers[i] - powers[i - winPts];
+              if (currentSum > maxSum) maxSum = currentSum;
+            }
+            peaks[d] = Math.round(maxSum / winPts);
           }
         }
-        if (p?.hr !== undefined && p?.hr !== null && p.hr > 0) {
-          const h = Number(p.hr);
-          if (Number.isFinite(h)) {
-            hrSamples.push(h);
-            hrSum += h;
-          }
-        }
-      }
 
-      const safeDuration = Number.isFinite(Number(act.duration)) && Number(act.duration) > 0 ? Number(act.duration) : 0;
-      const isRunAct = isRunningType(act.type, act.name);
-      const isEbikeAct = isEBikeType(act.type, act.name);
-      const isCogganPowerEligible = isCyclingType(act.type, act.name) && !isRunAct && !isEbikeAct;
-      const precomputedPower = act.powerTelemetry?.hasPower ? act.powerTelemetry : null;
-      const hasRawPower = Boolean(precomputedPower) || powerSamples.length > 5;
-      // Gate running wrist power & e-bike motor power out of Coggan cycling NP / FTP TSS / MMP / zones
-      const hasPower = isCogganPowerEligible && hasRawPower;
-      const hasHr = hrSamples.length > 5;
-      const avgHrSampled = hrSamples.length > 0 ? hrSum / hrSamples.length : 0;
-
-      let calculatedNp = 0;
-      let calculatedVi = 1.0;
-      const peaks: Record<number, number> = {};
-
-      if (precomputedPower) {
-        calculatedNp = precomputedPower.np;
-        calculatedVi = precomputedPower.variabilityIndex || 1.0;
-        for (const d of peakDurations) {
-          const peakVal = precomputedPower.peaks?.[d];
-          if (peakVal && peakVal > 0) {
-            peaks[d] = peakVal;
-          }
-        }
-      } else if (hasPower) {
-        // Infer average sampling interval when client points are downsampled or smart-recorded
-        const dtSec =
-          points.length > 1 && safeDuration > 0
-            ? Math.max(1, safeDuration / Math.max(1, points.length - 1))
-            : 1;
-        const windowSize = Math.max(1, Math.round(30 / dtSec));
-        let rollSum = 0;
-        let sum4th = 0;
-        let rollCount = 0;
-        const powers = new Float64Array(points.length);
-        for (let i = 0; i < points.length; i++) {
-          const pwr = Number(points[i]?.power) || 0;
-          powers[i] = pwr;
-          rollSum += pwr;
-          if (i >= windowSize) {
-            rollSum -= powers[i - windowSize];
-          }
-          if (i >= windowSize - 1 || points.length < windowSize) {
-            const rolledAvg = rollSum / Math.min(windowSize, i + 1);
-            sum4th += rolledAvg * rolledAvg * rolledAvg * rolledAvg;
-            rollCount++;
-          }
-        }
-        calculatedNp = rollCount > 0 ? Math.round(Math.pow(sum4th / rollCount, 0.25)) : 0;
-        const avgPower = powerSum / powerSamples.length;
-        calculatedVi = avgPower > 0 ? calculatedNp / avgPower : 1.0;
-
-        // Sliding window peaks for Power Duration MMP (1s, 5s, 15s, 1m, 5m, 20m, 1h)
-        for (const d of peakDurations) {
-          const winPts = Math.max(1, Math.round(d / dtSec));
-          if ((safeDuration < d * 0.9 && points.length < d) || powers.length < winPts) continue;
-          let currentSum = 0;
-          for (let i = 0; i < winPts; i++) currentSum += powers[i];
-          let maxSum = currentSum;
-          for (let i = winPts; i < powers.length; i++) {
-            currentSum += powers[i] - powers[i - winPts];
-            if (currentSum > maxSum) maxSum = currentSum;
-          }
-          peaks[d] = Math.round(maxSum / winPts);
-        }
-      }
-
-      return {
-        act,
-        safeDuration,
-        hasPower,
-        hasHr,
-        avgHrSampled,
-        np: calculatedNp,
-        variabilityIndex: calculatedVi,
-        peaks,
-        pointsCount: points.length,
-        points,
-        powerSamples,
-        hrSamples
-      };
-    });
+        return {
+          act,
+          classification,
+          safeDuration,
+          hasPower,
+          hasHr,
+          avgHrSampled,
+          avgPowerSampled,
+          hrSpikeCount,
+          powerSpikeCount,
+          np: calculatedNp,
+          variabilityIndex: calculatedVi,
+          peaks,
+          pointsCount: points.length,
+          points,
+          powerSamples: hasPower ? powerSamples : [],
+          hrSamples
+        };
+      });
   }, [activities]);
 
-  // Stage 2: Lightweight O(N) FTP & MaxHR metric calculation without re-parsing points_json
+  // Stage 2: Lightweight O(N) FTP & MaxHR metric calculation via unified trainingLoadEngine
   const calculatedActivities = useMemo(() => {
     return parsedActivitiesTelemetry.map(entry => {
-      const { act, safeDuration, hasPower, avgHrSampled, np, hrSamples } = entry;
-      let calculatedTss = 0;
-      let calculatedIf = 0.7;
-
-      if (hasPower) {
-        calculatedIf = ftp > 0 ? np / ftp : 0.7;
-        calculatedTss = ftp > 0 ? ((safeDuration * np * calculatedIf) / (ftp * 3600)) * 100 : 60;
-      } else if (act.avg_hr || hrSamples.length > 0) {
-        // Karvonen HRR-based hrTSS approximation when RHR + MaxHR reserve is valid
-        const avgHr = act.avg_hr || avgHrSampled;
-        if (useKarvonen) {
-          const hrrRatio = Math.max(0.25, Math.min(1.25, (avgHr - effectiveRhr) / (maxHr - effectiveRhr)));
-          calculatedIf = hrrRatio / 0.85;
-        } else {
-          const lthr = maxHr * 0.85; // Est Lactate Threshold HR
-          calculatedIf = lthr > 0 ? avgHr / lthr : 0.7;
-        }
-        const durationHours = safeDuration / 3600;
-        // hrTSS estimate
-        calculatedTss = durationHours * Math.pow(calculatedIf, 2) * 100;
-      } else {
-        // Default estimate based on type
-        const isCycling = isCyclingType(act.type, act.name);
-        const intensity = isCycling ? 45 : 65;
-        calculatedTss = (safeDuration / 3600) * intensity;
-      }
-
-      const safeTss = Number.isFinite(calculatedTss) && calculatedTss >= 0 ? Math.round(calculatedTss) : 0;
+      const { act, classification, safeDuration, hasPower, avgHrSampled, np, hrSamples } = entry;
+      const unifiedLoad = computeUnifiedActivityLoad({
+        durationSec: safeDuration,
+        category: classification.category,
+        isEBike: classification.isEBike,
+        isCogganPowerEligible: classification.isCogganPowerEligible,
+        normalizedPower: hasPower ? np : null,
+        avgHr: act.avg_hr || (avgHrSampled > 0 ? avgHrSampled : null),
+        ftp,
+        maxHr,
+        rhr: effectiveRhr
+      });
 
       return {
         ...act,
-        tss: safeTss,
+        tss: unifiedLoad.tss,
         np,
-        intensityFactor: calculatedIf,
+        intensityFactor: unifiedLoad.intensityFactor,
+        loadSource: unifiedLoad.source,
+        loadSourceLabel: unifiedLoad.sourceLabel,
+        isEstimatedLoad: unifiedLoad.isEstimated,
+        sportCategory: classification.category,
+        isEBike: classification.isEBike,
+        hrSpikeCount: entry.hrSpikeCount,
+        powerSpikeCount: entry.powerSpikeCount,
+        avgPowerSampled: entry.avgPowerSampled,
         variabilityIndex: entry.variabilityIndex,
         hasPower,
         hasHr: entry.hasHr,
@@ -457,7 +445,7 @@ export default function FitnessPerformanceAnalysis({
         hrSamples
       };
     });
-  }, [parsedActivitiesTelemetry, ftp, maxHr, effectiveRhr, useKarvonen]);
+  }, [parsedActivitiesTelemetry, ftp, maxHr, effectiveRhr]);
 
   // Overall sports distribution and breakdown
   const sportBreakdown = useMemo(() => {
@@ -654,17 +642,23 @@ export default function FitnessPerformanceAnalysis({
     let efficiencyPercent = 0;
 
     if (recentHalf.length > 0 && previousHalf.length > 0) {
-      const recentAvgSpeed = recentHalf.reduce((sum, w) => sum + w.speed, 0) / recentHalf.length;
-      const prevAvgSpeed = previousHalf.reduce((sum, w) => sum + w.speed, 0) / previousHalf.length;
+      // Duration- and distance-weighted averages prevent short 10-min commutes from skewing 14-day trends
+      const recentDist = recentHalf.reduce((sum, w) => sum + w.distance, 0);
+      const recentDurSec = recentHalf.reduce((sum, w) => sum + w.duration, 0);
+      const prevDist = previousHalf.reduce((sum, w) => sum + w.distance, 0);
+      const prevDurSec = previousHalf.reduce((sum, w) => sum + w.duration, 0);
+
+      const recentAvgSpeed = recentDurSec > 0 ? recentDist / (recentDurSec / 3600) : 0;
+      const prevAvgSpeed = prevDurSec > 0 ? prevDist / (prevDurSec / 3600) : 0;
       
       speedDiff = recentAvgSpeed - prevAvgSpeed;
       if (speedDiff > 0.3) speedTrend = 'up';
       else if (speedDiff < -0.3) speedTrend = 'down';
 
-      // Pace trend: faster running pace means lower min/km
-      const recentAvgPace = recentHalf.reduce((sum, w) => sum + w.pace, 0) / recentHalf.length;
-      const prevAvgPace = previousHalf.reduce((sum, w) => sum + w.pace, 0) / previousHalf.length;
-      paceDiffSec = Math.round((recentAvgPace - prevAvgPace) * 60);
+      // Pace trend: faster running pace means lower min/km (distance-weighted)
+      const recentAvgPace = recentDist > 0 ? (recentDurSec / 60) / recentDist : 0;
+      const prevAvgPace = prevDist > 0 ? (prevDurSec / 60) / prevDist : 0;
+      paceDiffSec = recentAvgPace > 0 && prevAvgPace > 0 ? Math.round((recentAvgPace - prevAvgPace) * 60) : 0;
       if (paceDiffSec <= -3) paceTrend = 'faster'; // faster is improved
       else if (paceDiffSec >= 3) paceTrend = 'slower';
 
@@ -672,16 +666,21 @@ export default function FitnessPerformanceAnalysis({
       const prevHrActs = previousHalf.filter(w => w.avg_hr);
 
       if (recentHrActs.length > 0 && prevHrActs.length > 0) {
-        const recentAvgHr = recentHrActs.reduce((sum, w) => sum + (w.avg_hr || 0), 0) / recentHrActs.length;
-        const prevAvgHr = prevHrActs.reduce((sum, w) => sum + (w.avg_hr || 0), 0) / prevHrActs.length;
-        const recentHrAvgSpeed = recentHrActs.reduce((sum, w) => sum + w.speed, 0) / recentHrActs.length;
-        const prevHrAvgSpeed = prevHrActs.reduce((sum, w) => sum + w.speed, 0) / prevHrActs.length;
+        const recentHrDur = recentHrActs.reduce((sum, w) => sum + Math.max(1, w.duration), 0);
+        const prevHrDur = prevHrActs.reduce((sum, w) => sum + Math.max(1, w.duration), 0);
+        const recentHrDist = recentHrActs.reduce((sum, w) => sum + w.distance, 0);
+        const prevHrDist = prevHrActs.reduce((sum, w) => sum + w.distance, 0);
+
+        const recentAvgHr = recentHrActs.reduce((sum, w) => sum + (w.avg_hr || 0) * Math.max(1, w.duration), 0) / recentHrDur;
+        const prevAvgHr = prevHrActs.reduce((sum, w) => sum + (w.avg_hr || 0) * Math.max(1, w.duration), 0) / prevHrDur;
+        const recentHrAvgSpeed = recentHrDur > 0 ? recentHrDist / (recentHrDur / 3600) : 0;
+        const prevHrAvgSpeed = prevHrDur > 0 ? prevHrDist / (prevHrDur / 3600) : 0;
 
         hrDiff = recentAvgHr - prevAvgHr;
         if (hrDiff > 1.5) hrTrend = 'up';
         else if (hrDiff < -1.5) hrTrend = 'down';
 
-        // Efficiency Factor = Speed / HR on the exact HR-bearing workout subset
+        // Efficiency Factor = Weighted Speed / Weighted HR on the exact HR-bearing workout subset
         const recentEf = recentAvgHr > 0 ? recentHrAvgSpeed / recentAvgHr : 0;
         const prevEf = prevAvgHr > 0 ? prevHrAvgSpeed / prevAvgHr : 0;
 
@@ -713,24 +712,11 @@ export default function FitnessPerformanceAnalysis({
     };
   }, [performanceTrendData, filterType]);
 
-  // Scientific Fitness Model (CTL / ATL / TSB) daily calculation (filtered by sport)
+  // Scientific Fitness Model (CTL / ATL / TSB + Bias-Corrected EWMA ACWR) daily calculation (filtered by sport)
   const fitnessTrendData = useMemo(() => {
-    const normalizeIsoDate = (raw: unknown): string | null => {
-      if (typeof raw !== 'string') return null;
-      const trimmed = raw.trim();
-      if (!trimmed) return null;
-      const prefixMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-      if (prefixMatch) {
-        const d = new Date(`${prefixMatch[1]}T00:00:00Z`);
-        return Number.isNaN(d.getTime()) ? null : prefixMatch[1];
-      }
-      const parsed = new Date(trimmed);
-      return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
-    };
-
     const sortedActs = sportFilteredActivities
       .map(act => ({
-        date: normalizeIsoDate(act.date),
+        date: toLocalIsoDay(act.date),
         tss: Number.isFinite(act.tss) && act.tss >= 0 ? act.tss : 0
       }))
       .filter((act): act is { date: string; tss: number } => Boolean(act.date))
@@ -741,87 +727,33 @@ export default function FitnessPerformanceAnalysis({
     const firstDateStr = sortedActs[0].date;
     let lastDateStr = sortedActs[sortedActs.length - 1].date;
     for (const act of calculatedActivities) {
-      const dStr = normalizeIsoDate(act.date);
+      const dStr = toLocalIsoDay(act.date);
       if (dStr && dStr > lastDateStr) {
         lastDateStr = dStr;
       }
     }
-    const todayIsoStr = new Date().toISOString().slice(0, 10);
-    if (todayIsoStr > lastDateStr) {
-      lastDateStr = todayIsoStr;
+    const todayLocalStr = formatLocalIsoDay(new Date());
+    if (todayLocalStr > lastDateStr) {
+      lastDateStr = todayLocalStr;
     }
 
-    const start = new Date(`${firstDateStr}T00:00:00Z`);
-    const end = new Date(`${lastDateStr}T00:00:00Z`);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
-
-    // 30 days buffer before first activity to let CTL ramp up
-    start.setUTCDate(start.getUTCDate() - 30);
-
-    const bufferCutoff = new Date(start);
-    bufferCutoff.setUTCDate(bufferCutoff.getUTCDate() + 25);
-    const bufferCutoffStr = bufferCutoff.toISOString().slice(0, 10);
-
-    const dateList: string[] = [];
-    const current = new Date(start);
-    while (current <= end) {
-      dateList.push(current.toISOString().slice(0, 10));
-      current.setUTCDate(current.getUTCDate() + 1);
-    }
-
-    // Map of YYYY-MM-DD -> total TSS
-    const dailyTssMap: Record<string, number> = {};
-    dateList.forEach(d => { dailyTssMap[d] = 0; });
-
+    const dailyTssMap = new Map<string, number>();
     sortedActs.forEach(act => {
-      dailyTssMap[act.date] = (dailyTssMap[act.date] || 0) + act.tss;
+      dailyTssMap.set(act.date, (dailyTssMap.get(act.date) || 0) + act.tss);
     });
 
-    // Run Banister EWMA Filter
-    let ctl = 0;
-    let atl = 0;
-
-    const ctlLambda = Math.exp(-1 / 42);
-    const atlLambda = Math.exp(-1 / 7);
-
-    return dateList.map(date => {
-      const tss = dailyTssMap[date] || 0;
-
-      const prevCtl = ctl;
-      const prevAtl = atl;
-
-      ctl = prevCtl * ctlLambda + tss * (1 - ctlLambda);
-      atl = prevAtl * atlLambda + tss * (1 - atlLambda);
-
-      // TSB is Form at the start of the day (yesterday's balance); endTsb/endAcwr reflect today's completion
-      const tsb = prevCtl - prevAtl;
-      const endTsb = ctl - atl;
-
-      // Acute to Chronic Workload Ratio (ACWR): Sweet spot is 0.8 - 1.3, danger > 1.5
-      const acwr = prevCtl > 10 ? prevAtl / prevCtl : 1.0;
-      const endAcwr = ctl > 10 ? atl / ctl : 1.0;
-
-      // Format date for display (de-DE)
-      const dObj = new Date(`${date}T12:00:00Z`);
-      const formattedDate = dObj.toLocaleDateString(getLocale(appPrefs.language), { day: '2-digit', month: '2-digit' });
-
-      return {
-        date,
-        formattedDate,
-        tss: Math.round(tss),
-        ctl: Math.round(ctl),
-        atl: Math.round(atl),
-        tsb: Math.round(tsb),
-        acwr: parseFloat(acwr.toFixed(2)),
-        endTsb: Math.round(endTsb),
-        endAcwr: parseFloat(endAcwr.toFixed(2))
-      };
-    }).filter(d => d.date >= bufferCutoffStr);
+    return computeUnifiedBanisterSeries(dailyTssMap, {
+      startDay: firstDateStr,
+      endDay: lastDateStr,
+      locale: getLocale(appPrefs.language)
+    });
   }, [sportFilteredActivities, calculatedActivities, appPrefs.language]);
 
   // Current Fitness values (post-today balance on last day in timeline)
   const currentFitness = useMemo(() => {
-    if (fitnessTrendData.length === 0) return { ctl: 0, atl: 0, tsb: 0, acwr: 1.0 };
+    if (fitnessTrendData.length === 0) {
+      return { ctl: 0, atl: 0, tsb: 0, acwr: null as number | null, acuteLoad7d: 0, chronicLoad42d: 0 };
+    }
     const latest = fitnessTrendData[fitnessTrendData.length - 1];
     return {
       ...latest,
@@ -830,20 +762,45 @@ export default function FitnessPerformanceAnalysis({
     };
   }, [fitnessTrendData]);
 
+  // Transparent dataset quality & sensor coverage report for the active sport scope
+  const datasetQuality = useMemo(() => {
+    const validDays = sportFilteredActivities
+      .map((a) => toLocalIsoDay(a.date))
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    const spanDays =
+      validDays.length >= 2
+        ? Math.max(1, calendarDaysBetween(validDays[0], validDays[validDays.length - 1]) + 1)
+        : validDays.length;
+    return computeDatasetQualityReport({
+      activities: sportFilteredActivities.map((act) => ({
+        date: act.date,
+        loadSource: act.loadSource,
+        category: act.sportCategory,
+        isEBike: act.isEBike,
+        hrSpikeCount: act.hrSpikeCount,
+        powerSpikeCount: act.powerSpikeCount
+      })),
+      historySpanDays: spanDays
+    });
+  }, [sportFilteredActivities]);
+
   const longitudinalActivities = useMemo<LongitudinalActivityInput[]>(() => {
     return calculatedActivities
       .filter((act) => Boolean(act.date) && !isStopWatchType(act.type))
       .map((act) => ({
         id: act.id,
         name: act.name,
-        date: act.date,
-        sport: isRunningType(act.type, act.name) ? 'running' : 'cycling',
+        date: toLocalIsoDay(act.date) || act.date,
+        sport: act.sportCategory,
         distanceKm: Number(act.distance) || 0,
         durationSec: Number(act.duration) || 0,
         ascentM: act.ascent,
         tss: act.tss || 0,
         avgHr: act.avg_hr ?? null,
-        avgPower: act.powerTelemetry?.avgPower ?? null,
+        avgPower: act.hasPower
+          ? act.powerTelemetry?.avgPower ?? (act.avgPowerSampled > 0 ? Math.round(act.avgPowerSampled) : null)
+          : null,
         normalizedPower: act.hasPower ? act.np : null,
         peaks: act.hasPower ? act.peaks : null
       }));
@@ -855,8 +812,8 @@ export default function FitnessPerformanceAnalysis({
       .map((act) => ({
         id: act.id,
         name: act.name,
-        date: act.date,
-        sport: isRunningType(act.type, act.name) ? 'running' : 'cycling',
+        date: toLocalIsoDay(act.date) || act.date,
+        sport: act.sportCategory,
         distanceKm: Number(act.distance) || 0,
         durationSec: Number(act.duration) || 0,
         ascentM: Number(act.ascent) || 0,
@@ -864,23 +821,30 @@ export default function FitnessPerformanceAnalysis({
         avgHr: act.avg_hr ?? null,
         intensityFactor: act.intensityFactor ?? null,
         hrSamples: act.hrSamples,
-        powerSamples: act.powerSamples
+        powerSamples: act.hasPower ? act.powerSamples : []
       }));
   }, [calculatedActivities]);
 
   const prRouteActivities = useMemo<PrAndHausrundenActivity[]>(() => {
     return calculatedActivities
-      .filter((act) => Boolean(act.date) && !isStopWatchType(act.type))
+      .filter(
+        (act) =>
+          Boolean(act.date) &&
+          !isStopWatchType(act.type) &&
+          (act.sportCategory === 'cycling' || act.sportCategory === 'running')
+      )
       .map((act) => ({
         id: act.id,
         name: act.name,
-        date: act.date,
-        sport: isRunningType(act.type, act.name) ? 'running' : 'cycling',
+        date: toLocalIsoDay(act.date) || act.date,
+        sport: act.sportCategory === 'running' ? 'running' : 'cycling',
         distanceKm: Number(act.distance) || 0,
         durationSec: Number(act.duration) || 0,
         ascentM: Number(act.ascent) || 0,
         avgHr: act.avg_hr ?? null,
-        avgPowerW: act.powerTelemetry?.avgPower ?? null,
+        avgPowerW: act.hasPower
+          ? act.powerTelemetry?.avgPower ?? (act.avgPowerSampled > 0 ? Math.round(act.avgPowerSampled) : null)
+          : null,
         np: act.hasPower ? act.np : null,
         peaks: act.hasPower ? act.peaks : null,
         points: act.points
@@ -1339,7 +1303,7 @@ export default function FitnessPerformanceAnalysis({
             {!isEmbedded && (
               <button 
                 onClick={fetchHealthMetrics}
-                className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100/60 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 px-2.5 py-1.5 rounded-lg border border-indigo-150/40 transition-all cursor-pointer"
+                className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100/60 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 px-2.5 py-1.5 rounded-lg border border-indigo-200/40 transition-all cursor-pointer"
                 title="Daten aktualisieren"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -1457,6 +1421,7 @@ export default function FitnessPerformanceAnalysis({
                   dailySeries={fitnessTrendData}
                   ftp={ftp}
                   weightKg={userWeight}
+                  vitals={vitals}
                 />
               )}
 
@@ -1519,14 +1484,20 @@ export default function FitnessPerformanceAnalysis({
 
                     <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700 p-4 rounded-2xl">
                       <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1">
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider">ACWR-Sicherheitsindex</span>
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider">ACWR (EWMA 7T / 42T)</span>
                         <Info className="w-4 h-4 text-indigo-500" />
                       </div>
-                      <div className={`text-2xl font-black font-mono flex items-baseline gap-1 ${currentFitness.acwr > 1.5 ? 'text-rose-500' : currentFitness.acwr >= 0.8 && currentFitness.acwr <= 1.3 ? 'text-emerald-500' : 'text-amber-500'}`}>
-                        {currentFitness.acwr}
-                        <span className="text-xs text-slate-400 font-bold">Quotient</span>
+                      <div className={`text-2xl font-black font-mono tabular-nums flex items-baseline gap-1 ${currentFitness.acwr === null ? 'text-slate-400' : currentFitness.acwr > 1.5 ? 'text-rose-500' : currentFitness.acwr >= 0.8 && currentFitness.acwr <= 1.3 ? 'text-emerald-500' : 'text-amber-500'}`}>
+                        {currentFitness.acwr !== null ? currentFitness.acwr.toFixed(2) : '–'}
+                        {currentFitness.acwr !== null && (
+                          <span className="text-xs text-slate-400 font-bold">Quotient</span>
+                        )}
                       </div>
-                      <p className="text-[9px] text-slate-400 leading-normal mt-1">Verhältnis Kurzzeit- zu Langzeitbelastung.</p>
+                      <p className="text-[9px] text-slate-400 leading-normal mt-1">
+                        {currentFitness.acwr !== null
+                          ? `Akut ${currentFitness.acuteLoad7d} · Chronisch ${currentFitness.chronicLoad42d} TSS/T`
+                          : 'Mind. 14 Tage Historie nötig.'}
+                      </p>
                     </div>
                   </div>
 
@@ -1573,7 +1544,7 @@ export default function FitnessPerformanceAnalysis({
                     }`}>
                       <div className="flex items-center gap-2 text-xs font-black">
                         <span>{filterType === 'running' ? '🏃' : '🚴'}</span>
-                        <span>{filterType === 'running' ? 'Laufsport-spezifisches Fitness- & Ermüdungsmodell aktiv (hrTSS / rFTPw)' : 'Radsport-spezifisches Fitness- & Ermüdungsmodell aktiv (Coggan TSS / FTP)'}</span>
+                        <span>{filterType === 'running' ? 'Laufsport-spezifisches Fitness- & Ermüdungsmodell aktiv (Karvonen hrTSS)' : 'Radsport-spezifisches Fitness- & Ermüdungsmodell aktiv (Coggan TSS / FTP)'}</span>
                       </div>
                       <span className="text-[10px] font-mono font-bold opacity-80">
                         {filterType === 'running' ? `${sportBreakdown.runningCount} Einheiten (${formatDistance(sportBreakdown.runningDist, appPrefs.unitSystem, appPrefs.language, 1)})` : `${sportBreakdown.cyclingCount} Einheiten (${formatDistance(sportBreakdown.cyclingDist, appPrefs.unitSystem, appPrefs.language, 1)})`}
@@ -1590,17 +1561,68 @@ export default function FitnessPerformanceAnalysis({
                       </div>
                       <p className="text-xs mt-1 leading-relaxed opacity-90">{formStatus.desc}</p>
                     </div>
-                    {currentFitness.acwr > 1.5 && (
-                      <div className="flex items-center gap-2 bg-red-500/10 text-red-600 border border-red-500/20 px-3 py-2 rounded-xl text-xs font-bold max-w-sm">
+                    {currentFitness.acwr !== null && currentFitness.acwr > 1.5 && (
+                      <div className="flex items-center gap-2 bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 px-3 py-2 rounded-xl text-xs font-bold max-w-sm">
                         <AlertTriangle className="w-5 h-5 shrink-0" />
                         Achtung: ACWR über 1.5! Du steigerst die Belastung zu schnell. Erhöhtes Verletzungsrisiko!
                       </div>
                     )}
                   </div>
 
+                  {/* Transparent Data Quality & Sensor Coverage Strip */}
+                  {datasetQuality.totalActivities > 0 && (
+                    <div
+                      id="fitness-data-quality-strip"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                          <ShieldCheck className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span>Datenqualität &amp; Sensor-Basis</span>
+                        </div>
+                        <div className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Power: {datasetQuality.powerCount}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span>HF: {datasetQuality.hrCount}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span
+                            className={
+                              datasetQuality.estimatedSharePct >= 30
+                                ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                                : ''
+                            }
+                          >
+                            Geschätzt: {datasetQuality.estimatedCount} ({datasetQuality.estimatedSharePct}%)
+                          </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>Historie: {datasetQuality.historySpanDays} Tage</span>
+                        </div>
+                      </div>
+                      {datasetQuality.warnings.length > 0 && (
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                          {datasetQuality.warnings.map((w) => (
+                            <div
+                              key={w.id}
+                              className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed"
+                            >
+                              {w.severity === 'warning' ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                              ) : (
+                                <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              )}
+                              <span>
+                                <strong className="text-slate-800 dark:text-slate-100">{w.title}:</strong> {w.detail}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Graph */}
-                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4">
-                    <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider mb-4 flex items-center gap-1.5">
+                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-2xl p-4">
+                    <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-4 flex items-center gap-1.5">
                       <Calendar className="w-4 h-4 text-amber-500" />
                       Trainingsstress-Verlauf & Formkurve (CTL / ATL / TSB)
                     </h3>
@@ -1661,10 +1683,10 @@ export default function FitnessPerformanceAnalysis({
                   </div>
 
                   {/* TAB 1 - SECTION 2: Training Performance Development (Last 4 Weeks) */}
-                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4 md:p-6 space-y-6">
+                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-2xl p-4 md:p-6 space-y-6">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div>
-                        <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+                        <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1 flex items-center gap-1.5">
                           <Activity className="w-4 h-4 text-emerald-500" />
                           Trainingsleistung & Entwicklung (Letzte 4 Wochen)
                         </h3>
@@ -1712,7 +1734,7 @@ export default function FitnessPerformanceAnalysis({
                       <>
                         {/* Chart Container */}
                         <div className="h-72 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
+                          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                             <LineChart
                               data={performanceTrendData}
                               margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
@@ -1904,7 +1926,7 @@ export default function FitnessPerformanceAnalysis({
                         </div>
 
                         {/* Scientific Insights */}
-                        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900/50 border border-slate-150 dark:border-slate-800 text-[11px] leading-relaxed text-slate-600 dark:text-slate-350 flex items-start gap-3">
+                        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 flex items-start gap-3">
                           <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5 animate-spin-slow" />
                           <div>
                             <span className="font-extrabold text-slate-700 dark:text-white uppercase tracking-wider text-[9px] block mb-1">
@@ -1955,7 +1977,7 @@ export default function FitnessPerformanceAnalysis({
 
                   {/* Science explanation */}
                   <div className="bg-slate-50 dark:bg-slate-800/20 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400 space-y-2">
-                    <h4 className="font-extrabold text-slate-700 dark:text-slate-350 uppercase tracking-wide flex items-center gap-1.5 text-[10px]">
+                    <h4 className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wide flex items-center gap-1.5 text-[10px]">
                       <Info className="w-3.5 h-3.5 text-indigo-500" />
                       Hintergrund des Banister-Modells (Coggan-Algorithmus)
                     </h4>
@@ -1975,9 +1997,9 @@ export default function FitnessPerformanceAnalysis({
               {/* TAB 2: Power-Duration MMP Curve */}
               {activeTab === 'power' && (
                 <div className="space-y-6">
-                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-3xl p-4 md:p-6">
+                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800 rounded-2xl p-4 md:p-6">
                     <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
-                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-350 uppercase tracking-wider flex items-center gap-1.5">
+                      <h3 className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                         <Zap className="w-4 h-4 text-amber-500" />
                         {filterType === 'running' 
                           ? 'Running Power-Duration (MMP) - Stryd/Vance-Modell' 
@@ -2004,7 +2026,7 @@ export default function FitnessPerformanceAnalysis({
                     </p>
 
                     <div className="h-80 w-full mb-6">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <LineChart
                           data={allTimePowerCurve}
                           margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
@@ -2067,7 +2089,7 @@ export default function FitnessPerformanceAnalysis({
                   </div>
 
                   {/* Critical Power (CP) & W' Monod-Scherrer Model (GoldenCheetah / WKO5 Style) */}
-                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/60 dark:border-slate-800 rounded-3xl p-4 md:p-6 space-y-5">
+                  <div className="bg-slate-50 dark:bg-slate-800/30 border border-slate-200/60 dark:border-slate-800 rounded-2xl p-4 md:p-6 space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-8 h-8 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0">
@@ -2191,7 +2213,7 @@ export default function FitnessPerformanceAnalysis({
 
                   {/* Sport Science context */}
                   <div className="bg-slate-50 dark:bg-slate-800/20 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400 space-y-2">
-                    <h4 className="font-extrabold text-slate-700 dark:text-slate-350 uppercase tracking-wide flex items-center gap-1.5 text-[10px]">
+                    <h4 className="font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wide flex items-center gap-1.5 text-[10px]">
                       <Award className="w-3.5 h-3.5 text-amber-500" />
                       Athletenprofil & Trainingsimplikationen
                     </h4>
@@ -2231,7 +2253,7 @@ export default function FitnessPerformanceAnalysis({
                       </h3>
 
                       <div className="h-64 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
+                        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                           <BarChart
                             layout="vertical"
                             data={trainingZonesAggr.hrData}
@@ -2268,7 +2290,7 @@ export default function FitnessPerformanceAnalysis({
                       </h3>
 
                       <div className="h-64 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
+                        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                           <BarChart
                             layout="vertical"
                             data={trainingZonesAggr.pwrData}
@@ -2338,21 +2360,40 @@ export default function FitnessPerformanceAnalysis({
                   {/* List Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {filteredActivitiesList.map((act) => {
-                      const isCycling = isCyclingType(act.type, act.name);
+                      const sportLabel = act.isEBike
+                        ? '⚡ E-Bike'
+                        : act.sportCategory === 'cycling'
+                        ? '🚴 Radsport'
+                        : act.sportCategory === 'running'
+                        ? '🏃 Laufen'
+                        : 'Sonstige';
+                      const sportColorClass = act.isEBike
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : act.sportCategory === 'cycling'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : act.sportCategory === 'running'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400';
+                      const shortSource =
+                        act.loadSource === 'power'
+                          ? 'Power'
+                          : act.loadSource === 'hr'
+                          ? 'HF'
+                          : 'Geschätzt';
                       
                       return (
                         <div 
                           key={act.id}
                           onClick={() => setSelectedActivity(act)}
-                          className="bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-750 rounded-2xl p-4 shadow-sm hover:shadow-md hover:border-amber-500/30 transition-all cursor-pointer group flex flex-col justify-between h-44"
+                          className="bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700 rounded-2xl p-4 shadow-sm hover:shadow-md hover:border-amber-500/30 transition-all cursor-pointer group flex flex-col justify-between min-h-44"
                         >
                           <div>
-                            <div className="flex justify-between items-start gap-1">
-                              <span className="text-[10px] font-mono text-slate-400 font-bold">
+                            <div className="flex justify-between items-start gap-2">
+                              <span className="text-[10px] font-mono tabular-nums text-slate-400 font-bold">
                                 {new Date(act.date).toLocaleDateString('de-DE')}
                               </span>
-                              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md uppercase border ${isCycling ? 'bg-amber-500/5 text-amber-500 border-amber-500/10' : 'bg-emerald-500/5 text-emerald-500 border-emerald-500/10'}`}>
-                                {isCycling ? '🚴 Radsport' : '🏃 Laufen'}
+                              <span className={`text-[10px] font-bold uppercase tracking-wide ${sportColorClass}`}>
+                                {sportLabel}
                               </span>
                             </div>
                             
@@ -2368,24 +2409,27 @@ export default function FitnessPerformanceAnalysis({
 
                             {/* Mini metrics bar */}
                             <div className="grid grid-cols-3 gap-2 mt-4 text-center">
-                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1 rounded-lg">
+                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded-lg">
                                 <span className="block text-[8px] text-slate-400 uppercase font-bold">Distanz</span>
-                                <span className="text-xs font-black font-mono text-slate-700 dark:text-slate-300">{act.distance.toFixed(1)} km</span>
+                                <span className="text-xs font-black font-mono tabular-nums text-slate-700 dark:text-slate-300">{act.distance.toFixed(1)} km</span>
                               </div>
-                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1 rounded-lg">
+                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded-lg">
                                 <span className="block text-[8px] text-slate-400 uppercase font-bold">Dauer</span>
-                                <span className="text-xs font-black font-mono text-slate-700 dark:text-slate-300">
+                                <span className="text-xs font-black font-mono tabular-nums text-slate-700 dark:text-slate-300">
                                   {Math.floor(act.duration / 3600)}h {Math.floor((act.duration % 3600) / 60)}m
                                 </span>
                               </div>
-                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1 rounded-lg">
+                              <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded-lg">
                                 <span className="block text-[8px] text-slate-400 uppercase font-bold">Belastung</span>
-                                <span className="text-xs font-black font-mono text-amber-500">{act.tss} TSS</span>
+                                <span className="text-xs font-black font-mono tabular-nums text-amber-600 dark:text-amber-400 block">{act.tss} TSS</span>
+                                <span className={`block text-[9px] font-medium ${act.isEstimatedLoad ? 'text-amber-600/90 dark:text-amber-400/90' : 'text-slate-400'}`}>
+                                  {shortSource}
+                                </span>
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                          <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
                             <span>Wissenschaftlich analysieren</span>
                             <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
                           </div>
@@ -2614,7 +2658,7 @@ export default function FitnessPerformanceAnalysis({
                         </div>
 
                         <div className="h-72 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
+                          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                             <LineChart
                               data={activityPoints}
                               margin={{ top: 10, right: 10, left: -20, bottom: 0 }}

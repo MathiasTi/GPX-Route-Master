@@ -2441,7 +2441,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                   {textMarkers.map((m) => (
                     <div 
                       key={m.id}
-                      className="p-2 bg-slate-50 dark:bg-slate-900/60 hover:bg-slate-100/80 dark:hover:bg-slate-850 rounded-xl border border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-xs transition-all"
+                      className="p-2 bg-slate-50 dark:bg-slate-900/60 hover:bg-slate-100/80 dark:hover:bg-slate-800 rounded-xl border border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-xs transition-all"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs shrink-0">🏷️</span>

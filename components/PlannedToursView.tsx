@@ -32,7 +32,9 @@ import {
   Pencil,
   Link2,
   AlertCircle,
-  Scissors
+  Scissors,
+  Sparkles,
+  Archive
 } from 'lucide-react';
 import { GPXTrack, SurfaceSegment } from '../types';
 import { getApiUrl, apiFetch } from '../utils/api';
@@ -59,6 +61,11 @@ import {
   findMatchingExistingKomootTrack,
   getKomootSourceMeta
 } from '../utils/komootVersioning';
+import {
+  applyBatchTagMutation,
+  buildTracksGpxZipBytes,
+  cleanTrackGpsAndElevation
+} from '../utils/workspaceQoL';
 
 export interface PlannedTourMeta {
   id: string;
@@ -426,6 +433,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
   hydratedTracksRef.current = hydratedTracks;
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [loadingTrackId, setLoadingTrackId] = useState<string | null>(null);
@@ -493,6 +501,12 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
   const [refreshingTourId, setRefreshingTourId] = useState<string | null>(null);
   const [refreshingGroupKey, setRefreshingGroupKey] = useState<string | null>(null);
   const [groupRefreshProgress, setGroupRefreshProgress] = useState<{ done: number; total: number } | null>(null);
+  const [showBatchTagPanel, setShowBatchTagPanel] = useState(false);
+  const [batchAddTagsInput, setBatchAddTagsInput] = useState('');
+  const [batchRemoveTagsInput, setBatchRemoveTagsInput] = useState('');
+  const [isApplyingBatchTags, setIsApplyingBatchTags] = useState(false);
+  const [batchCleanProgress, setBatchCleanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [isExportingBatchZip, setIsExportingBatchZip] = useState(false);
 
   const gpxUploadInputRef = useRef<HTMLInputElement | null>(null);
   const urlImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -525,14 +539,18 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
 
   const fetchPlannedTours = useCallback(async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const [libRes, fullRes] = await Promise.all([
         apiFetch(getApiUrl('/api/library')),
         apiFetch(getApiUrl('/api/tracks'))
       ]);
 
-      const libData = await libRes.json();
-      const fullData = fullRes.ok ? await fullRes.json() : null;
+      if (!libRes.ok) {
+        throw new Error(`HTTP ${libRes.status}`);
+      }
+      const libData = await libRes.json().catch(() => null);
+      const fullData = fullRes.ok ? await fullRes.json().catch(() => null) : null;
 
       if (fullData?.success && Array.isArray(fullData.tracks)) {
         setHydratedTracks((prev) => {
@@ -546,13 +564,16 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
         });
       }
 
-      if (libData.success && Array.isArray(libData.tracks)) {
+      if (libData?.success && Array.isArray(libData.tracks)) {
         const plannedOnly: PlannedTourMeta[] = (libData.tracks as PlannedTourMeta[]).filter(isPlannedTourItem);
         setTours(plannedOnly);
         onLibraryCountChange?.(plannedOnly.length);
+      } else {
+        throw new Error(libData?.error || 'Ungültige Serverantwort');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Fehler beim Laden geplanter Touren:', err);
+      setLoadError(err?.message || 'Geplante Touren konnten nicht geladen werden.');
       showToast('Geplante Touren konnten nicht geladen werden.', 'error');
     } finally {
       setIsLoading(false);
@@ -1880,6 +1901,188 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
     await fetchPlannedTours();
   };
 
+  const selectedTourTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tour of tours) {
+      if (!selectedIds.has(tour.id)) continue;
+      for (const tg of tour.tags || []) {
+        const clean = String(tg || '').trim();
+        if (!clean) continue;
+        counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+  }, [tours, selectedIds]);
+
+  const handleBatchApplyTags = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const chosen = tours.filter((t) => selectedIds.has(t.id));
+    if (chosen.length === 0) return;
+
+    const addTags = batchAddTagsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const removeTags = batchRemoveTagsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (addTags.length === 0 && removeTags.length === 0) {
+      showToast('Bitte mindestens einen Tag zum Hinzufügen oder Entfernen angeben.', 'error');
+      return;
+    }
+
+    setIsApplyingBatchTags(true);
+    let updatedCount = 0;
+    const updatedMap = new Map<string, string[]>();
+    try {
+      for (const tour of chosen) {
+        const nextTags = applyBatchTagMutation(tour.tags || [], addTags, removeTags);
+        const res = await apiFetch(getApiUrl(`/api/library/${encodeURIComponent(tour.id)}`), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: tour.name,
+            description: tour.description || '',
+            tags: nextTags,
+            tourGroup: tour.tourGroup || '',
+            activityType: tour.activityType,
+            dateCreated: tour.dateCreated || undefined
+          })
+        });
+        const data = await res.json();
+        if (data?.success) {
+          updatedCount++;
+          updatedMap.set(tour.id, nextTags);
+        }
+      }
+
+      if (updatedMap.size > 0) {
+        setTours((prev) =>
+          prev.map((t) => (updatedMap.has(t.id) ? { ...t, tags: updatedMap.get(t.id)! } : t))
+        );
+      }
+      setBatchAddTagsInput('');
+      setBatchRemoveTagsInput('');
+      setShowBatchTagPanel(false);
+      showToast(`Tags für ${updatedCount} Tour(en) aktualisiert.`, 'success');
+    } catch {
+      showToast('Fehler beim Aktualisieren der Tags.', 'error');
+    } finally {
+      setIsApplyingBatchTags(false);
+    }
+  };
+
+  const handleBatchCleanGpsSelected = async () => {
+    const chosen = tours.filter((t) => selectedIds.has(t.id));
+    if (chosen.length === 0 || batchCleanProgress) return;
+
+    setBatchCleanProgress({ done: 0, total: chosen.length });
+    const cleanedTracks: GPXTrack[] = [];
+    let totalAnomaliesFixed = 0;
+    let totalAscentDelta = 0;
+
+    try {
+      for (let i = 0; i < chosen.length; i++) {
+        const meta = chosen[i];
+        const full = await resolveFullTrack(meta);
+        if (full && full.points && full.points.length >= 3) {
+          const res = cleanTrackGpsAndElevation(full, {
+            ftp,
+            userWeight,
+            estimatedSpeed,
+            strength: 'medium',
+          });
+          cleanedTracks.push(res.track);
+          totalAnomaliesFixed += res.anomaliesFixed;
+          totalAscentDelta += res.ascentAfter - res.ascentBefore;
+        }
+        setBatchCleanProgress({ done: i + 1, total: chosen.length });
+      }
+
+      if (cleanedTracks.length === 0) {
+        showToast('Ausgewählte Touren enthalten zu wenige GPS-Punkte.', 'error');
+        return;
+      }
+
+      const saveRes = await apiFetch(getApiUrl('/api/library/save-batch'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tracks: cleanedTracks })
+      });
+      const saveData = await saveRes.json();
+      if (!saveData?.success) {
+        showToast(saveData?.error || 'Speichern der bereinigten Strecken fehlgeschlagen.', 'error');
+        return;
+      }
+
+      setHydratedTracks((prev) => {
+        const next = { ...prev };
+        for (const tr of cleanedTracks) {
+          next[tr.id] = tr;
+        }
+        return next;
+      });
+      onSyncRefreshedTracksToWorkspace?.(cleanedTracks);
+      await fetchPlannedTours();
+
+      const deltaLabel = `${totalAscentDelta >= 0 ? '+' : ''}${Math.round(totalAscentDelta)} hm`;
+      showToast(
+        `${cleanedTracks.length} Tour(en) GPS- & Höhen-bereinigt (${totalAnomaliesFixed} Spikes · Δ ${deltaLabel}).`,
+        'success'
+      );
+    } catch {
+      showToast('Fehler bei der GPS-/Höhenbereinigung.', 'error');
+    } finally {
+      setBatchCleanProgress(null);
+    }
+  };
+
+  const handleBatchExportSelected = async () => {
+    const chosen = tours.filter((t) => selectedIds.has(t.id));
+    if (chosen.length === 0 || isExportingBatchZip) return;
+
+    setIsExportingBatchZip(true);
+    try {
+      const resolved: GPXTrack[] = [];
+      for (const meta of chosen) {
+        const full = await resolveFullTrack(meta);
+        if (full && full.points && full.points.length > 0) {
+          resolved.push(full);
+        }
+      }
+      if (resolved.length === 0) {
+        showToast('Keine exportierbaren GPX-Daten gefunden.', 'error');
+        return;
+      }
+
+      if (resolved.length === 1) {
+        downloadTrackAsGPX(resolved[0]);
+        showToast(`GPX "${resolved[0].name}" exportiert.`, 'success');
+      } else {
+        const zipBytes = buildTracksGpxZipBytes(resolved);
+        const blob = new Blob([zipBytes], { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        const dateTag = new Date().toISOString().slice(0, 10);
+        link.href = url;
+        link.setAttribute('download', `touren-export-${dateTag}.zip`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        showToast(`${resolved.length} Touren als ZIP-Archiv exportiert.`, 'success');
+      }
+    } catch {
+      showToast('GPX-/ZIP-Export fehlgeschlagen.', 'error');
+    } finally {
+      setIsExportingBatchZip(false);
+    }
+  };
+
   const allVisibleSelected =
     filteredAndSortedTours.length > 0 &&
     filteredAndSortedTours.every((t) => selectedIds.has(t.id));
@@ -2567,6 +2770,58 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 )}
               </div>
 
+              {/* Batch Tagging Toggle */}
+              <button
+                type="button"
+                onClick={() => setShowBatchTagPanel((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  showBatchTagPanel
+                    ? 'bg-white text-emerald-950 border-white'
+                    : 'bg-emerald-800/80 hover:bg-emerald-700 text-white border-emerald-600/60'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>Tags</span>
+              </button>
+
+              {/* Batch GPS & Elevation Cleanup */}
+              <button
+                type="button"
+                onClick={() => void handleBatchCleanGpsSelected()}
+                disabled={Boolean(batchCleanProgress)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-800/80 hover:bg-emerald-700 disabled:opacity-60 text-white border border-emerald-600/60 transition-colors cursor-pointer"
+                title="GPS-Ausreißer reparieren und Höhenprofil für alle ausgewählten Touren glätten"
+              >
+                {batchCleanProgress ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span className="font-mono tabular-nums">
+                  {batchCleanProgress
+                    ? `Bereinige ${batchCleanProgress.done}/${batchCleanProgress.total}…`
+                    : 'GPS bereinigen'}
+                </span>
+              </button>
+
+              {/* Batch GPX / ZIP Export */}
+              <button
+                type="button"
+                onClick={() => void handleBatchExportSelected()}
+                disabled={isExportingBatchZip}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-800/80 hover:bg-emerald-700 disabled:opacity-60 text-white border border-emerald-600/60 transition-colors cursor-pointer"
+                title="Ausgewählte Touren als GPX oder ZIP-Archiv herunterladen"
+              >
+                {isExportingBatchZip ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : selectedIds.size >= 2 ? (
+                  <Archive className="w-3.5 h-3.5" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{selectedIds.size >= 2 ? `ZIP Export (${selectedIds.size})` : 'GPX Export'}</span>
+              </button>
+
               {selectedIds.size === 2 && onCompareTwoToursOnMap && (
                 <button
                   type="button"
@@ -2574,7 +2829,17 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-orange-500 hover:bg-orange-600 text-white shadow-sm transition-colors cursor-pointer"
                 >
                   <GitCompare className="w-3.5 h-3.5" />
-                  <span>2 Touren auf Karte vergleichen</span>
+                  <span>2 Touren vergleichen</span>
+                </button>
+              )}
+              {selectedIds.size >= 3 && selectedIds.size <= 4 && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenSelectedBatch(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-orange-500 hover:bg-orange-600 text-white shadow-sm transition-colors cursor-pointer"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  <span>{selectedIds.size} Touren vergleichen</span>
                 </button>
               )}
               <button
@@ -2583,7 +2848,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-emerald-950 hover:bg-emerald-50 transition-colors cursor-pointer"
               >
                 <Compass className="w-3.5 h-3.5" />
-                <span>Nur Auswahl auf Karte öffnen</span>
+                <span>Auf Karte öffnen</span>
               </button>
               <button
                 type="button"
@@ -2591,7 +2856,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Zu Workspace hinzufügen</span>
+                <span>+ Workspace</span>
               </button>
               {confirmBulkDelete ? (
                 <div className="inline-flex items-center gap-1.5 bg-rose-700 px-2.5 py-1 rounded-lg text-xs">
@@ -2626,6 +2891,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 onClick={() => {
                   setSelectedIds(new Set());
                   setConfirmBulkDelete(false);
+                  setShowBatchTagPanel(false);
                 }}
                 className="px-2 py-1 text-xs text-emerald-200 hover:text-white cursor-pointer"
               >
@@ -2633,6 +2899,76 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
               </button>
             </div>
           </div>
+
+          {showBatchTagPanel && (
+            <form
+              onSubmit={(e) => void handleBatchApplyTags(e)}
+              className="max-w-7xl mx-auto mt-2.5 pt-2.5 border-t border-emerald-700/60 flex flex-wrap items-center gap-2 text-xs"
+            >
+              <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                <span className="text-emerald-200 font-semibold shrink-0">+ Hinzufügen:</span>
+                <input
+                  type="text"
+                  value={batchAddTagsInput}
+                  onChange={(e) => setBatchAddTagsInput(e.target.value)}
+                  placeholder="z.B. Alpen, Gravel, 2026"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white text-slate-900 text-xs font-medium focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                <span className="text-emerald-200 font-semibold shrink-0">− Entfernen:</span>
+                <input
+                  type="text"
+                  value={batchRemoveTagsInput}
+                  onChange={(e) => setBatchRemoveTagsInput(e.target.value)}
+                  placeholder="Kommagetrennt..."
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white text-slate-900 text-xs font-medium focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isApplyingBatchTags}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold cursor-pointer"
+              >
+                {isApplyingBatchTags ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>Anwenden</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBatchTagPanel(false)}
+                className="px-2 py-1 text-emerald-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+
+              {selectedTourTags.length > 0 && (
+                <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                  <span className="text-emerald-200/80 font-medium">
+                    Vorhandene Tags (Klick zum Entfernen):
+                  </span>
+                  {selectedTourTags.slice(0, 12).map((tg) => (
+                    <button
+                      key={tg}
+                      type="button"
+                      onClick={() =>
+                        setBatchRemoveTagsInput((prev) => {
+                          const list = prev
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          if (list.some((x) => x.toLowerCase() === tg.toLowerCase())) return prev;
+                          return [...list, tg].join(', ');
+                        })
+                      }
+                      className="px-2 py-0.5 rounded-md bg-emerald-800 hover:bg-rose-700 text-emerald-100 border border-emerald-600/60 font-medium transition-colors cursor-pointer"
+                    >
+                      − {tg}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
+          )}
         </div>
       )}
 
@@ -2640,7 +2976,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
         <div className="max-w-7xl mx-auto">
           {isLoading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Lade geplante Touren">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div
                   key={idx}
@@ -2648,13 +2984,35 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 />
               ))}
             </div>
+          ) : loadError && tours.length === 0 ? (
+            <div role="alert" className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-800/70 p-8 sm:p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto border border-rose-200/70 dark:border-rose-900/50">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Geplante Touren konnten nicht geladen werden
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {loadError}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchPlannedTours()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Erneut laden</span>
+              </button>
+            </div>
           ) : filteredAndSortedTours.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 sm:p-10 text-center space-y-4 max-w-xl mx-auto mt-6">
               <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                 <Compass className="w-7 h-7" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
                   {tours.length === 0 ? 'Noch keine geplanten Touren gespeichert' : 'Keine passenden Touren gefunden'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -2667,7 +3025,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                 <button
                   type="button"
                   onClick={() => gpxUploadInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   GPX-Tour importieren
@@ -2683,7 +3041,7 @@ export const PlannedToursView: React.FC<PlannedToursViewProps> = ({
                       setAscentFilter('all');
                       setActiveCollection('all');
                     }}
-                    className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                   >
                     Filter zurücksetzen
                   </button>

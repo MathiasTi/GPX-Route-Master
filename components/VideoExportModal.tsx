@@ -2137,13 +2137,16 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
           {/* Studio Modal Container */}
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="3D-Überflug-Video-Studio"
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
-            className="relative bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-6xl max-h-[calc(100dvh-1rem)] sm:max-h-[92vh] overflow-y-auto flex flex-col p-4 sm:p-6 cursor-default"
+            className="relative bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-6xl max-h-[calc(100dvh-1rem)] sm:max-h-[92vh] overflow-y-auto flex flex-col p-4 sm:p-6 cursor-default"
           >
             {/* Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800 gap-3">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-slate-800 gap-3">
               <div className="min-w-0 flex-1 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-orange-500/20 shrink-0">
                   <Film size={20} />
@@ -2445,7 +2448,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                               className={`py-1 px-1 rounded-lg border text-[9px] font-extrabold text-center transition-all cursor-pointer ${
                                 Math.abs(terrainExaggeration - pre.val) < 0.15
                                   ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-750'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
                               {pre.label}
@@ -2726,7 +2729,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                               className={`py-1.5 px-2 rounded-lg border text-[10px] font-extrabold transition-all cursor-pointer ${
                                 mapStyle === st.id
                                   ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-750'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
                               {st.label}
@@ -2766,7 +2769,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                       </div>
 
                       {/* Video Resolution & Framerate */}
-                      <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-750">
+                      <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-700">
                         <div className="flex items-center justify-between">
                           <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
                             Export-Auflösung & Framerate
@@ -2794,7 +2797,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                               className={`py-1.5 px-2 rounded-lg border text-center transition-all cursor-pointer ${
                                 resolution === res.id
                                   ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-750'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
                               <div className="text-[10px] font-extrabold">{res.label}</div>
@@ -2837,7 +2840,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                       </div>
 
                       {/* Visual & Atmosphere Effects */}
-                      <div className="space-y-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-750">
+                      <div className="space-y-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-700">
                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
                           Cinematische Effekte & Pro-Broadcast HUD
                         </label>

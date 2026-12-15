@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Clock, Scissors, Combine, MapPin, AlertCircle, CheckCircle2, Sliders, ChevronRight, Zap, Info, ArrowRight } from 'lucide-react';
 import { GPXTrack, TimeGap } from '../types';
@@ -107,6 +107,15 @@ export const TimeGapAnalysisModal: React.FC<TimeGapAnalysisModalProps> = ({
     };
   }, [allGaps]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
@@ -116,6 +125,9 @@ export const TimeGapAnalysisModal: React.FC<TimeGapAnalysisModalProps> = ({
         className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4 md:p-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-slate-950/70 backdrop-blur-md cursor-pointer"
       >
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Zeitlücken-Analyse"
           onClick={(e) => e.stopPropagation()}
           initial={{ opacity: 0, scale: 0.96, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}

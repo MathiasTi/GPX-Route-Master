@@ -357,7 +357,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ 
                     return (
                       <kbd
                         key={kIdx}
-                        className="inline-flex items-center justify-center min-w-[28px] h-7 px-2 bg-gradient-to-b from-white to-slate-100 dark:from-slate-800 dark:to-slate-850 text-slate-800 dark:text-slate-100 font-mono text-xs font-black rounded-lg border border-slate-300 dark:border-slate-700 shadow-2xs shadow-slate-200/60 dark:shadow-none select-none"
+                        className="inline-flex items-center justify-center min-w-[28px] h-7 px-2 bg-gradient-to-b from-white to-slate-100 dark:from-slate-800 dark:to-slate-900 text-slate-800 dark:text-slate-100 font-mono text-xs font-black rounded-lg border border-slate-300 dark:border-slate-700 shadow-2xs shadow-slate-200/60 dark:shadow-none select-none"
                       >
                         {key}
                       </kbd>

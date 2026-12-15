@@ -385,7 +385,7 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
                 {/* Progression Chart */}
                 {activePrBenchmark.progression.length >= 2 ? (
                   <div className="h-40 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <LineChart
                         data={activePrBenchmark.progression}
                         margin={{ top: 6, right: 10, left: 0, bottom: 2 }}
@@ -562,7 +562,7 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
 
                 {/* Trend Chart */}
                 <div className="h-44 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                     <LineChart data={clusterChartData} margin={{ top: 6, right: 12, left: 0, bottom: 2 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                       <XAxis
@@ -949,7 +949,7 @@ export const PrAndHausrundenTab: React.FC<PrAndHausrundenTabProps> = ({
                     </div>
 
                     <div className="h-56 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <LineChart data={comparison.series} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                           <XAxis

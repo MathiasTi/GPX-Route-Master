@@ -3308,7 +3308,7 @@ const Map: React.FC<MapProps> = ({
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-normal font-medium bg-slate-50 dark:bg-slate-900/50 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800/50">
                     {poi.details}
                   </p>
-                  <div className="text-[8px] text-slate-450 font-mono text-right pt-0.5">
+                  <div className="text-[8px] text-slate-500 font-mono text-right pt-0.5">
                     {poi.lat.toFixed(5)}, {poi.lng.toFixed(5)}
                   </div>
                 </div>
@@ -3332,13 +3332,13 @@ const Map: React.FC<MapProps> = ({
                 className="p-1.5 w-44 space-y-2 text-xs"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="font-bold text-slate-850 dark:text-slate-100 leading-tight">Neue Notiz erstellen</div>
+                <div className="font-bold text-slate-900 dark:text-slate-100 leading-tight">Neue Notiz erstellen</div>
                 <div className="space-y-1">
                   <input
                     id="pending-marker-input"
                     type="text"
                     placeholder="z.B. Sprint, Verpflegung"
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-250 dark:border-slate-800 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-850 outline-none"
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-indigo-500"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         const val = (e.target as HTMLInputElement).value.trim();
@@ -3420,7 +3420,7 @@ const Map: React.FC<MapProps> = ({
                   </button>
                   <button
                     onClick={() => setPendingMarker(null)}
-                    className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-605 font-bold py-1 rounded text-[10px] text-center"
+                    className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-1 rounded text-[10px] text-center"
                   >
                     Abbrechen
                   </button>
@@ -4258,23 +4258,23 @@ const Map: React.FC<MapProps> = ({
                   <>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#3b82f6" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">KB: &lt; {effectiveZones[0].max} bpm</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">KB: &lt; {effectiveZones[0].max} bpm</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#10b981" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">GA1: {effectiveZones[1].min}-{effectiveZones[1].max} bpm</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">GA1: {effectiveZones[1].min}-{effectiveZones[1].max} bpm</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#eab308" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">GA2: {effectiveZones[2].min}-{effectiveZones[2].max} bpm</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">GA2: {effectiveZones[2].min}-{effectiveZones[2].max} bpm</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#f97316" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">EB: {effectiveZones[3].min}-{effectiveZones[3].max} bpm</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">EB: {effectiveZones[3].min}-{effectiveZones[3].max} bpm</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#ef4444" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">SB: &gt; {effectiveZones[4].min} bpm</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">SB: &gt; {effectiveZones[4].min} bpm</span>
                     </div>
                   </>
                 );
@@ -4283,23 +4283,23 @@ const Map: React.FC<MapProps> = ({
                   <>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#3b82f6" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">KB: &lt; {Math.round(0.55 * ftp)} W</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">KB: &lt; {Math.round(0.55 * ftp)} W</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#10b981" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">GA1: {Math.round(0.55 * ftp)}-{Math.round(0.75 * ftp)} W</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">GA1: {Math.round(0.55 * ftp)}-{Math.round(0.75 * ftp)} W</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#eab308" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">GA2: {Math.round(0.75 * ftp)}-{Math.round(0.90 * ftp)} W</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">GA2: {Math.round(0.75 * ftp)}-{Math.round(0.90 * ftp)} W</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#f97316" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">EB: {Math.round(0.90 * ftp)}-{Math.round(1.05 * ftp)} W</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">EB: {Math.round(0.90 * ftp)}-{Math.round(1.05 * ftp)} W</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#ef4444" }}></span>
-                      <span className="font-bold text-slate-700 dark:text-slate-350">SB: &gt; {Math.round(1.05 * ftp)} W</span>
+                      <span className="font-bold text-slate-700 dark:text-slate-300">SB: &gt; {Math.round(1.05 * ftp)} W</span>
                     </div>
                   </>
                 );
@@ -4310,23 +4310,23 @@ const Map: React.FC<MapProps> = ({
                     <>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#ef4444" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Sehr schnell: &lt; 4:00 min/km</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Sehr schnell: &lt; 4:00 min/km</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#f97316" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Schnell: 4:00-5:00 min/km</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Schnell: 4:00-5:00 min/km</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#eab308" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Moderat: 5:00-6:00 min/km</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Moderat: 5:00-6:00 min/km</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#10b981" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Locker: 6:00-7:00 min/km</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Locker: 6:00-7:00 min/km</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#3b82f6" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Sehr locker: &gt; 7:00 min/km</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Sehr locker: &gt; 7:00 min/km</span>
                       </div>
                     </>
                   );
@@ -4335,23 +4335,23 @@ const Map: React.FC<MapProps> = ({
                     <>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#ef4444" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Sehr schnell: &gt; 35 km/h</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Sehr schnell: &gt; 35 km/h</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#f97316" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Schnell: 30-35 km/h</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Schnell: 30-35 km/h</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#eab308" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Moderat: 25-30 km/h</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Moderat: 25-30 km/h</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#10b981" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Locker: 20-25 km/h</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Locker: 20-25 km/h</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4.5 h-2 rounded-sm shrink-0 border border-black/10" style={{ backgroundColor: "#3b82f6" }}></span>
-                        <span className="font-bold text-slate-700 dark:text-slate-350">Sehr locker: &lt; 20 km/h</span>
+                        <span className="font-bold text-slate-700 dark:text-slate-300">Sehr locker: &lt; 20 km/h</span>
                       </div>
                     </>
                   );
@@ -4812,7 +4812,7 @@ const Map: React.FC<MapProps> = ({
                 setIsStatsCollapsed(false);
                 setRecenterTrigger(prev => prev + 1);
               }}
-              className="flex items-center gap-2 px-3 py-2 text-xs font-bold text-slate-750 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-850 cursor-pointer transition-colors min-h-[44px] touch-manipulation"
+              className="flex items-center gap-2 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors min-h-[44px] touch-manipulation"
               title="Statistiken ausklappen und Aktivität zentrieren"
             >
               <div className="w-2.5 h-2.5 rounded-full shrink-0 shadow-xs" style={{ backgroundColor: activeTrack.color || '#3b82f6' }} />
@@ -4834,7 +4834,7 @@ const Map: React.FC<MapProps> = ({
               <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-2 mb-2.5">
                 <div 
                   onClick={() => setRecenterTrigger(prev => prev + 1)}
-                  className="flex items-center gap-2 truncate cursor-pointer hover:opacity-85 active:scale-[0.98] transition-all bg-slate-50/70 hover:bg-slate-105 dark:bg-slate-800/45 dark:hover:bg-slate-800 px-2 py-1 rounded-lg border border-slate-100 dark:border-slate-800/80"
+                  className="flex items-center gap-2 truncate cursor-pointer hover:opacity-85 active:scale-[0.98] transition-all bg-slate-50/70 hover:bg-slate-100 dark:bg-slate-800/45 dark:hover:bg-slate-800 px-2 py-1 rounded-lg border border-slate-100 dark:border-slate-800/80"
                   title="Aktivität auf Karte zentrieren"
                 >
                   <div className="w-3 h-3 rounded-full shrink-0 shadow-sm" style={{ backgroundColor: activeTrack.color || '#3b82f6' }} />
@@ -4850,7 +4850,7 @@ const Map: React.FC<MapProps> = ({
                 </div>
                 <button
                   onClick={() => setIsStatsCollapsed(true)}
-                  className="text-slate-400 hover:text-slate-650 dark:hover:text-slate-200 cursor-pointer p-0.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-0.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                   title="Statistiken minimieren"
                 >
                   <ChevronUp className="w-4 h-4" />
@@ -4905,10 +4905,10 @@ const Map: React.FC<MapProps> = ({
 
                 {/* Estimated Moving Time Key Metric */}
                 <div className="bg-indigo-500/[0.04] dark:bg-indigo-950/[0.08] border border-indigo-100/30 dark:border-indigo-900/15 rounded-lg p-2 flex flex-col items-center text-center">
-                  <span className="text-[9px] text-indigo-600 dark:text-indigo-450 font-bold uppercase tracking-wider mb-0.5 flex items-center gap-0.5">
+                  <span className="text-[9px] text-indigo-600 dark:text-indigo-400 font-bold uppercase tracking-wider mb-0.5 flex items-center gap-0.5">
                     <Clock className="w-2.5 h-2.5 shrink-0" /> Zeit (ca.)
                   </span>
-                  <span className="font-extrabold text-[10px] sm:text-[11px] text-indigo-750 dark:text-indigo-400 font-mono">
+                  <span className="font-extrabold text-[10px] sm:text-[11px] text-indigo-700 dark:text-indigo-400 font-mono">
                     {formatDurationText(movingTimeSecs)}
                   </span>
                 </div>

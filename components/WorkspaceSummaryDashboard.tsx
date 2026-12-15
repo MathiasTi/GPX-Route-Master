@@ -410,7 +410,7 @@ export const WorkspaceSummaryDashboard: React.FC<WorkspaceSummaryDashboardProps>
                   <span className="text-[9.5px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-tight flex items-center gap-1">
                     <Navigation className="w-3 h-3" /> Distanz
                   </span>
-                  <span className="font-mono font-black text-sm text-slate-850 dark:text-slate-100 mt-1">
+                  <span className="font-mono font-black text-sm text-slate-900 dark:text-slate-100 mt-1">
                     {stats.totalDistanceKm.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
                     <span className="text-[10px] font-bold ml-0.5 text-slate-400">km</span>
                   </span>
@@ -484,7 +484,7 @@ export const WorkspaceSummaryDashboard: React.FC<WorkspaceSummaryDashboardProps>
 
               {/* Sport Modality Subtotals (Cycling vs Running) */}
               {stats.sportStats && (stats.sportStats.cycling.count > 0 && stats.sportStats.running.count > 0) ? (
-                <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-850/60 border border-slate-200/60 dark:border-slate-800 space-y-1.5">
+                <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-900/60 border border-slate-200/60 dark:border-slate-800 space-y-1.5">
                   <div className="flex justify-between items-center text-[9px] font-black uppercase tracking-wider text-slate-400">
                     <span>Sportarten-Aufteilung</span>
                     <span className="font-mono text-indigo-600 dark:text-indigo-400">Multisport</span>

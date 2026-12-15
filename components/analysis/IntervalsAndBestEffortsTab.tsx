@@ -229,7 +229,7 @@ export const IntervalsAndBestEffortsTab: React.FC<IntervalsAndBestEffortsTabProp
                 </span>
               </div>
               <div className="h-44 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   {isRunningPaceChart ? (
                     <LineChart data={repChartData} margin={{ top: 8, right: 12, left: 0, bottom: 2 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />

@@ -546,10 +546,10 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                         handleLoadTrack(track.id);
                       }
                     }}
-                    className="flex items-center justify-between p-2 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950 border border-slate-100 dark:border-slate-850 rounded-lg cursor-pointer transition-all gap-2"
+                    className="flex items-center justify-between p-2 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950 border border-slate-100 dark:border-slate-800 rounded-lg cursor-pointer transition-all gap-2"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-black text-slate-750 dark:text-slate-200 truncate" title={track.name}>
+                      <div className="text-xs font-black text-slate-700 dark:text-slate-200 truncate" title={track.name}>
                         {track.name}
                       </div>
                       <div className="flex items-center gap-1 text-[9px] text-slate-400 dark:text-slate-500 mt-0.5 font-bold">
@@ -575,7 +575,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
               </div>
             </div>
           ) : (
-            <div className="text-[10px] text-slate-400 dark:text-slate-505 font-medium bg-slate-150/40 dark:bg-slate-950/20 p-2 rounded-lg border border-dashed border-slate-200/40 dark:border-slate-800 text-center leading-normal">
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 font-medium bg-slate-100/40 dark:bg-slate-950/20 p-2 rounded-lg border border-dashed border-slate-200/40 dark:border-slate-800 text-center leading-normal">
               Keine Routen kreuzen diesen Bereich.
             </div>
           )}
@@ -589,8 +589,8 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
           onClick={() => { setSourceFilter('all'); }}
           className={`flex-1 py-1.5 text-xs font-black transition-all rounded-lg text-center cursor-pointer ${
             sourceFilter === 'all'
-              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-150 shadow-2xs'
-              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-350'
+              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs'
+              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
           }`}
         >
           🗂️ Alle ({tracks.length})
@@ -601,7 +601,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
           className={`flex-1 py-1.5 text-xs font-black transition-all rounded-lg text-center cursor-pointer ${
             sourceFilter === 'gpx'
               ? 'bg-blue-50/70 dark:bg-blue-950/45 text-blue-700 dark:text-blue-400 border border-blue-200/40 dark:border-blue-900/50 font-extrabold shadow-xs'
-              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-350'
+              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
           }`}
         >
           📁 GPX ({tracks.filter(t => !t.isGarminActivity).length})
@@ -612,7 +612,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
           className={`flex-1 py-1.5 text-xs font-black transition-all rounded-lg text-center cursor-pointer ${
             sourceFilter === 'garmin'
               ? 'bg-orange-50/70 dark:bg-orange-950/45 text-orange-700 dark:text-orange-400 border border-orange-200/40 dark:border-orange-900/50 font-extrabold shadow-xs'
-              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-350'
+              : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
           }`}
         >
           ⌚ Garmin ({tracks.filter(t => t.isGarminActivity).length})
@@ -627,7 +627,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
             placeholder="Suchen nach Name, Beschreibung, Tags, Ort..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs font-semibold text-slate-850 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-sans"
+            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-sans"
           />
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           {searchQuery && (
@@ -647,8 +647,8 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
             onClick={() => setActivityFilter('all')}
             className={`flex-1 text-center py-1 rounded text-[10px] font-extrabold transition-all cursor-pointer ${
               activityFilter === 'all'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-150 shadow-sm'
-                : 'text-slate-500 hover:text-slate-750 dark:hover:text-slate-300'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
             Alle Typen
@@ -658,8 +658,8 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
             onClick={() => setActivityFilter('cycling')}
             className={`flex-1 text-center py-1 rounded text-[10px] font-extrabold transition-all cursor-pointer ${
               activityFilter === 'cycling'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-150 shadow-sm'
-                : 'text-slate-500 hover:text-slate-750 dark:hover:text-slate-300'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
             🚴 Rad
@@ -669,8 +669,8 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
             onClick={() => setActivityFilter('running')}
             className={`flex-1 text-center py-1 rounded text-[10px] font-extrabold transition-all cursor-pointer ${
               activityFilter === 'running'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-150 shadow-sm'
-                : 'text-slate-500 hover:text-slate-750 dark:hover:text-slate-300'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
             🏃 Lauf
@@ -741,31 +741,65 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
       {/* Library Tracks Listing Container */}
       <div className="flex-1 overflow-y-auto pr-0.5 space-y-2.5 min-h-0 relative">
         {isLoading && filteredTracks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-14 space-y-2">
-            <RefreshCw className="w-6 h-6 text-blue-500 animate-spin" />
-            <p className="text-[11px] text-slate-500 font-medium">Lade Bibliothek...</p>
+          <div className="space-y-2.5 py-2" aria-busy="true" aria-label="Lade Bibliothek">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 animate-pulse">
+                <div className="flex justify-between items-center gap-2">
+                  <div className="h-3.5 w-36 bg-slate-200 dark:bg-slate-800 rounded" />
+                  <div className="h-4 w-12 bg-slate-200 dark:bg-slate-800 rounded" />
+                </div>
+                <div className="flex gap-2">
+                  <div className="h-2.5 w-14 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                  <div className="h-2.5 w-14 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                  <div className="h-2.5 w-14 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                </div>
+              </div>
+            ))}
           </div>
         ) : error ? (
-          <div className="text-center py-10 px-4 bg-red-50/50 border border-red-100 rounded-xl space-y-1">
-            <p className="text-xs text-red-650 font-bold">Fehler</p>
-            <p className="text-[10px] text-slate-500">{error}</p>
+          <div role="alert" className="text-center py-8 px-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-xl space-y-2.5">
+            <p className="text-xs text-rose-700 dark:text-rose-300 font-bold">Bibliothek konnte nicht geladen werden</p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">{error}</p>
+            <button
+              type="button"
+              onClick={() => fetchUnifiedLibrary()}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Erneut laden</span>
+            </button>
           </div>
         ) : filteredTracks.length === 0 ? (
-          <div className="text-center py-12 px-4 bg-slate-50/50 dark:bg-slate-950/35 border border-dashed border-slate-200 dark:border-slate-800/80 rounded-xl space-y-3">
-            <Compass className="w-7 h-7 text-indigo-400 mx-auto" />
+          <div className="text-center py-10 px-4 bg-slate-50/70 dark:bg-slate-950/40 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
+            <Compass className="w-7 h-7 text-indigo-500 dark:text-indigo-400 mx-auto" />
             <div className="space-y-1">
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-200">Keine Routen oder Aktivitäten gefunden</p>
-              <p className="text-[10px] text-slate-400 max-w-xs mx-auto leading-relaxed">
-                Importiere eigene GPX-Dateien über die Seitenleiste oder speichere geöffnete Workspace-Aktivitäten dauerhaft in der Bibliothek.
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Keine Routen oder Aktivitäten gefunden</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xs mx-auto leading-relaxed">
+                {(searchQuery || activityFilter !== 'all' || sourceFilter !== 'all')
+                  ? 'Deine aktuellen Such- oder Typfilter blenden alle Einträge aus.'
+                  : 'Importiere eigene GPX-Dateien über die Seitenleiste oder speichere geöffnete Workspace-Aktivitäten dauerhaft in der Bibliothek.'}
               </p>
             </div>
             <div className="flex flex-col gap-2 pt-1 max-w-xs mx-auto">
+              {(searchQuery || activityFilter !== 'all' || sourceFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setActivityFilter('all');
+                    setSourceFilter('all');
+                  }}
+                  className="w-full min-h-[38px] flex items-center justify-center gap-1.5 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <span>Filter zurücksetzen</span>
+                </button>
+              )}
               {workspaceTracks && workspaceTracks.length > 0 && (
                 <button
                   type="button"
                   disabled={isSavingBatch}
                   onClick={handleSaveWorkspaceTracks}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[38px] flex items-center justify-center gap-1.5 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Check size={13} className={isSavingBatch ? "animate-spin" : ""} />
                   <span>Alle {workspaceTracks.length} Workspace-Touren sichern</span>
@@ -810,10 +844,10 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                 }}
                 className={`group relative flex flex-col gap-2 rounded-xl p-3 bg-white dark:bg-slate-900 border transition-all cursor-pointer text-left ${
                   isActive
-                    ? 'border-blue-550 dark:border-blue-400 ring-2 ring-blue-500/10 shadow-sm bg-blue-50/10 dark:bg-blue-950/20'
+                    ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-500/10 shadow-sm bg-blue-50/10 dark:bg-blue-950/20'
                     : isGarmin && isExpanded
-                    ? 'border-orange-550 dark:border-orange-400 ring-2 ring-orange-500/10 shadow-sm bg-orange-50/5 dark:bg-slate-950/20'
-                    : 'border-slate-100 dark:border-slate-800/60 hover:border-slate-250 dark:hover:border-slate-700 hover:bg-slate-50/40 dark:hover:bg-slate-850/20 shadow-2xs'
+                    ? 'border-orange-500 dark:border-orange-400 ring-2 ring-orange-500/10 shadow-sm bg-orange-50/5 dark:bg-slate-950/20'
+                    : 'border-slate-100 dark:border-slate-800/60 hover:border-slate-200 dark:hover:border-slate-700 hover:bg-slate-50/40 dark:hover:bg-slate-800/20 shadow-2xs'
                 }`}
                 title={isGarmin ? 'Klicken für Details, Doppelklick zum Laden' : 'Klicken zum Aktivieren'}
               >
@@ -828,7 +862,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                   </span>
                   
                   <span 
-                    className="font-bold text-xs text-slate-850 dark:text-slate-150 truncate flex-1 leading-tight" 
+                    className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate flex-1 leading-tight" 
                     title={track.name}
                   >
                     {track.name}
@@ -838,7 +872,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                   <span className={`text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded border leading-none shrink-0 ${
                     isGarmin
                       ? 'bg-orange-50/60 dark:bg-orange-950/30 text-orange-600 dark:text-orange-400 border-orange-100 dark:border-orange-900/30'
-                      : 'bg-blue-50/60 dark:bg-blue-950/30 text-blue-600 dark:text-blue-450 border-blue-100 dark:border-blue-900/30'
+                      : 'bg-blue-50/60 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border-blue-100 dark:border-blue-900/30'
                   }`}>
                     {isGarmin ? '⌚ Garmin' : '📁 GPX'}
                   </span>
@@ -883,25 +917,25 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
 
                 {/* Grid of Key Metrics */}
                 <div className="grid grid-cols-4 gap-1.5 pt-0.5 text-[9.5px] font-mono">
-                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-850/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
+                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-800/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
                     <span className="text-[7.5px] text-slate-400 dark:text-slate-500 font-sans font-semibold uppercase tracking-wider">Distanz</span>
                     <span className="font-extrabold text-slate-700 dark:text-slate-300">
                       {track.distance.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km
                     </span>
                   </div>
-                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-850/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
+                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-800/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
                     <span className="text-[7.5px] text-slate-400 dark:text-slate-500 font-sans font-semibold uppercase tracking-wider">Höhe</span>
                     <span className="font-extrabold text-slate-700 dark:text-slate-300">
                       +{Math.round(track.ascent)}m
                     </span>
                   </div>
-                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-850/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
+                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-800/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
                     <span className="text-[7.5px] text-slate-400 dark:text-slate-500 font-sans font-semibold uppercase tracking-wider">Zeit</span>
                     <span className="font-extrabold text-slate-700 dark:text-slate-300">
                       {formattedDuration}
                     </span>
                   </div>
-                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-850/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
+                  <div className="bg-slate-50/60 dark:bg-slate-950/30 border border-slate-100/40 dark:border-slate-800/40 rounded-lg p-1 flex flex-col items-center justify-center text-center">
                     {isGarmin ? (
                       <>
                         <span className="text-[7.5px] text-slate-400 dark:text-slate-500 font-sans font-semibold uppercase tracking-wider">Ø Puls</span>
@@ -929,7 +963,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                     {track.rawRecord?.description && (
                       <div className="space-y-0.5">
                         <p className="font-bold text-slate-700 dark:text-slate-300">📝 Beschreibung:</p>
-                        <p className="bg-slate-50 dark:bg-slate-950/30 p-2 rounded border border-slate-100 dark:border-slate-800 leading-normal italic text-slate-550 dark:text-slate-350">
+                        <p className="bg-slate-50 dark:bg-slate-950/30 p-2 rounded border border-slate-100 dark:border-slate-800 leading-normal italic text-slate-500 dark:text-slate-300">
                           {track.rawRecord.description}
                         </p>
                       </div>
@@ -963,7 +997,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                       track.tags.slice(0, 2).map((tg, idx) => (
                         <span
                           key={idx}
-                          className="text-[9px] font-bold font-sans bg-slate-50 dark:bg-slate-800/50 border border-slate-205 dark:border-slate-700/60 text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded-lg flex items-center gap-0.5 truncate"
+                          className="text-[9px] font-bold font-sans bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded-lg flex items-center gap-0.5 truncate"
                           title={tg}
                         >
                           <Tag size={8} className="text-slate-400 shrink-0" />
@@ -975,8 +1009,9 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
+                      type="button"
                       onClick={(e) => { 
                         e.stopPropagation(); 
                         if (isGarmin) {
@@ -985,30 +1020,34 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                           handleLoadTrack(track.id);
                         }
                       }}
-                      className={`p-1 px-2 bg-blue-550 hover:bg-blue-600 text-white rounded-lg transition-all text-[9.5px] font-bold flex items-center gap-1 cursor-pointer ${
-                        isGarmin ? 'bg-orange-600 hover:bg-orange-700' : 'bg-blue-555 hover:bg-blue-600'
+                      className={`min-h-[34px] sm:min-h-[28px] px-2.5 py-1 text-white rounded-lg transition-colors text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        isGarmin ? 'bg-orange-600 hover:bg-orange-700' : 'bg-blue-600 hover:bg-blue-700'
                       }`}
                       title="In Workspace laden / Aktivieren"
                     >
-                      <FolderOpen className="w-3 h-3 text-white" />
+                      <FolderOpen className="w-3.5 h-3.5 text-white shrink-0" />
                       <span>Laden</span>
                     </button>
 
                     {!isGarmin && (
                       <>
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); openEditMask(track); }}
-                          className="p-1 bg-slate-50 hover:bg-slate-100 active:bg-slate-150 dark:bg-slate-850 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-lg transition-all cursor-pointer border border-slate-205 dark:border-slate-750"
+                          aria-label="Metadaten bearbeiten"
+                          className="min-w-[34px] min-h-[34px] sm:min-w-[28px] sm:min-h-[28px] flex items-center justify-center bg-slate-50 hover:bg-slate-100 active:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition-colors cursor-pointer border border-slate-200 dark:border-slate-700"
                           title="Metadaten bearbeiten"
                         >
-                          <Edit2 className="w-3 h-3" />
+                          <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); setConfirmDelete({ id: track.id, name: track.name }); }}
-                          className="p-1 bg-red-50 hover:bg-red-100 dark:bg-rose-955/20 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 rounded-lg transition-all cursor-pointer border border-red-100 dark:border-rose-950/20"
+                          aria-label="Aus der Bibliothek löschen"
+                          className="min-w-[34px] min-h-[34px] sm:min-w-[28px] sm:min-h-[28px] flex items-center justify-center bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-lg transition-colors cursor-pointer border border-rose-200/70 dark:border-rose-900/40"
                           title="Aus der Bibliothek löschen"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </>
                     )}
@@ -1035,20 +1074,24 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
 
             {/* Editing Box */}
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Metadaten bearbeiten"
               initial={{ scale: 0.95, opacity: 0, y: 15 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 15 }}
-              className="relative w-full max-w-sm bg-white dark:bg-slate-955 border border-slate-200 dark:border-slate-900 rounded-2xl shadow-2xl p-5 overflow-hidden"
+              className="relative w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 overflow-hidden"
             >
-              <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100 dark:border-slate-900">
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                   <Edit2 className="w-4 h-4 text-blue-500" />
                   Metadaten bearbeiten
                 </h3>
                 <button
                   type="button"
                   onClick={() => setEditingTrack(null)}
-                  className="p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                  aria-label="Schließen"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1057,12 +1100,12 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
               <form onSubmit={handleSaveMetadata} className="space-y-4 text-left font-sans text-xs">
                 {/* File Title */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-450 uppercase tracking-widest">Routenname</label>
+                  <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Routenname</label>
                   <input
                     type="text"
                     value={editForm.name}
                     onChange={(e) => setEditForm(prev => ({ ...prev, name: e.target.value }))}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-855 px-3 py-2 rounded-lg text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 px-3 py-2 rounded-lg text-xs text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
                     placeholder="z.B. Sonntagsrunde Elberadweg"
                     required
                   />
@@ -1070,34 +1113,34 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
 
                 {/* Date Created */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-450 uppercase tracking-widest">Aktivitätsdatum</label>
+                  <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Aktivitätsdatum</label>
                   <input
                     type="date"
                     value={editForm.dateCreated}
                     onChange={(e) => setEditForm(prev => ({ ...prev, dateCreated: e.target.value }))}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-855 px-3 py-2 rounded-lg text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 px-3 py-2 rounded-lg text-xs text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
                   />
                 </div>
 
                 {/* Activity Type Toggle */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-450 uppercase tracking-widest block mb-1">Aktivitätstyp</label>
+                  <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block mb-1">Aktivitätstyp</label>
                   {editingTrack?.rawFileDetails?.fileType === 'fit' ? (
-                    <div className="p-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                    <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
                         {editForm.activityType === 'running' ? '🏃 Laufen' : '🚴 Radfahren'}
                       </span>
-                      <span className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">Aus FIT-Datei erkannt (gesperrt)</span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">Aus FIT-Datei erkannt (gesperrt)</span>
                     </div>
                   ) : (
                     <div className="flex gap-2">
                       <button
                         type="button"
                         onClick={() => setEditForm(prev => ({ ...prev, activityType: 'cycling' }))}
-                        className={`flex-1 py-2 px-3 border rounded-lg font-bold text-center flex items-center justify-center gap-1.5 transition-all ${
+                        className={`flex-1 min-h-[38px] py-2 px-3 border rounded-lg font-bold text-center flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                           editForm.activityType === 'cycling'
-                            ? 'bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-800/40 dark:text-indigo-400'
-                            : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-55'
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-700 dark:text-indigo-300'
+                            : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
                         🚴 Radfahren
@@ -1105,10 +1148,10 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditForm(prev => ({ ...prev, activityType: 'running' }))}
-                        className={`flex-1 py-2 px-3 border rounded-lg font-bold text-center flex items-center justify-center gap-1.5 transition-all ${
+                        className={`flex-1 min-h-[38px] py-2 px-3 border rounded-lg font-bold text-center flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                           editForm.activityType === 'running'
-                            ? 'bg-emerald-500/15 border-emerald-200 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-800/40 dark:text-emerald-400'
-                            : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-55'
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-700 dark:text-emerald-300'
+                            : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
                         🏃 Laufen
@@ -1119,43 +1162,43 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
 
                 {/* Description Textarea */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-450 uppercase tracking-widest block">Beschreibung / Notizen</label>
+                  <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block">Beschreibung / Notizen</label>
                   <textarea
                     rows={3}
                     value={editForm.description}
                     onChange={(e) => setEditForm(prev => ({ ...prev, description: e.target.value }))}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-855 px-3 py-2 rounded-lg text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20 resize-none"
+                    className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 px-3 py-2 rounded-lg text-xs text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20 resize-none"
                     placeholder="Notizen zur Straßenbeschaffenheit, Aussichtspunkten..."
                   />
                 </div>
 
                 {/* Tags */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-450 uppercase tracking-widest flex items-center gap-1">
+                  <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest flex items-center gap-1">
                     Tags <span className="text-[9px] text-slate-400 font-normal font-sans">(Kommagetrennt)</span>
                   </label>
                   <input
                     type="text"
                     value={editForm.tags}
                     onChange={(e) => setEditForm(prev => ({ ...prev, tags: e.target.value }))}
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-855 px-3 py-2 rounded-lg text-xs text-slate-800 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 px-3 py-2 rounded-lg text-xs text-slate-900 dark:text-slate-100 font-semibold focus:ring-2 focus:ring-blue-500/20"
                     placeholder="z.B. Feierabend, Bergig, Gruppe"
                   />
                 </div>
 
                 {/* Actions Block */}
-                <div className="flex gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-900">
+                <div className="flex gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => setEditingTrack(null)}
-                    className="flex-1 py-2 text-slate-500 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800/80 rounded-xl font-bold transition-all cursor-pointer text-center"
+                    className="flex-1 min-h-[40px] py-2 text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl font-bold transition-colors cursor-pointer text-center"
                   >
                     Abbrechen
                   </button>
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="flex-1 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold hover:shadow-md transition-all cursor-pointer text-center flex items-center justify-center gap-1"
+                    className="flex-1 min-h-[40px] py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition-colors cursor-pointer text-center flex items-center justify-center gap-1"
                   >
                     {isSaving ? (
                       <>
@@ -1202,20 +1245,20 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-2xl p-4 w-full shadow-2xl space-y-3.5 relative text-center"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 w-full shadow-2xl space-y-3.5 relative text-center"
             >
               <h3 className="text-xs font-black text-rose-600 dark:text-rose-400 flex items-center justify-center gap-1.5 uppercase tracking-wider">
                 <Trash2 className="w-4 h-4" />
                 Möchtest Du löschen?
               </h3>
-              <p className="text-[11px] font-semibold text-slate-655 dark:text-slate-300 leading-normal">
+              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-normal">
                 Soll die Route <span className="font-extrabold text-slate-800 dark:text-slate-100">"{confirmDelete.name}"</span> wirklich unwiderruflich aus der Bibliothek gelöscht werden?
               </p>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(null)}
-                  className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-850 dark:hover:bg-slate-800 rounded-lg text-[11px] font-extrabold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
+                  className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 rounded-lg text-[11px] font-extrabold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
                 >
                   Abbrechen
                 </button>
@@ -1240,13 +1283,13 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-2xl p-4 w-full shadow-2xl space-y-3.5 relative text-center"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 w-full shadow-2xl space-y-3.5 relative text-center"
             >
               <h3 className="text-xs font-black text-rose-600 dark:text-rose-400 flex items-center justify-center gap-1.5 uppercase tracking-wider">
                 <Trash2 className="w-4 h-4" />
                 Alle GPX-Dateien löschen?
               </h3>
-              <p className="text-[11px] font-semibold text-slate-655 dark:text-slate-300 leading-normal">
+              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-normal">
                 Möchtest Du wirklich <span className="font-extrabold text-rose-600 dark:text-rose-400">alle GPX-Dateien und Strecken</span> unwiderruflich aus der Bibliothek löschen?
               </p>
               <div className="flex gap-2">
@@ -1254,7 +1297,7 @@ export const TrackLibrary: React.FC<TrackLibraryProps> = ({
                   type="button"
                   disabled={isClearingAll}
                   onClick={() => setConfirmClearAll(false)}
-                  className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-850 dark:hover:bg-slate-800 rounded-lg text-[11px] font-extrabold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer disabled:opacity-50"
+                  className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 rounded-lg text-[11px] font-extrabold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer disabled:opacity-50"
                 >
                   Abbrechen
                 </button>

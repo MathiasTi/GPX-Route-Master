@@ -1,6 +1,14 @@
 import type { GPXTrack } from '../types';
+import { zipSync, strToU8 } from 'fflate';
 import { getKomootSourceMeta } from './komootVersioning';
-import { getPaceString } from './gpxUtils';
+import {
+  applyElevationFilterToTrack,
+  detectImpossibleGradientAnomalies,
+  ElevationFilterStrength,
+  exportToGPX,
+  getPaceString,
+  repairTrackGradientAnomalies,
+} from './gpxUtils';
 
 export type WorkspaceActivityFilter = 'all' | 'cycling' | 'running';
 export type WorkspaceSourceFilter = 'all' | 'komoot';
@@ -193,4 +201,121 @@ export function parseFreeNumberInput(
   }
   const factor = Math.pow(10, Math.max(0, Math.min(6, precision)));
   return Math.round(num * factor) / factor;
+}
+
+/**
+ * Applies batch tag additions and removals with case-insensitive deduplication
+ * while preserving original tag casing.
+ */
+export function applyBatchTagMutation(
+  existingTags: string[] = [],
+  addTags: string[] = [],
+  removeTags: string[] = []
+): string[] {
+  const removeSet = new Set(
+    removeTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of existingTags) {
+    const clean = String(raw || '').trim();
+    const key = clean.toLowerCase();
+    if (!clean || removeSet.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+
+  for (const raw of addTags) {
+    const clean = String(raw || '').trim();
+    const key = clean.toLowerCase();
+    if (!clean || removeSet.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+
+  return result;
+}
+
+export interface BatchCleanTrackResult {
+  track: GPXTrack;
+  ascentBefore: number;
+  ascentAfter: number;
+  anomaliesFixed: number;
+}
+
+/**
+ * Repairs impossible gradient spikes and applies medium distance-based elevation smoothing
+ * to a track, recalculating ascent, descent, climbs, and power stats.
+ */
+export function cleanTrackGpsAndElevation(
+  track: GPXTrack,
+  options: {
+    ftp?: number;
+    userWeight?: number;
+    estimatedSpeed?: number;
+    strength?: ElevationFilterStrength;
+  } = {}
+): BatchCleanTrackResult {
+  const ftp = options.ftp ?? 250;
+  const userWeight = options.userWeight ?? 75;
+  const estimatedSpeed = options.estimatedSpeed ?? 22;
+  const strength = options.strength ?? 'medium';
+  const ascentBefore = Math.round(track.ascent || 0);
+
+  if (!track.points || track.points.length < 3) {
+    return {
+      track,
+      ascentBefore,
+      ascentAfter: ascentBefore,
+      anomaliesFixed: 0,
+    };
+  }
+
+  const anomaliesFixed = detectImpossibleGradientAnomalies(track.points).length;
+  const repaired = repairTrackGradientAnomalies(track, ftp, userWeight, estimatedSpeed);
+  const cleaned = applyElevationFilterToTrack(repaired, strength, ftp, userWeight, estimatedSpeed);
+
+  return {
+    track: cleaned,
+    ascentBefore,
+    ascentAfter: Math.round(cleaned.ascent || 0),
+    anomaliesFixed,
+  };
+}
+
+function sanitizeZipGpxStem(name: string, fallbackIndex: number): string {
+  const base = String(name || '')
+    .replace(/\.gpx$/i, '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 72);
+  return base || `tour-${fallbackIndex + 1}`;
+}
+
+/**
+ * Packs multiple GPXTrack objects into a standard ZIP archive (Uint8Array)
+ * with deduplicated safe `.gpx` filenames.
+ */
+export function buildTracksGpxZipBytes(tracks: GPXTrack[]): Uint8Array {
+  const archiveEntries: Record<string, Uint8Array> = {};
+  const usedNames = new Set<string>();
+
+  tracks.forEach((track, idx) => {
+    const stem = sanitizeZipGpxStem(track.name || track.originalFilename || '', idx);
+    let candidate = `${stem}.gpx`;
+    let suffix = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      candidate = `${stem}-${suffix}.gpx`;
+      suffix++;
+    }
+    usedNames.add(candidate.toLowerCase());
+    const xml = exportToGPX(track);
+    archiveEntries[candidate] = strToU8(xml);
+  });
+
+  return zipSync(archiveEntries, { level: 6 });
 }

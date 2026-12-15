@@ -23,6 +23,11 @@ import {
 } from './seasonAndPolarizationEngine';
 import { estimateFtpFromActivities, FtpEstimationReport } from './ftpEstimator';
 import { isCyclingType, isEBikeType, isRunningType, isStopWatchType, isStrictRunningType } from './gpxUtils';
+import {
+  classifyActivityCategory,
+  computeUnifiedActivityLoad,
+  extractActivitySamples
+} from './trainingLoadEngine';
 
 export type WorkoutBuilderZone = 1 | 2 | 3 | 4 | 5;
 export type WorkoutBuilderPhase = 'warmup' | 'work' | 'recovery' | 'cooldown';
@@ -789,62 +794,39 @@ function estimateActivityTss(
   maxHr: number,
   rhr: number
 ): { tss: number; ifScore: number } {
-  const isRunOrWalk = isRunningType(act.type, act.name);
-  const isEbike = isEBikeType(act.type, act.name);
-  const durSec = Math.max(60, Number(act.duration || 0));
-  const durHrs = durSec / 3600;
-
-  if (Number(act.tss) > 0 && !isEbike) {
-    const estIf = Math.sqrt(Math.max(0.1, Number(act.tss) / Math.max(0.05, durHrs * 100)));
-    return { tss: Math.round(Number(act.tss)), ifScore: Number(Math.min(1.3, estIf).toFixed(2)) };
-  }
-
-  // Only divide cycling power by cycling FTP (prevents Garmin wrist running power exploding TSS)
-  const rawCyclingPower =
-    !isRunOrWalk && !isEbike
-      ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0)
-      : 0;
-  if (rawCyclingPower > 40 && ftp > 60) {
-    const ifVal = Math.max(0.42, Math.min(1.25, rawCyclingPower / ftp));
-    return { tss: Math.max(5, Math.round(durHrs * ifVal * ifVal * 100)), ifScore: Number(ifVal.toFixed(2)) };
-  }
-
-  if (Number(act.avg_hr) > rhr + 10) {
-    const hrr = Math.max(0.30, Math.min(1.05, (Number(act.avg_hr) - rhr) / Math.max(30, maxHr - rhr)));
-    const rawIf = hrr / 0.88;
-    const ebikeFactor = isEbike ? 0.85 : 1.0;
-    const ifVal = Math.max(0.45, Math.min(1.10, rawIf * ebikeFactor));
-    return { tss: Math.max(5, Math.round(durHrs * ifVal * ifVal * 100)), ifScore: Number(ifVal.toFixed(2)) };
-  }
-  const fallbackIf = isEbike ? 0.52 : 0.7;
-  return { tss: Math.max(5, Math.round(durHrs * fallbackIf * fallbackIf * 100)), ifScore: fallbackIf };
+  const cls = classifyActivityCategory(act.type, act.name);
+  const rawCyclingPower = cls.isCogganPowerEligible
+    ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0) || null
+    : null;
+  const res = computeUnifiedActivityLoad({
+    durationSec: Math.max(60, Number(act.duration || 0)),
+    category: cls.category,
+    isEBike: cls.isEBike,
+    isCogganPowerEligible: cls.isCogganPowerEligible,
+    normalizedPower: rawCyclingPower,
+    avgHr: Number(act.avg_hr || 0) || null,
+    ftp,
+    maxHr,
+    rhr,
+    explicitSensorTss: !cls.isEBike && Number(act.tss) > 0 ? Number(act.tss) : null
+  });
+  return { tss: res.tss, ifScore: res.intensityFactor };
 }
 
 function extractActivityTelemetrySamples(
   act: RawHealthMetricActivity,
   allowCyclingPower: boolean
 ): { hrSamples: number[]; powerSamples: number[] } {
-  const hrSamples: number[] = [];
-  const powerSamples: number[] = [];
   if (typeof act.points_json !== 'string' || !act.points_json.trim().startsWith('[')) {
-    return { hrSamples, powerSamples };
+    return { hrSamples: [], powerSamples: [] };
   }
   try {
     const parsed = JSON.parse(act.points_json);
-    if (!Array.isArray(parsed)) return { hrSamples, powerSamples };
-    for (const pt of parsed) {
-      if (!pt || typeof pt !== 'object') continue;
-      const hr = Number(pt.hr ?? pt.heartRate ?? pt.heart_rate);
-      if (Number.isFinite(hr) && hr > 35 && hr < 245) hrSamples.push(hr);
-      if (allowCyclingPower) {
-        const pw = Number(pt.power ?? pt.watts);
-        if (Number.isFinite(pw) && pw >= 0 && pw <= 2500) powerSamples.push(pw);
-      }
-    }
+    const extracted = extractActivitySamples(parsed, { allowPower: allowCyclingPower });
+    return { hrSamples: extracted.hrSamples, powerSamples: extracted.powerSamples };
   } catch {
-    // ignore malformed points_json
+    return { hrSamples: [], powerSamples: [] };
   }
-  return { hrSamples, powerSamples };
 }
 
 export function buildTrainingStudioContext(input: TrainingStudioContextInput): TrainingStudioContext {
@@ -1038,11 +1020,12 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
     const ts = parseLocalActivityMs(act.date!);
     if (!Number.isFinite(ts) || ts > nowMs + 12 * 3600 * 1000) continue;
 
-    const isEbike = isEBikeType(act.type, act.name);
-    const isStrictRun = isStrictRunningType(act.type, act.name);
-    const isAnyRun = isRunningType(act.type, act.name);
-    const isBike = !isAnyRun && isCyclingType(act.type, act.name);
-    const sport: 'cycling' | 'running' = isAnyRun ? 'running' : 'cycling';
+    const cls = classifyActivityCategory(act.type, act.name);
+    const isEbike = cls.isEBike;
+    const isStrictRun = cls.isStrictRunning;
+    const isAnyRun = cls.isRunning;
+    const isBike = cls.category === 'cycling';
+    const sport = cls.category;
     const { tss, ifScore } = estimateActivityTss(act, effectiveFtp, safeMaxHr, effectiveRhr);
 
     const dayKey = toIsoDay(new Date(ts));
@@ -1080,21 +1063,19 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
       });
     }
 
-    const cyclingAvgPower =
-      !isAnyRun && !isEbike
-        ? Number(act.powerTelemetry?.avgPower || act.avg_power || 0) || null
-        : null;
-    const cyclingNp =
-      !isAnyRun && !isEbike
-        ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0) || null
-        : null;
+    const cyclingAvgPower = cls.isCogganPowerEligible
+      ? Number(act.powerTelemetry?.avgPower || act.avg_power || 0) || null
+      : null;
+    const cyclingNp = cls.isCogganPowerEligible
+      ? Number(act.powerTelemetry?.np || act.powerTelemetry?.avgPower || act.avg_power || 0) || null
+      : null;
     const cyclingPeaks =
-      !isAnyRun && !isEbike && act.powerTelemetry?.peaks
+      cls.isCogganPowerEligible && act.powerTelemetry?.peaks
         ? (act.powerTelemetry.peaks as Record<number, number>)
         : null;
-    const samples = extractActivityTelemetrySamples(act, !isAnyRun && !isEbike);
+    const samples = extractActivityTelemetrySamples(act, cls.isCogganPowerEligible);
 
-    if (!isEbike) {
+    if (!isEbike && (sport === 'cycling' || sport === 'running')) {
       longitudinalActivities.push({
         id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
         name: String(act.name || (sport === 'running' ? 'Lauf' : 'Radfahrt')),
@@ -1109,7 +1090,9 @@ export function buildTrainingStudioContext(input: TrainingStudioContextInput): T
         normalizedPower: cyclingNp,
         peaks: cyclingPeaks,
       });
+    }
 
+    if (!isEbike) {
       seasonActivities.push({
         id: String(act.id ?? `${dayKey}-${act.name ?? 'act'}`),
         name: String(act.name || 'Aktivität'),

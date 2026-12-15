@@ -1,40 +1,68 @@
-import React, { useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  X, 
-  Search, 
-  BookOpen, 
-  Mountain, 
-  Zap, 
-  TrendingUp, 
-  Heart, 
-  Activity, 
-  Flame, 
-  Calculator, 
-  ChevronRight, 
-  Sparkles, 
-  Info, 
-  Compass, 
-  Award, 
-  ArrowUpRight, 
-  Scale, 
-  Check, 
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  X,
+  Search,
+  BookOpen,
+  Library,
+  Mountain,
+  Zap,
+  TrendingUp,
+  Heart,
+  Activity,
+  Flame,
+  Calculator,
+  ChevronRight,
+  ChevronLeft,
+  Award,
+  ExternalLink,
+  Check,
   Copy,
   RotateCcw,
-  Sliders,
-  HelpCircle,
-  Footprints
+  Footprints,
+  CheckCircle2,
+  AlertTriangle,
+  FileText,
+  Layers
 } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { minettiGapFactor, formatPaceSeconds } from '../utils/runningMetricsEngine';
+import {
+  SCIENTIFIC_PAPERS,
+  PAPER_TOPICS,
+  getPaperById,
+  getPapersForMetric,
+  resolveMetricIdAlias,
+  type ScientificPaper,
+  type PaperTopic
+} from '../utils/scientificLibraryData';
 
-export type MetricCategory = 'all' | 'running' | 'climbing' | 'power' | 'training_load' | 'cardio' | 'efficiency' | 'nutrition';
+export {
+  SCIENTIFIC_PAPERS,
+  PAPER_TOPICS,
+  getPaperById,
+  getPapersForMetric,
+  resolveMetricIdAlias,
+  type ScientificPaper,
+  type PaperTopic
+};
+
+export type MetricCategory =
+  | 'all'
+  | 'running'
+  | 'climbing'
+  | 'power'
+  | 'training_load'
+  | 'cardio'
+  | 'efficiency'
+  | 'nutrition';
+
+export type CalculatorType = 'vam' | 'tss' | 'if_vi' | 'climb_score' | 'running_gap';
 
 export interface GlossaryMetric {
   id: string;
   name: string;
   shortName: string;
-  category: 'running' | 'climbing' | 'power' | 'training_load' | 'cardio' | 'efficiency' | 'nutrition';
+  category: Exclude<MetricCategory, 'all'>;
   badgeColor: string;
   definition: string;
   formula?: string;
@@ -48,6 +76,8 @@ export interface GlossaryMetric {
   benchmarks: { label: string; value: string; desc: string }[];
   practicalTips: string[];
   tags: string[];
+  paperIds: string[];
+  calculatorId?: CalculatorType;
 }
 
 export const GLOSSARY_METRICS: GlossaryMetric[] = [
@@ -58,7 +88,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'VAM',
     category: 'climbing',
     badgeColor: 'purple',
-    definition: 'Die mittlere vertikale Steiggeschwindigkeit in Höhenmetern pro Stunde (m/h). Entwickelt vom italienischen Sportwissenschaftler Dr. Michele Ferrari, dient sie als universeller Gradmesser für die reine Kletterleistung an Pässen und Steigungen.',
+    definition:
+      'Die mittlere vertikale Steiggeschwindigkeit in Höhenmetern pro Stunde (m/h). Entwickelt vom italienischen Sportwissenschaftler Dr. Michele Ferrari, dient sie als universeller Gradmesser für die reine Kletterleistung an Pässen und Steigungen.',
     formula: 'VAM (m/h) = (Höhengewinn in m / Kletterzeit in Sekunden) × 3600',
     unit: 'm/h (Höhenmeter pro Stunde)',
     origin: 'Dr. Michele Ferrari (1990er Jahre)',
@@ -77,7 +108,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Verwende VAM primär für Anstiege mit mindestens 5–7 % konstanter Steigung und über 10 Minuten Dauer.',
       'Aus der VAM lässt sich näherungsweise die relative Leistung berechnen: W/kg ≈ VAM / (200 + 10 × Steigung in %).'
     ],
-    tags: ['Klettern', 'Höhenmeter', 'Steigrate', 'Bergpass', 'Alpe d\'Huez', 'VAM']
+    tags: ['Klettern', 'Höhenmeter', 'Steigrate', 'Bergpass', 'Alpe d\'Huez', 'VAM'],
+    paperIds: ['martin_1998'],
+    calculatorId: 'vam'
   },
   {
     id: 'climb_category',
@@ -85,7 +118,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Climb Cat (HC–4)',
     category: 'climbing',
     badgeColor: 'rose',
-    definition: 'Offizielle Einstufung von Anstiegen basierend auf der UCI / Tour de France Methodik. Die Klassifizierung gewichtet Kletterdistanz, kumulierte Höhenmeter und die durchschnittliche prozentuale Steigung mathematisch.',
+    definition:
+      'Offizielle Einstufung von Anstiegen basierend auf der UCI / Tour de France Methodik. Die Klassifizierung gewichtet Kletterdistanz, kumulierte Höhenmeter und die durchschnittliche prozentuale Steigung mathematisch.',
     formula: 'Climb-Score = Höhenmeter (m) × Steigung (%) × √(Distanz in km)',
     unit: 'Kategorie (HC, 1, 2, 3, 4)',
     origin: 'Tour de France / UCI Standard',
@@ -105,7 +139,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Ein HC-Anstieg kann auch kürzer sein, wenn die Durchschnittssteigung extrem steil ist (> 12 %).',
       'Teile schwere Anstiege mental in 3 Abschnitte: Start 5 % unter Schwellenleistung, Mitte konstant, Finale nach Tagesform.'
     ],
-    tags: ['Bergwertung', 'HC', 'Kategorie 1', 'Steigung', 'Pässe', 'Tour de France']
+    tags: ['Bergwertung', 'HC', 'Kategorie 1', 'Steigung', 'Pässe', 'Tour de France'],
+    paperIds: ['martin_1998'],
+    calculatorId: 'climb_score'
   },
   {
     id: 'gradient',
@@ -113,7 +149,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Steigung (%)',
     category: 'climbing',
     badgeColor: 'amber',
-    definition: 'Das Verhältnis von vertikalem Höhengewinn zur horizontalen Distanz entlang der Erdoberfläche in Prozent. 100 % entspricht einem Winkel von 45 Grad (100 m Höhe auf 100 m Horizontaldistanz).',
+    definition:
+      'Das Verhältnis von vertikalem Höhengewinn zur horizontalen Distanz entlang der Erdoberfläche in Prozent. 100 % entspricht einem Winkel von 45 Grad (100 m Höhe auf 100 m Horizontaldistanz).',
     formula: 'Steigung (%) = (ΔHöhe / ΔDistanz) × 100',
     unit: '% (Prozent)',
     origin: 'Geodäsie / Straßenbau-Normung',
@@ -132,7 +169,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Bei Steigungen über 8 % sinkt der Luftwiderstandsanteil auf unter 10 %; das Systemgewicht (Fahrer + Rad) wird zum dominierenden Faktor.',
       'Achte an steilen Rampen auf eine Trittfrequenz von mindestens 70–75 rpm, um Laktatanhäufung in den Oberschenkeln zu verlangsamen.'
     ],
-    tags: ['Steigung', 'Gradient', 'Slope', 'Gefälle', 'Höhenprofil']
+    tags: ['Steigung', 'Gradient', 'Slope', 'Gefälle', 'Höhenprofil'],
+    paperIds: ['martin_1998', 'minetti_2002']
   },
 
   // --- POWER & PACING ---
@@ -142,7 +180,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'FTP',
     category: 'power',
     badgeColor: 'amber',
-    definition: 'Die höchste durchschnittliche mechanische Leistung in Watt, die ein Athlet über einen Zeitraum von rund 60 Minuten im Zustand eines metabolischen Gleichgewichts (Laktat-Steady-State) aufrechterhalten kann.',
+    definition:
+      'Die höchste durchschnittliche mechanische Leistung in Watt, die ein Athlet über einen Zeitraum von rund 60 Minuten im Zustand eines metabolischen Gleichgewichts (Laktat-Steady-State) aufrechterhalten kann.',
     formula: 'FTP ≈ 95 % der durchschnittlichen 20-Minuten-Bestleistung (20-Min-Test)',
     unit: 'Watt (W) bzw. Watt/kg (W/kg)',
     origin: 'Dr. Andrew Coggan & Hunter Allen',
@@ -161,7 +200,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Die FTP bildet das Fundament für alle Coggan-Trainingszonen (Z1 bis Z7) sowie für TSS- und IF-Berechnungen.',
       'Wiederhole FTP-Tests alle 6–8 Wochen oder passe den Wert an, wenn deine Herzfrequenz bei Schwelleneinheiten signifikant sinkt.'
     ],
-    tags: ['FTP', 'Watt', 'Schwellenleistung', 'Coggan', 'Leistungsmesser', 'W/kg']
+    tags: ['FTP', 'Watt', 'Schwellenleistung', 'Coggan', 'Leistungsmesser', 'W/kg'],
+    paperIds: ['coggan_allen_2010', 'ronnestad_2020'],
+    calculatorId: 'tss'
   },
   {
     id: 'np',
@@ -169,7 +210,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'NP',
     category: 'power',
     badgeColor: 'blue',
-    definition: 'Ein mathematisches Modell, das die physiologischen Kosten ungleichmäßiger Belastung erfasst. Da kurze harte Antritte exponentiell mehr Laktat und Glykogen verbrauchen als gleichmäßiges Fahren, berechnet NP einen gewichteten 4.-Potenz-Mittelwert über ein 30-Sekunden-Gleitfenster.',
+    definition:
+      'Ein mathematisches Modell, das die physiologischen Kosten ungleichmäßiger Belastung erfasst. Da kurze harte Antritte exponentiell mehr Laktat und Glykogen verbrauchen als gleichmäßiges Fahren, berechnet NP einen gewichteten 4.-Potenz-Mittelwert über ein 30-Sekunden-Gleitfenster.',
     formula: 'NP = ⁴√[ Mittelwert( (30s gleitender Watt-Durchschnitt)⁴ ) ]',
     unit: 'Watt (W)',
     origin: 'Dr. Andrew Coggan',
@@ -187,7 +229,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Nutze NP immer dann zur Energie- und Belastungsanalyse, wenn das Profil nicht absolut bretteben war.',
       'Normalized Power erfordert mindestens 20 Minuten kontinuierliche Aufzeichnung, um mathematisch valide zu sein.'
     ],
-    tags: ['Normalized Power', 'NP', 'Coggan', 'Leistungsanalyse', 'Watt']
+    tags: ['Normalized Power', 'NP', 'Coggan', 'Leistungsanalyse', 'Watt'],
+    paperIds: ['coggan_allen_2010'],
+    calculatorId: 'if_vi'
   },
   {
     id: 'if',
@@ -195,7 +239,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'IF',
     category: 'power',
     badgeColor: 'indigo',
-    definition: 'Das Verhältnis der Normalized Power (NP) zur Functional Threshold Power (FTP). Der Intensity Factor beschreibt, wie intensiv eine Trainingseinheit oder ein Wettkampf relativ zur maximalen Schwellenleistungsfähigkeit des Athleten war.',
+    definition:
+      'Das Verhältnis der Normalized Power (NP) zur Functional Threshold Power (FTP). Der Intensity Factor beschreibt, wie intensiv eine Trainingseinheit oder ein Wettkampf relativ zur maximalen Schwellenleistungsfähigkeit des Athleten war.',
     formula: 'IF = Normalized Power (NP) / Functional Threshold Power (FTP)',
     unit: 'Dezimalzahl (dimensionslos)',
     origin: 'Dr. Andrew Coggan',
@@ -215,7 +260,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Ein IF von 0,80 fühlt sich in der ersten Stunde leicht an, führt aber nach 4 Stunden zu starker muskulärer Erschöpfung.',
       'Kombiniere IF mit TSS, um die Gesamtbelastung einer Ausfahrt präzise zu steuern.'
     ],
-    tags: ['Intensity Factor', 'IF', 'Intensität', 'Trainingssteuerung', 'FTP']
+    tags: ['Intensity Factor', 'IF', 'Intensität', 'Trainingssteuerung', 'FTP'],
+    paperIds: ['coggan_allen_2010'],
+    calculatorId: 'if_vi'
   },
   {
     id: 'vi',
@@ -223,7 +270,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'VI',
     category: 'power',
     badgeColor: 'cyan',
-    definition: 'Das Verhältnis von Normalized Power (NP) zur einfachen Durchschnittsleistung (Average Power). Der VI misst die Gleichmäßigkeit (Pacing-Effizienz) einer Fahrt.',
+    definition:
+      'Das Verhältnis von Normalized Power (NP) zur einfachen Durchschnittsleistung (Average Power). Der VI misst die Gleichmäßigkeit (Pacing-Effizienz) einer Fahrt.',
     formula: 'VI = Normalized Power (NP) / Average Power (Avg Power)',
     unit: 'Dezimalzahl (z.B. 1.03)',
     origin: 'TrainingPeaks / Coggan',
@@ -241,7 +289,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Im Zeitfahren oder Triathlon kostet jeder Antritt mit VI > 1,08 wertvolle Glykogenreserven für den Laufsplit.',
       'Um den VI zu senken: Trete an Kuppen und leichten Gefällestücken moderat weiter, statt komplett auf 0 Watt abzufallen.'
     ],
-    tags: ['Variability Index', 'VI', 'Pacing', 'Gleichmäßigkeit', 'Triathlon']
+    tags: ['Variability Index', 'VI', 'Pacing', 'Gleichmäßigkeit', 'Triathlon'],
+    paperIds: ['coggan_allen_2010'],
+    calculatorId: 'if_vi'
   },
   {
     id: 'w_kg',
@@ -249,7 +299,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'W/kg',
     category: 'power',
     badgeColor: 'emerald',
-    definition: 'Die mechanische Wattleistung geteilt durch das Körpergewicht des Sportlers in Kilogramm. Bei Steigungen über 6–7 % ist das Leistungsgewicht der ausschlaggebende Faktor für die Klettergeschwindigkeit.',
+    definition:
+      'Die mechanische Wattleistung geteilt durch das Körpergewicht des Sportlers in Kilogramm. Bei Steigungen über 6–7 % ist das Leistungsgewicht der ausschlaggebende Faktor für die Klettergeschwindigkeit.',
     formula: 'W/kg = Leistung (Watt) / Körpergewicht (kg)',
     unit: 'W/kg (Watt pro Kilogramm)',
     origin: 'Klassische Radsport-Biomechanik',
@@ -268,7 +319,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Auf Flachstücken dominiert die absolute Wattleistung geteilt durch die Stirnfläche (W/CdA), am Berg dominiert W/kg.',
       '1 kg Gewichtsverlust spart an einem 1.000-Hm-Anstieg bei gleicher Wattzahl rund 1 Minute Kletterzeit.'
     ],
-    tags: ['W/kg', 'Watt pro Kilogramm', 'Leistungsgewicht', 'Klettern', 'Watt']
+    tags: ['W/kg', 'Watt pro Kilogramm', 'Leistungsgewicht', 'Klettern', 'Watt'],
+    paperIds: ['coggan_allen_2010', 'martin_1998', 'ronnestad_2020']
   },
 
   // --- TRAINING LOAD & FITNESS MODELING ---
@@ -278,7 +330,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'TSS',
     category: 'training_load',
     badgeColor: 'purple',
-    definition: 'Ein standardisiertes Maß zur Quantifizierung der gesamten physiologischen Trainingsbelastung einer Einheit. Genau 100 TSS entsprechen einer Stunde All-Out-Fahrt exakt an der Functional Threshold Power (FTP).',
+    definition:
+      'Ein standardisiertes Maß zur Quantifizierung der gesamten physiologischen Trainingsbelastung einer Einheit. Genau 100 TSS entsprechen einer Stunde All-Out-Fahrt exakt an der Functional Threshold Power (FTP).',
     formula: 'TSS = (Dauer in s × Normalized Power × Intensity Factor) / (FTP × 3600) × 100',
     unit: 'Punkte (TSS)',
     origin: 'Dr. Andrew Coggan',
@@ -297,7 +350,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'TSS wächst quadratisch mit der Intensität: 30 Minuten bei 100 % FTP erzeugen mehr TSS als 60 Minuten bei 50 % FTP.',
       'Verwende TSS als täglichen Baustein zur Berechnung von Fitness (CTL), Ermüdung (ATL) und Form (TSB).'
     ],
-    tags: ['TSS', 'Training Stress Score', 'Belastung', 'Coggan', 'Trainingssteuerung']
+    tags: ['TSS', 'Training Stress Score', 'Belastung', 'Coggan', 'Trainingssteuerung'],
+    paperIds: ['coggan_allen_2010', 'foster_1998'],
+    calculatorId: 'tss'
   },
   {
     id: 'ctl',
@@ -305,7 +360,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'CTL',
     category: 'training_load',
     badgeColor: 'blue',
-    definition: 'Ein exponentiell gewichteter gleitender Durchschnitt des täglichen Training Stress Scores (TSS) über die letzten 42 Tage (6 Wochen). CTL repräsentiert deine langfristig aufgebaute Ausdauer-Fitness und Belastungsverträglichkeit.',
+    definition:
+      'Ein exponentiell gewichteter gleitender Durchschnitt des täglichen Training Stress Scores (TSS) über die letzten 42 Tage (6 Wochen). CTL repräsentiert deine langfristig aufgebaute Ausdauer-Fitness und Belastungsverträglichkeit.',
     formula: 'CTL_heute = CTL_gestern + (TSS_heute - CTL_gestern) × (1 - e^(-1/42))',
     unit: 'Punkte/Tag (TSS/Tag)',
     origin: 'Dr. Andrew Coggan Performance Management Chart (PMC)',
@@ -324,7 +380,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Eine hohe CTL schützt vor schneller Ermüdung bei langen Etappen.',
       'Plane alle 3–4 Wochen eine Regenerationswoche mit 40–50 % weniger TSS ein, damit sich der Körper anpassen kann.'
     ],
-    tags: ['CTL', 'Fitness', 'Ausdauerbasis', 'PMC', 'Periodisierung']
+    tags: ['CTL', 'Fitness', 'Ausdauerbasis', 'PMC', 'Periodisierung'],
+    paperIds: ['banister_1975', 'morton_1990', 'coggan_allen_2010', 'gabbett_2016', 'williams_2017']
   },
   {
     id: 'atl',
@@ -332,7 +389,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'ATL',
     category: 'training_load',
     badgeColor: 'rose',
-    definition: 'Ein exponentiell gewichteter gleitender Durchschnitt des täglichen TSS über die letzten 7 Tage. ATL bildet die kurzfristige akute Ermüdung und Muskelschöpfung ab.',
+    definition:
+      'Ein exponentiell gewichteter gleitender Durchschnitt des täglichen TSS über die letzten 7 Tage. ATL bildet die kurzfristige akute Ermüdung und Muskelschöpfung ab.',
     formula: 'ATL_heute = ATL_gestern + (TSS_heute - ATL_gestern) × (1 - e^(-1/7))',
     unit: 'Punkte/Tag (TSS/Tag)',
     origin: 'Dr. Andrew Coggan Performance Management Chart (PMC)',
@@ -350,7 +408,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'ATL reagiert sehr schnell auf harte Tage (z.B. ein 300-TSS-Wochenende lässt ATL sofort nach oben schnellen).',
       'Nutze Schlaf, eiweißreiche Ernährung und Kompression, um die Regeneration bei hoher ATL zu beschleunigen.'
     ],
-    tags: ['ATL', 'Ermüdung', 'Fatigue', 'PMC', 'Erholung']
+    tags: ['ATL', 'Ermüdung', 'Fatigue', 'PMC', 'Erholung'],
+    paperIds: ['banister_1975', 'morton_1990', 'coggan_allen_2010', 'gabbett_2016', 'williams_2017']
   },
   {
     id: 'tsb',
@@ -358,7 +417,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'TSB',
     category: 'training_load',
     badgeColor: 'emerald',
-    definition: 'Die mathematische Differenz zwischen langfristiger Fitness (CTL) und akuter Ermüdung (ATL). TSB gibt an, wie "frisch" und wettkampffit der Körper an einem bestimmten Tag ist.',
+    definition:
+      'Die mathematische Differenz zwischen langfristiger Fitness (CTL) und akuter Ermüdung (ATL). TSB gibt an, wie "frisch" und wettkampffit der Körper an einem bestimmten Tag ist.',
     formula: 'TSB = CTL (Fitness) - ATL (Ermüdung)',
     unit: 'Punkte (TSB)',
     origin: 'Dr. Andrew Coggan Performance Management Chart (PMC)',
@@ -377,7 +437,93 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Tapering vor einem Event: Reduziere das Volumen um 40–60 %, halte aber kurze, hochintensive Intervalle bei, um den TSB auf +15 zu heben, ohne CTL zu verlieren.',
       'Ein dauerhaft hoher TSB (> +25) bedeutet, dass zu wenig trainiert wird und die Fitness (CTL) abbaut.'
     ],
-    tags: ['TSB', 'Form', 'Frische', 'Tapering', 'PMC', 'Superkompensation']
+    tags: ['TSB', 'Form', 'Frische', 'Tapering', 'PMC', 'Superkompensation'],
+    paperIds: ['banister_1975', 'morton_1990', 'coggan_allen_2010']
+  },
+  {
+    id: 'acwr',
+    name: 'Acute:Chronic Workload Ratio (Entkoppelt / EWMA)',
+    shortName: 'ACWR',
+    category: 'training_load',
+    badgeColor: 'indigo',
+    definition:
+      'Das Verhältnis aus akuter Trainingslast (7-Tage-EWMA) zur vorangegangenen chronischen Grundbelastung (28-Tage-EWMA, entkoppelt nach Lolli et al.). Der ACWR macht plötzliche Lastsprünge sichtbar und unterstützt die Verletzungsprävention im Ausdauertraining.',
+    formula: 'ACWR_uncoupled = EWMA_7(t) / EWMA_28(t − 7)   mit λ = 2 / (N + 1)',
+    unit: 'Ratio (dimensionslos)',
+    origin: 'Gabbett (2016), Williams et al. (2017) & Lolli et al. (2019)',
+    interpretation: {
+      good: 'Zwischen 0,80 und 1,30 liegt der belastungsverträgliche „Sweet Spot“ für nachhaltigen Aufbau.',
+      warning: 'Werte über 1,50 deuten auf einen abrupten Lastsprung mit erhöhtem Überlastungsrisiko hin.',
+      pro: 'Durch die entkoppelte Berechnung verfälscht eine extrem harte Woche nicht gleichzeitig den eigenen chronischen Nenner.'
+    },
+    benchmarks: [
+      { label: 'Unterforderung / Tapering', value: '< 0,80', desc: 'Deutliche Entlastung, sinnvoll vor Wettkämpfen oder nach Krankheit' },
+      { label: 'Optimaler Aufbau (Sweet Spot)', value: '0,80 – 1,30', desc: 'Sicherer Progressionskorridor mit geringstem Verletzungsrisiko' },
+      { label: 'Erhöhte Vorsicht', value: '1,31 – 1,50', desc: 'Spürbare Steigerung; Schlaf, HRV und Erholung eng beobachten' },
+      { label: 'Überlastungsrisiko', value: '> 1,50', desc: 'Akuter Lastsprung; Umfang zeitnah drosseln oder Ruhetag einplanen' }
+    ],
+    practicalTips: [
+      'Nach einer Trainingspause steigt der ACWR wegen der niedrigen chronischen Basis schnell an – steigere den Umfang in den ersten 2–3 Wochen konservativ.',
+      'Beurteile den ACWR immer zusammen mit der absoluten chronischen Last (CTL) und deinen Vitaldaten (HRV, Schlaf, Ruhepuls).'
+    ],
+    tags: ['ACWR', 'EWMA', 'Uncoupled', 'Gabbett', 'Lolli', 'Verletzungsprävention', 'Lastsprung'],
+    paperIds: ['gabbett_2016', 'williams_2017', 'lolli_2019']
+  },
+  {
+    id: 'monotony_strain',
+    name: 'Trainingsmonotonie & Training Strain',
+    shortName: 'Monotonie & Strain',
+    category: 'training_load',
+    badgeColor: 'amber',
+    definition:
+      'Von Carl Foster entwickelte Kennzahlen zur Bewertung der wöchentlichen Belastungsvariation. Trainingsmonotonie misst, wie gleichförmig die täglichen Lasten einer Woche sind; Strain verknüpft die gesamte Wochenlast mit dieser Monotonie, um eintönige Überlastung frühzeitig zu erkennen.',
+    formula: 'Monotonie = Ø Tages-TSS(7d) / SD(Tages-TSS, 7d)   |   Strain = Wochen-TSS × Monotonie',
+    unit: 'Index (Monotonie) · Punkte (Strain)',
+    origin: 'Prof. Carl Foster (1998)',
+    interpretation: {
+      good: 'Monotonie unter 1,5 zeigt einen gesunden Wechsel aus Reiztagen, lockeren Tagen und Ruhetagen.',
+      warning: 'Monotonie > 2,0 über mehrere Wochen (bei gleichzeitig hohem Wochen-TSS) korreliert mit Infekten und Übertraining.',
+      pro: 'Ein einziger geplanter Ruhetag pro Woche senkt die Monotonie deutlich und verbessert die Anpassung.'
+    },
+    benchmarks: [
+      { label: 'Gut variiert', value: 'Monotonie < 1,5', desc: 'Klarer Wechsel aus intensiven Tagen und Erholung' },
+      { label: 'Moderater Bereich', value: 'Monotonie 1,5 – 2,0', desc: 'Gleichförmige Trainingswoche, auf Regeneration achten' },
+      { label: 'Hohe Monotonie', value: 'Monotonie > 2,0', desc: 'Fehlende Ruhetage; erhöhtes Infekt- und Ermüdungsrisiko' }
+    ],
+    practicalTips: [
+      'Vermeide sieben mittelharte Tage hintereinander – mache harte Tage bewusst hart und lockere Tage wirklich leicht.',
+      'Wenn Strain plötzlich stark ansteigt, baue 1–2 konsequente Entlastungstage ein, bevor die Leistung einbricht.'
+    ],
+    tags: ['Monotonie', 'Strain', 'Foster', 'Übertraining', 'Variation', 'Ruhetag'],
+    paperIds: ['foster_1998']
+  },
+  {
+    id: 'polarization_index',
+    name: 'Polarization-Index & 80/20-Verteilung',
+    shortName: 'Polarization-Index',
+    category: 'efficiency',
+    badgeColor: 'indigo',
+    definition:
+      'Kennzahl zur objektiven Bewertung der Trainingsintensitätsverteilung im physiologischen 3-Zonen-Modell (Z1 locker unter VT1, Z2 mittel zwischen VT1 und VT2, Z3 hochintensiv über VT2). Sie zeigt, ob dein Training klar polarisiert, pyramidal oder in der ermüdenden Mitte („Grauzone“) konzentriert ist.',
+    formula: 'PI = log10( Z1 / Z2 × Z3 × 100 )   (bei Z1 > Z3 > Z2 gilt PI > 2,0 als polarisiert)',
+    unit: 'Index (PI) · Prozent (Z1 / Z2 / Z3)',
+    origin: 'Prof. Stephen Seiler (2010) & Dr. Gunnar Treff et al. (2019)',
+    interpretation: {
+      good: 'Rund 75–85 % in Z1 und gezielte 10–20 % in Z3 (PI > 2,0) liefern nachhaltigen Ausdaueraufbau bei moderater Ermüdung.',
+      warning: 'Ein hoher Z2-Anteil (> 30 %) ohne klares Ziel führt oft zu chronischer Grundmüdigkeit („Schwellen-Falle“).',
+      pro: 'Vor spezifischen Wettkämpfen (z.B. Marathon oder Zeitfahren) ist eine bewusste pyramidale Verschiebung Richtung Z2 sinnvoll.'
+    },
+    benchmarks: [
+      { label: 'Polarisiert (80/20)', value: 'PI > 2,00', desc: 'Viel lockere Basis (Z1), wenig Mitte (Z2), gezielte Spitzen (Z3)' },
+      { label: 'Pyramidal', value: 'PI 1,00 – 2,00', desc: 'Abnehmende Anteile von Z1 über Z2 zu Z3 – sehr praxistauglich' },
+      { label: 'Schwellen- / Grauzonenlastig', value: 'PI < 1,00', desc: 'Hoher Z2-Anteil; Regenerationsbedarf genau beobachten' }
+    ],
+    practicalTips: [
+      'Halte Grundlageneinheiten konsequent ruhig (Nasenatmung / Gesprächstempo), damit du an Intervalltagen echte Z3-Qualität abrufen kannst.',
+      'Bewerte die Intensitätsverteilung immer über mindestens 2–4 Wochen statt über eine einzelne Ausfahrt.'
+    ],
+    tags: ['Polarization-Index', 'PI', 'Seiler', 'Treff', '80/20', 'Polarisiert', 'TID', 'Zonenverteilung'],
+    paperIds: ['seiler_2010', 'treff_2019']
   },
 
   // --- CARDIOVASCULAR & PHYSIOLOGY ---
@@ -387,7 +533,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'VO2max',
     category: 'cardio',
     badgeColor: 'rose',
-    definition: 'Das maximale Volumen an Sauerstoff in Millilitern, das der Körper während maximaler Ausbelastung pro Minute und pro Kilogramm Körpergewicht aufnehmen und in den Muskelzellen verwerten kann. Das "Bruttokriterium" für Ausdauerleistungsfähigkeit.',
+    definition:
+      'Das maximale Volumen an Sauerstoff in Millilitern, das der Körper während maximaler Ausbelastung pro Minute und pro Kilogramm Körpergewicht aufnehmen und in den Muskelzellen verwerten kann. Das "Bruttokriterium" für Ausdauerleistungsfähigkeit.',
     formula: 'VO2max = (Sauerstoffverbrauch V_O2 in ml/min) / Körpergewicht in kg',
     unit: 'ml/kg/min',
     origin: 'A.V. Hill (Nobelpreisträger) & David B. Dill',
@@ -406,7 +553,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'VO2max-Intervalle (z.B. 4×4 Minuten oder 30/15s Mikro-Intervalle bei 110–120 % FTP) setzen den stärksten Reiz zur Erweiterung des Herzschlagvolumens.',
       'Die VO2max ist zu ca. 50 % genetisch determiniert, lässt sich aber durch gezieltes Training um 15–30 % steigern.'
     ],
-    tags: ['VO2max', 'Sauerstoffaufnahme', 'Kardiovaskulär', 'Ausdauer', 'Spiroergometrie']
+    tags: ['VO2max', 'Sauerstoffaufnahme', 'Kardiovaskulär', 'Ausdauer', 'Spiroergometrie'],
+    paperIds: ['daniels_1979', 'ronnestad_2020']
   },
   {
     id: 'hr_zones',
@@ -414,7 +562,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Pulszonen (Z1–Z5)',
     category: 'cardio',
     badgeColor: 'rose',
-    definition: 'Physiologisch definierte Zonen basierend auf der maximalen Herzfrequenz (HFmax) oder der Herzfrequenz an der anaeroben Schwelle (LTHR / FTHR). Jede Zone stimuliert spezifische metabolische Anpassungen (Fettstoffwechsel, Kapillarisierung, Laktattoleranz).',
+    definition:
+      'Physiologisch definierte Zonen basierend auf der maximalen Herzfrequenz (HFmax) oder der Herzfrequenz an der anaeroben Schwelle (LTHR / FTHR). Jede Zone stimuliert spezifische metabolische Anpassungen (Fettstoffwechsel, Kapillarisierung, Laktattoleranz).',
     formula: 'Karvonen-Formel: Ziel-HF = Ruhepuls + (HFmax - Ruhepuls) × Intensität%',
     unit: 'Schläge pro Minute (bpm)',
     origin: 'Dr. Martti Karvonen / Coggan LTHR Modell',
@@ -434,7 +583,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Herzfrequenz unterliegt Drift durch Hitze, Dehydration und Koffein (Herz-Kreislauf-Drift).',
       'Kombiniere Wattmesser und Herzfrequenzgurt für die Berechnung des Efficiency Factors (EF).'
     ],
-    tags: ['Pulszonen', 'HFmax', 'Herzfrequenz', 'Karvonen', 'Grundlagentraining']
+    tags: ['Pulszonen', 'HFmax', 'Herzfrequenz', 'Karvonen', 'Grundlagentraining'],
+    paperIds: ['karvonen_1957', 'seiler_2010']
   },
   {
     id: 'hrv',
@@ -442,7 +592,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'HRV',
     category: 'cardio',
     badgeColor: 'violet',
-    definition: 'Die zeitliche Schwankung der Abstände zwischen aufeinanderfolgenden Herzschlägen in Millisekunden (RMSSD). HRV spiegelt die Aktivität des autonomen Nervensystems (Parasympathikus vs. Sympathikus) und damit die Regenerationsbereitschaft wider.',
+    definition:
+      'Die zeitliche Schwankung der Abstände zwischen aufeinanderfolgenden Herzschlägen in Millisekunden (RMSSD). HRV spiegelt die Aktivität des autonomen Nervensystems (Parasympathikus vs. Sympathikus) und damit die Regenerationsbereitschaft wider.',
     formula: 'RMSSD = √[ Mittelwert( (RR_{i+1} - RR_i)² ) ] in ms',
     unit: 'Millisekunden (ms)',
     origin: 'Klinische Kardiologie & Sportmedizin',
@@ -460,7 +611,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Vergleiche HRV-Werte immer nur mit deiner eigenen individuellen Baseline, nie mit anderen Personen.',
       'Miss die HRV immer morgens direkt nach dem Aufwachen unter identischen Bedingungen.'
     ],
-    tags: ['HRV', 'RMSSD', 'Herzfrequenzvariabilität', 'Regeneration', 'Autonomes Nervensystem']
+    tags: ['HRV', 'RMSSD', 'Herzfrequenzvariabilität', 'Regeneration', 'Autonomes Nervensystem'],
+    paperIds: ['plews_2013']
   },
 
   // --- EFFICIENCY & PACING DYNAMICS ---
@@ -470,7 +622,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'EF',
     category: 'efficiency',
     badgeColor: 'emerald',
-    definition: 'Das Verhältnis der erbrachten Normalized Power (NP) zur durchschnittlichen Herzfrequenz in Zone 2. Der EF misst, wie viele Watt der Körper pro Herzschlag erzeugt. Ein steigender EF über die Saison beweist eine verbesserte aerobe Kondition.',
+    definition:
+      'Das Verhältnis der erbrachten Normalized Power (NP) zur durchschnittlichen Herzfrequenz in Zone 2. Der EF misst, wie viele Watt der Körper pro Herzschlag erzeugt. Ein steigender EF über die Saison beweist eine verbesserte aerobe Kondition.',
     formula: 'EF = Normalized Power (NP in Watt) / Durchschnittspuls (Avg HR in bpm)',
     unit: 'W/bpm (Watt pro Herzschlag)',
     origin: 'Joe Friel & Dr. Andrew Coggan',
@@ -489,7 +642,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Vergleiche den EF nur auf ähnlichen Streckenprofilen unter vergleichbaren Außentemperaturen.',
       'Wenn dein EF ansteigt, während deine Ruheherzfrequenz stabil bleibt, arbeitet dein Herzmuskel ökonomischer.'
     ],
-    tags: ['EF', 'Efficiency Factor', 'Aerobe Effizienz', 'Watt pro Puls', 'Joe Friel']
+    tags: ['EF', 'Efficiency Factor', 'Aerobe Effizienz', 'Watt pro Puls', 'Joe Friel'],
+    paperIds: ['coggan_allen_2010', 'plews_2013']
   },
   {
     id: 'decoupling',
@@ -497,7 +651,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Decoupling (Pw:HR)',
     category: 'efficiency',
     badgeColor: 'amber',
-    definition: 'Die prozentuale Veränderung des Verhältnisses von Leistung (Power) zu Herzfrequenz (HR) zwischen der ersten und der zweiten Hälfte einer gleichmäßigen Ausdauerfahrt. Sie misst den "kardiovaskulären Drift".',
+    definition:
+      'Die prozentuale Veränderung des Verhältnisses von Leistung (Power) zu Herzfrequenz (HR) zwischen der ersten und der zweiten Hälfte einer gleichmäßigen Ausdauerfahrt. Sie misst den "kardiovaskulären Drift".',
     formula: 'Decoupling (%) = [ (EF_erste_Hälfte - EF_zweite_Hälfte) / EF_erste_Hälfte ] × 100',
     unit: '% (Prozent Drift)',
     origin: 'Joe Friel (The Cyclist\'s Training Bible)',
@@ -516,7 +671,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Wenn das Decoupling bei 3 Stunden unter 5 % bleibt, ist deine aerobe Basis bereit für Intervalle oder längere Umfänge.',
       'Trinke ausreichend Elektrolyte: Dehydration von nur 2 % des Körpergewichts lässt den Puls um 5–10 bpm driften.'
     ],
-    tags: ['Decoupling', 'Pw:HR', 'Pulsdrift', 'Kardiovaskulärer Drift', 'Joe Friel']
+    tags: ['Decoupling', 'Pw:HR', 'Pulsdrift', 'Kardiovaskulärer Drift', 'Joe Friel'],
+    paperIds: ['coggan_allen_2010', 'plews_2013']
   },
 
   // --- METABOLISM & NUTRITION ---
@@ -526,7 +682,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'kJ & kcal',
     category: 'nutrition',
     badgeColor: 'amber',
-    definition: 'Kilojoules (kJ) messen die reine physikalische Arbeit, die am Pedal geleistet wurde. Da der menschliche Wirkungsgrad auf dem Rad bei ca. 22–24 % liegt (4,184 kJ pro kcal), entspricht 1 kJ mechanische Arbeit am Pedal nahezu 1:1 einer verbrannten Kilokalorie (kcal) Stoffwechselenergie.',
+    definition:
+      'Kilojoules (kJ) messen die reine physikalische Arbeit, die am Pedal geleistet wurde. Da der menschliche Wirkungsgrad auf dem Rad bei ca. 22–24 % liegt (4,184 kJ pro kcal), entspricht 1 kJ mechanische Arbeit am Pedal nahezu 1:1 einer verbrannten Kilokalorie (kcal) Stoffwechselenergie.',
     formula: 'Arbeit (kJ) = (Durchschnittsleistung in Watt × Belastungszeit in Sekunden) / 1000 ≈ Verbrauch in kcal',
     unit: 'kJ (Arbeit) / kcal (Stoffwechselenergie)',
     origin: 'Thermodynamik & Arbeitsphysiologie',
@@ -544,7 +701,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Führe bei Fahrten über 90 Minuten 50–70 % der verbrauchten Kohlenhydrate bereits auf dem Rad zu.',
       'Nutze die kJ-Zahl direkt zur Planung deiner Mahlzeiten nach dem Training.'
     ],
-    tags: ['Kalorien', 'Kilojoules', 'kJ', 'kcal', 'Energieverbrauch', 'Wirkungsgrad']
+    tags: ['Kalorien', 'Kilojoules', 'kJ', 'kcal', 'Energieverbrauch', 'Wirkungsgrad'],
+    paperIds: ['martin_1998', 'jeukendrup_2014']
   },
   {
     id: 'carbs_intake',
@@ -552,7 +710,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Carbs (g/h)',
     category: 'nutrition',
     badgeColor: 'amber',
-    definition: 'Die stündlich über Sportgetränke, Gels und Riegel aufgenommene Menge an Kohlenhydraten in Gramm. Kohlenhydrate sind der limitierende Treibstoff für Schwellen- und Kletterleistungen über 75 % FTP.',
+    definition:
+      'Die stündlich über Sportgetränke, Gels und Riegel aufgenommene Menge an Kohlenhydraten in Gramm. Kohlenhydrate sind der limitierende Treibstoff für Schwellen- und Kletterleistungen über 75 % FTP.',
     formula: 'Bedarf (g/h) = 30 – 60 g/h (Glukose) oder bis 90 – 120 g/h (2:1 / 1:0.8 Glukose-Fruktose-Mix)',
     unit: 'g/h (Gramm pro Stunde)',
     origin: 'Prof. Asker Jeukendrup (GSSI / Maurten & Wissenschaft)',
@@ -571,8 +730,10 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Beginne bereits in den ersten 15 Minuten der Fahrt mit kleinen Schlucken Kohlenhydratgetränk, nicht erst wenn das Hungergefühl einsetzt.',
       'Trainiere deine Rennverpflegung immer vorab im Training unter vollem Renntempo.'
     ],
-    tags: ['Kohlenhydrate', 'Carbs', 'Ernährung', 'Hungerast', 'Gels', 'Magen-Darm']
+    tags: ['Kohlenhydrate', 'Carbs', 'Ernährung', 'Hungerast', 'Gels', 'Magen-Darm'],
+    paperIds: ['jeukendrup_2014']
   },
+
   // --- RUNNING & TRAIL ---
   {
     id: 'gap',
@@ -580,7 +741,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'GAP / NGP',
     category: 'running',
     badgeColor: 'emerald',
-    definition: 'Die auf ebenes Gelände normierte Lauf-Pace (Grade Adjusted Pace). Steigungen erhöhen den metabolischen Energiebedarf deutlich stärker als ihn Bergab-Passagen einsparen – die GAP rechnet jeden Abschnitt über die biomechanische Minetti-Kurve in eine äquivalente Flachland-Pace um (Pausen werden zuvor herausgerechnet). Die NGP gewichtet diese intensitätsmäßig über die gesamte Aktivität.',
+    definition:
+      'Die auf ebenes Gelände normierte Lauf-Pace (Grade Adjusted Pace). Steigungen erhöhen den metabolischen Energiebedarf deutlich stärker als ihn Bergab-Passagen einsparen – die GAP rechnet jeden Abschnitt über die biomechanische Minetti-Kurve in eine äquivalente Flachland-Pace um (Pausen werden zuvor herausgerechnet). Die NGP gewichtet diese intensitätsmäßig über die gesamte Aktivität.',
     formula: 'GAP-Geschwindigkeit = Laufgeschwindigkeit × Minetti-Kostenfaktor(Steigung) / Kosten(0 %)',
     unit: 'min/km (Pace)',
     origin: 'Prof. Alberto Minetti (2002) / Strava & TrainingPeaks Standard',
@@ -598,7 +760,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Steuere Bergläufe nach GAP statt nach Ist-Pace, damit du am Fuß des Anstiegs nicht überziehst.',
       'Standzeiten und Aufzeichnungs-Pausen fließen nicht in die Durchschnitts-GAP oder NGP ein.'
     ],
-    tags: ['Laufen', 'Trail', 'GAP', 'NGP', 'Steigung', 'Minetti', 'Pace']
+    tags: ['Laufen', 'Trail', 'GAP', 'NGP', 'Steigung', 'Minetti', 'Pace'],
+    paperIds: ['minetti_2002'],
+    calculatorId: 'running_gap'
   },
   {
     id: 'rtss',
@@ -606,7 +770,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'rTSS',
     category: 'running',
     badgeColor: 'indigo',
-    definition: 'Das Lauf-Äquivalent zum Training Stress Score (TSS). Während beim Radfahren Wattwerte genutzt werden, quantifiziert rTSS die objektive Laufbelastung aus pausenfreier Bewegungsdauer, der steigungsbereinigten Normalized Graded Pace (NGP) und deiner persönlichen Critical Speed / Laktatschwellen-Pace.',
+    definition:
+      'Das Lauf-Äquivalent zum Training Stress Score (TSS). Während beim Radfahren Wattwerte genutzt werden, quantifiziert rTSS die objektive Laufbelastung aus pausenfreier Bewegungsdauer, der steigungsbereinigten Normalized Graded Pace (NGP) und deiner persönlichen Critical Speed / Laktatschwellen-Pace.',
     formula: 'rTSS = (Bewegungszeit_s × NGP_m/s × IF) / (CS_m/s × 3600) × 100   mit IF = NGP / CS',
     unit: 'Punkte (100 = 1 Std. bei Critical Speed)',
     origin: 'TrainingPeaks / Dr. Phil Skiba',
@@ -625,7 +790,9 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Prüfe dein NGP-zu-CS-Verhältnis (IF): Ein Wert > 0,95 über > 60 Min spricht für eine sehr hohe Schwellendichte.',
       'Aufzeichnungs- und Standpausen werden aus der Bewegungszeit entfernt, sodass Pausen den rTSS nicht verfälschen.'
     ],
-    tags: ['rTSS', 'Laufen', 'Belastung', 'NGP', 'Intensity Factor', 'Training Stress']
+    tags: ['rTSS', 'Laufen', 'Belastung', 'NGP', 'Intensity Factor', 'Training Stress'],
+    paperIds: ['coggan_allen_2010', 'minetti_2002', 'morton_1990'],
+    calculatorId: 'running_gap'
   },
   {
     id: 'critical_speed_dbal',
@@ -633,7 +800,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'CS & D\'bal',
     category: 'running',
     badgeColor: 'cyan',
-    definition: 'Critical Speed (CS) ist die höchste nachhaltig aerob aufrechterhaltbare Laufgeschwindigkeit (vergleichbar mit CP/FTP beim Radfahren). D\' ("D-Prime", Einheit Meter) ist dein begrenzter anaerober Distanzspeicher oberhalb von CS. Das D\'bal-Modell verfolgt – analog zu W\'bal beim Radfahren – wie viel deiner anaeroben Reserve an Anstiegen oder in Intervallen verbraucht wird und wie schnell sie in Erholungspassagen oder Pausen regeneriert.',
+    definition:
+      'Critical Speed (CS) ist die höchste nachhaltig aerob aufrechterhaltbare Laufgeschwindigkeit (vergleichbar mit CP/FTP beim Radfahren). D\' ("D-Prime", Einheit Meter) ist dein begrenzter anaerober Distanzspeicher oberhalb von CS. Das D\'bal-Modell verfolgt – analog zu W\'bal beim Radfahren – wie viel deiner anaeroben Reserve an Anstiegen oder in Intervallen verbraucht wird und wie schnell sie in Erholungspassagen oder Pausen regeneriert.',
     formula: 'Verbrauch (dt): ΔD\' = -(v_GAP - CS) · dt   |   Erholung (dt, inkl. Pausen mit v=0): Skiba-Exponentialkurve gegen D\'₀',
     unit: 'CS in min/km (m/s) · D\'bal in m & %',
     origin: 'Skiba, Jones & Vanhatalo (Critical-Speed-Modell)',
@@ -651,7 +819,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Nutze die GAP-Geschwindigkeit für CS & D\'bal, weil steile Trail-Anstiege sonst durch langsame km/h falsch als Erholung gewertet würden.',
       'Während Standpausen erholt sich D\'bal mit maximalem Erholungsgradienten (v = 0 m/s).'
     ],
-    tags: ['D\'bal', 'D-bal', 'Critical Speed', 'CS', 'Anaerob', 'Laufen', 'Skiba', 'Match']
+    tags: ['D\'bal', 'D-bal', 'Critical Speed', 'CS', 'Anaerob', 'Laufen', 'Skiba', 'Match'],
+    paperIds: ['skiba_2012', 'daniels_1979']
   },
   {
     id: 'pa_hr',
@@ -659,7 +828,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Pa:HR (EF & Drift)',
     category: 'running',
     badgeColor: 'rose',
-    definition: 'Pa:HR kombiniert zwei zentrale Herzfrequenz-Laufmetriken: Den Efficiency Factor (EF = GAP-Geschwindigkeit in m/min geteilt durch die Ø Herzfrequenz) sowie die Aerobe Entkopplung ("Cardiac Drift", Vergleich von EF in der 1. vs. 2. Laufhälfte). Beides misst, wie ökonomisch dein Herz-Kreislauf-System arbeitet.',
+    definition:
+      'Pa:HR kombiniert zwei zentrale Herzfrequenz-Laufmetriken: Den Efficiency Factor (EF = GAP-Geschwindigkeit in m/min geteilt durch die Ø Herzfrequenz) sowie die Aerobe Entkopplung ("Cardiac Drift", Vergleich von EF in der 1. vs. 2. Laufhälfte). Beides misst, wie ökonomisch dein Herz-Kreislauf-System arbeitet.',
     formula: 'EF = v_GAP (m/min) / HF (bpm)   |   Drift (%) = ((EF₁ - EF₂) / EF₁) × 100',
     unit: 'EF in m/min/bpm · Entkopplung in %',
     origin: 'Joe Friel (Training Bible / Endurance Metrics)',
@@ -677,7 +847,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Wird nur berechnet, wenn sowohl Lauf-Pace/GAP als auch echte Herzfrequenzdaten vorliegen (mind. 20 Min aktive Laufzeit für stabilen Drift).',
       'Durch pausenfreie Auswertung verfälschen Trink- oder Ampelstopps den Durchschnittspuls nicht.'
     ],
-    tags: ['Pa:HR', 'EF', 'Efficiency Factor', 'Drift', 'Entkopplung', 'Herzfrequenz', 'Laufen']
+    tags: ['Pa:HR', 'EF', 'Efficiency Factor', 'Drift', 'Entkopplung', 'Herzfrequenz', 'Laufen'],
+    paperIds: ['coggan_allen_2010', 'daniels_1979']
   },
   {
     id: 'running_cadence',
@@ -685,7 +856,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'Cadence (spm)',
     category: 'running',
     badgeColor: 'violet',
-    definition: 'Die Anzahl der Bodenkontakte beider Füße pro Minute (Steps per Minute, spm). Viele Laufuhren und FIT-Dateien speichern technisch nur ganze Schrittzyklen eines Beines (z.B. 85–95 Zyklen/min); diese App erkennt Einbein-Werte (< 110) automatisch und normalisiert sie konsistent auf volle spm (170–190 spm), jeweils getrennt für Flachland, Anstieg und Gefälle (ohne Pausen).',
+    definition:
+      'Die Anzahl der Bodenkontakte beider Füße pro Minute (Steps per Minute, spm). Viele Laufuhren und FIT-Dateien speichern technisch nur ganze Schrittzyklen eines Beines (z.B. 85–95 Zyklen/min); diese App erkennt Einbein-Werte (< 110) automatisch und normalisiert sie konsistent auf volle spm (170–190 spm), jeweils getrennt für Flachland, Anstieg und Gefälle (ohne Pausen).',
     formula: 'spm = Rohwert < 110 ? Rohwert × 2 : Rohwert   (nur aktive Laufsegmente)',
     unit: 'spm (Schritte pro Minute)',
     origin: 'Laufbiomechanik (Jack Daniels / Sports Biomechanics)',
@@ -703,7 +875,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Erhöhe deine Schrittfrequenz behutsam in 2–3 %-Schritten, statt abrupt auf 180 spm umzustellen.',
       'Bergab helfen etwas kürzere, schnellere Schritte (höhere spm), um die Aufprallkräfte abzufedern.'
     ],
-    tags: ['Cadence', 'Schrittfrequenz', 'spm', 'Lauftechnik', 'Laufen', 'Biomechanik']
+    tags: ['Cadence', 'Schrittfrequenz', 'spm', 'Lauftechnik', 'Laufen', 'Biomechanik'],
+    paperIds: ['daniels_1979']
   },
   {
     id: 'wbal',
@@ -711,7 +884,8 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
     shortName: 'W\'bal',
     category: 'power',
     badgeColor: 'cyan',
-    definition: 'Die verbleibende anaerobe Arbeitskapazität (Batterieladung) oberhalb der Critical Power (CP) beim Radfahren. Jeder Antritt und jeder steile Anstieg über CP entlädt den Speicher W\' (gemessen in Kilojoule, kJ); in lockeren Abfahrten und während Pausen (P = 0 W) füllt sich der Speicher nach Dr. Phil Skibas Exponentialmodell wieder auf. Für Lauftracks verwendet diese App stattdessen Critical Speed (CS) & D\'bal.',
+    definition:
+      'Die verbleibende anaerobe Arbeitskapazität (Batterieladung) oberhalb der Critical Power (CP) beim Radfahren. Jeder Antritt und jeder steile Anstieg über CP entlädt den Speicher W\' (gemessen in Kilojoule, kJ); in lockeren Abfahrten und während Pausen (P = 0 W) füllt sich der Speicher nach Dr. Phil Skibas Exponentialmodell wieder auf. Für Lauftracks verwendet diese App stattdessen Critical Speed (CS) & D\'bal.',
     formula: 'W\'bal(t) = W\' - ∫ (W_exp(u)) · e^(-(t-u)/τ) du   mit τ = 546 · e^(-0.01·(CP - P)) + 316',
     unit: 'kJ & % Reserve (Radsport)',
     origin: 'Dr. Philip F. Skiba (2012, W\'bal-Differentialmodell)',
@@ -729,67 +903,214 @@ export const GLOSSARY_METRICS: GlossaryMetric[] = [
       'Achte auf Standzeiten und Rollpassagen: Die Zeitachse rechnet reale Erholung (0 W) korrekt in die W\'bal-Regeneration ein.',
       'Nutze die Split-Matches-Analyse im Cockpit, um deine härtesten Belastungsspitzen ("Matches") auf der Strecke zu identifizieren.'
     ],
-    tags: ['W\'bal', 'Wbal', 'W-Prime', 'CP', 'Skiba', 'Anaerob', 'Radsport', 'Matches']
+    tags: ['W\'bal', 'Wbal', 'W-Prime', 'CP', 'Skiba', 'Anaerob', 'Radsport', 'Matches'],
+    paperIds: ['skiba_2012']
+  }
+];
+
+const METRIC_CATEGORIES: { id: MetricCategory; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'all', label: 'Alle', icon: BookOpen },
+  { id: 'training_load', label: 'Belastung', icon: TrendingUp },
+  { id: 'power', label: 'Watt', icon: Zap },
+  { id: 'running', label: 'Laufen', icon: Footprints },
+  { id: 'climbing', label: 'Klettern', icon: Mountain },
+  { id: 'cardio', label: 'Physiologie', icon: Heart },
+  { id: 'efficiency', label: 'Effizienz', icon: Activity },
+  { id: 'nutrition', label: 'Ernährung', icon: Flame }
+];
+
+const CATEGORY_LABEL_MAP: Record<Exclude<MetricCategory, 'all'>, string> = {
+  training_load: 'Belastung & Form',
+  power: 'Watt & Leistung',
+  running: 'Laufen & Trail',
+  climbing: 'Klettern & Pässe',
+  cardio: 'Puls & Physiologie',
+  efficiency: 'Effizienz & Verteilung',
+  nutrition: 'Energie & Ernährung'
+};
+
+const CALCULATOR_ITEMS: {
+  id: CalculatorType;
+  title: string;
+  subtitle: string;
+  metricIds: string[];
+  paperIds: string[];
+}[] = [
+  {
+    id: 'vam',
+    title: 'VAM-Kletterrechner',
+    subtitle: 'Vertikale Steigrate (m/h)',
+    metricIds: ['vam'],
+    paperIds: ['martin_1998']
+  },
+  {
+    id: 'tss',
+    title: 'TSS & Belastung',
+    subtitle: 'Training Stress aus NP & FTP',
+    metricIds: ['tss', 'ftp'],
+    paperIds: ['coggan_allen_2010', 'foster_1998']
+  },
+  {
+    id: 'if_vi',
+    title: 'IF & Pacing (VI)',
+    subtitle: 'Intensität & Gleichmäßigkeit',
+    metricIds: ['if', 'vi', 'np'],
+    paperIds: ['coggan_allen_2010']
+  },
+  {
+    id: 'climb_score',
+    title: 'Bergwertungs-Score',
+    subtitle: 'Anstiegskategorie HC bis Kat 4',
+    metricIds: ['climb_category', 'gradient'],
+    paperIds: ['martin_1998']
+  },
+  {
+    id: 'running_gap',
+    title: 'Lauf-GAP & rTSS',
+    subtitle: 'Steigungskorrektur nach Minetti',
+    metricIds: ['gap', 'rtss'],
+    paperIds: ['minetti_2002', 'coggan_allen_2010']
   }
 ];
 
 interface SportMetricsGlossaryModalProps {
   onClose: () => void;
   initialMetricId?: string;
+  initialTab?: 'glossary' | 'library' | 'calculator';
+  initialPaperId?: string;
   isDark?: boolean;
 }
 
 export const SportMetricsGlossaryModal: React.FC<SportMetricsGlossaryModalProps> = ({
   onClose,
   initialMetricId,
-  isDark
+  initialTab = 'glossary',
+  initialPaperId
 }) => {
+  const resolvedInitialMetric = useMemo(() => {
+    const alias = resolveMetricIdAlias(initialMetricId);
+    if (alias && GLOSSARY_METRICS.some((m) => m.id === alias)) {
+      return alias;
+    }
+    return GLOSSARY_METRICS[0].id;
+  }, [initialMetricId]);
+
+  const [activeTab, setActiveTab] = useState<'glossary' | 'library' | 'calculator'>(initialTab);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(Boolean(initialMetricId || initialPaperId));
+
+  // Glossary state
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<MetricCategory>('all');
-  const [selectedMetricId, setSelectedMetricId] = useState<string>(
-    initialMetricId || GLOSSARY_METRICS[0].id
-  );
-  const [activeTab, setActiveTab] = useState<'glossary' | 'calculator'>('glossary');
+  const [selectedMetricId, setSelectedMetricId] = useState<string>(resolvedInitialMetric);
 
-  // Interactive Calculator State
-  const [calcType, setCalcType] = useState<'vam' | 'tss' | 'if_vi' | 'climb_score' | 'running_gap'>('vam');
-  
-  // VAM Calculator inputs
+  // Library state
+  const [paperSearchQuery, setPaperSearchQuery] = useState('');
+  const [selectedPaperTopic, setSelectedPaperTopic] = useState<PaperTopic>('all');
+  const [selectedPaperId, setSelectedPaperId] = useState<string>(
+    initialPaperId && getPaperById(initialPaperId) ? initialPaperId : SCIENTIFIC_PAPERS[0].id
+  );
+  const [copiedPaperId, setCopiedPaperId] = useState<string | null>(null);
+
+  // Calculator state
+  const [calcType, setCalcType] = useState<CalculatorType>('vam');
   const [calcEleGain, setCalcEleGain] = useState(650);
   const [calcTimeMin, setCalcTimeMin] = useState(38);
-  
-  // TSS Calculator inputs
   const [calcDurationMin, setCalcDurationMin] = useState(120);
   const [calcNp, setCalcNp] = useState(230);
   const [calcFtp, setCalcFtp] = useState(260);
   const [calcAvgPower, setCalcAvgPower] = useState(210);
-
-  // Running GAP & rTSS Calculator inputs
-  const [calcRunPaceSecKm, setCalcRunPaceSecKm] = useState(315); // 5:15 min/km
+  const [calcRunPaceSecKm, setCalcRunPaceSecKm] = useState(315);
   const [calcRunGradePct, setCalcRunGradePct] = useState(6);
-  const [calcRunCsSecKm, setCalcRunCsSecKm] = useState(270); // 4:30 min/km
+  const [calcRunCsSecKm, setCalcRunCsSecKm] = useState(270);
   const [calcRunDurationMin, setCalcRunDurationMin] = useState(60);
-
-  // Climb Score Calculator inputs
   const [calcClimbEle, setCalcClimbEle] = useState(900);
   const [calcClimbDist, setCalcClimbDist] = useState(12.5);
 
+  useEffect(() => {
+    if (initialMetricId) {
+      const resolved = resolveMetricIdAlias(initialMetricId);
+      if (resolved && GLOSSARY_METRICS.some((m) => m.id === resolved)) {
+        setSelectedMetricId(resolved);
+        setActiveTab('glossary');
+        setMobileDetailOpen(true);
+      }
+    }
+  }, [initialMetricId]);
+
+  useEffect(() => {
+    if (initialPaperId && getPaperById(initialPaperId)) {
+      setSelectedPaperId(initialPaperId);
+      setActiveTab('library');
+      setMobileDetailOpen(true);
+    }
+  }, [initialPaperId]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   const filteredMetrics = useMemo(() => {
-    return GLOSSARY_METRICS.filter(m => {
-      const matchesCat = selectedCategory === 'all' || m.category === selectedCategory;
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch = !q || 
-        m.name.toLowerCase().includes(q) ||
-        m.shortName.toLowerCase().includes(q) ||
-        m.definition.toLowerCase().includes(q) ||
-        m.tags.some(t => t.toLowerCase().includes(q));
-      return matchesCat && matchesSearch;
+    const q = searchQuery.toLowerCase().trim();
+    return GLOSSARY_METRICS.filter((metric) => {
+      const matchesCategory = selectedCategory === 'all' || metric.category === selectedCategory;
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      return (
+        metric.name.toLowerCase().includes(q) ||
+        metric.shortName.toLowerCase().includes(q) ||
+        metric.definition.toLowerCase().includes(q) ||
+        metric.tags.some((tag) => tag.toLowerCase().includes(q))
+      );
     });
   }, [searchQuery, selectedCategory]);
 
   const activeMetric = useMemo(() => {
-    return GLOSSARY_METRICS.find(m => m.id === selectedMetricId) || GLOSSARY_METRICS[0];
+    return GLOSSARY_METRICS.find((m) => m.id === selectedMetricId) || GLOSSARY_METRICS[0];
   }, [selectedMetricId]);
+
+  const activeMetricPapers = useMemo(() => {
+    const fromIds = activeMetric.paperIds
+      .map((id) => getPaperById(id))
+      .filter((p): p is ScientificPaper => Boolean(p));
+    if (fromIds.length > 0) return fromIds;
+    return getPapersForMetric(activeMetric.id);
+  }, [activeMetric]);
+
+  const filteredPapers = useMemo(() => {
+    const q = paperSearchQuery.toLowerCase().trim();
+    return SCIENTIFIC_PAPERS.filter((paper) => {
+      const matchesTopic = selectedPaperTopic === 'all' || paper.topic === selectedPaperTopic;
+      if (!matchesTopic) return false;
+      if (!q) return true;
+      return (
+        paper.title.toLowerCase().includes(q) ||
+        paper.authors.toLowerCase().includes(q) ||
+        paper.shortCitation.toLowerCase().includes(q) ||
+        String(paper.year).includes(q) ||
+        paper.methodName.toLowerCase().includes(q) ||
+        paper.journal.toLowerCase().includes(q) ||
+        paper.abstractDe.toLowerCase().includes(q) ||
+        paper.keyFindings.some((f) => f.toLowerCase().includes(q)) ||
+        paper.appUsage.some((u) => u.toLowerCase().includes(q))
+      );
+    });
+  }, [paperSearchQuery, selectedPaperTopic]);
+
+  const activePaper = useMemo(() => {
+    return getPaperById(selectedPaperId) || SCIENTIFIC_PAPERS[0];
+  }, [selectedPaperId]);
+
+  const activePaperMetrics = useMemo(() => {
+    return activePaper.relatedMetricIds
+      .map((id) => GLOSSARY_METRICS.find((m) => m.id === id))
+      .filter((m): m is GlossaryMetric => Boolean(m));
+  }, [activePaper]);
 
   // Calculations
   const calculatedVam = useMemo(() => {
@@ -801,8 +1122,7 @@ export const SportMetricsGlossaryModal: React.FC<SportMetricsGlossaryModalProps>
     if (calcFtp <= 0 || calcDurationMin <= 0) return 0;
     const ifVal = calcNp / calcFtp;
     const durationSec = calcDurationMin * 60;
-    const tss = ((durationSec * calcNp * ifVal) / (calcFtp * 3600)) * 100;
-    return Math.round(tss);
+    return Math.round(((durationSec * calcNp * ifVal) / (calcFtp * 3600)) * 100);
   }, [calcDurationMin, calcNp, calcFtp]);
 
   const calculatedIf = useMemo(() => {
@@ -845,124 +1165,215 @@ export const SportMetricsGlossaryModal: React.FC<SportMetricsGlossaryModalProps>
     };
   }, [calcRunPaceSecKm, calcRunGradePct, calcRunCsSecKm, calcRunDurationMin]);
 
-  const categories: { id: MetricCategory; label: string; icon: any }[] = [
-    { id: 'all', label: 'Alle Metriken', icon: BookOpen },
-    { id: 'running', label: 'Laufen & Trail', icon: Footprints },
-    { id: 'climbing', label: 'Klettern & Pässe', icon: Mountain },
-    { id: 'power', label: 'Watt & Leistung', icon: Zap },
-    { id: 'training_load', label: 'Belastung & Form (PMC)', icon: TrendingUp },
-    { id: 'cardio', label: 'Puls & Physiologie', icon: Heart },
-    { id: 'efficiency', label: 'Effizienz & Pacing', icon: Activity },
-    { id: 'nutrition', label: 'Energie & Ernährung', icon: Flame }
-  ];
+  const activeCalculatorMeta = useMemo(
+    () => CALCULATOR_ITEMS.find((item) => item.id === calcType) || CALCULATOR_ITEMS[0],
+    [calcType]
+  );
+
+  const openMetricInGlossary = (metricId: string) => {
+    const resolved = resolveMetricIdAlias(metricId) ?? metricId;
+    if (!GLOSSARY_METRICS.some((m) => m.id === resolved)) return;
+    triggerHaptic('light');
+    setSelectedCategory('all');
+    setSearchQuery('');
+    setSelectedMetricId(resolved);
+    setActiveTab('glossary');
+    setMobileDetailOpen(true);
+  };
+
+  const openPaperInLibrary = (paperId: string) => {
+    if (!getPaperById(paperId)) return;
+    triggerHaptic('light');
+    setSelectedPaperTopic('all');
+    setPaperSearchQuery('');
+    setSelectedPaperId(paperId);
+    setActiveTab('library');
+    setMobileDetailOpen(true);
+  };
+
+  const openCalculator = (calculatorId: CalculatorType) => {
+    triggerHaptic('light');
+    setCalcType(calculatorId);
+    setActiveTab('calculator');
+    setMobileDetailOpen(true);
+  };
+
+  const handleCopyCitation = (paper: ScientificPaper) => {
+    const doiSuffix = paper.links.doiUrl ? ` ${paper.links.doiUrl}` : '';
+    const citationText = `${paper.authors} (${paper.year}). ${paper.title}. ${paper.journal}.${doiSuffix}`;
+    navigator.clipboard?.writeText(citationText).catch(() => {});
+    setCopiedPaperId(paper.id);
+    triggerHaptic('light');
+    window.setTimeout(() => {
+      setCopiedPaperId((prev) => (prev === paper.id ? null : prev));
+    }, 1800);
+  };
+
+  const resetActiveCalculator = () => {
+    triggerHaptic('light');
+    if (calcType === 'vam') {
+      setCalcEleGain(650);
+      setCalcTimeMin(38);
+    } else if (calcType === 'tss') {
+      setCalcDurationMin(120);
+      setCalcNp(230);
+      setCalcFtp(260);
+    } else if (calcType === 'if_vi') {
+      setCalcNp(230);
+      setCalcFtp(260);
+      setCalcAvgPower(210);
+    } else if (calcType === 'climb_score') {
+      setCalcClimbEle(900);
+      setCalcClimbDist(12.5);
+    } else if (calcType === 'running_gap') {
+      setCalcRunPaceSecKm(315);
+      setCalcRunGradePct(6);
+      setCalcRunCsSecKm(270);
+      setCalcRunDurationMin(60);
+    }
+  };
 
   return (
-    <div 
-      className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-slate-900/80 backdrop-blur-md overflow-hidden cursor-pointer"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sport-Metriken & Wissenschaftliche Bibliothek"
     >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 10 }}
-        transition={{ duration: 0.2 }}
+      <div
+        className="w-full max-w-6xl h-[92vh] sm:h-[88vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-slate-100"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl h-[calc(100dvh-1rem)] sm:h-[92vh] max-h-[850px] bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden cursor-default"
       >
-        {/* Modal Header */}
-        <div className="px-3 sm:px-5 py-3 sm:py-3.5 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0 gap-2">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="p-2 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white shadow-md shrink-0">
-              <BookOpen size={20} className="stroke-[2.5]" />
+        {/* Unified Adaptive Header */}
+        <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+              <BookOpen className="w-4 h-4" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <h2 className="text-sm sm:text-base font-black tracking-tight truncate">Sport-Metriken & Glossar</h2>
-              </div>
-              <p className="text-xs text-slate-400 truncate hidden sm:block">
-                Präzise Definitionen, Formeln &amp; Referenzwerte für Radsport und Laufen (GAP, rTSS, CS, D&apos;bal, Pa:HR, W&apos;bal, FTP)
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+                Sport-Metriken &amp; Wissenschaft
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {GLOSSARY_METRICS.length} Metriken · {SCIENTIFIC_PAPERS.length} Primärstudien · 5 Praxisrechner
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* View Mode Toggle */}
-            <div className="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700">
+          <div className="flex items-center gap-2 sm:gap-3 ml-auto">
+            <nav
+              aria-label="Glossar-Bereiche"
+              className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800"
+            >
               <button
-                onClick={() => { triggerHaptic('light'); setActiveTab('glossary'); }}
-                className={`px-2.5 sm:px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1 cursor-pointer ${
+                type="button"
+                onClick={() => {
+                  setActiveTab('glossary');
+                  triggerHaptic('light');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'glossary'
-                    ? 'bg-indigo-600 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <BookOpen size={13} />
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>Glossar</span>
               </button>
               <button
-                onClick={() => { triggerHaptic('light'); setActiveTab('calculator'); }}
-                className={`px-2.5 sm:px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1 cursor-pointer ${
-                  activeTab === 'calculator'
-                    ? 'bg-indigo-600 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
+                type="button"
+                onClick={() => {
+                  setActiveTab('library');
+                  triggerHaptic('light');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'library'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Calculator size={13} />
+                <Library className="w-3.5 h-3.5 shrink-0" />
+                <span>Bibliothek</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('calculator');
+                  triggerHaptic('light');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'calculator'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5 shrink-0" />
                 <span>Rechner</span>
               </button>
-            </div>
+            </nav>
 
             <button
-              onClick={() => { triggerHaptic('light'); onClose(); }}
-              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
-              title="Schließen (Esc)"
-              aria-label="Schließen"
+              type="button"
+              onClick={onClose}
+              aria-label="Glossar schließen"
+              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              <X size={20} />
+              <X className="w-5 h-5" />
             </button>
           </div>
-        </div>
+        </header>
 
-        {activeTab === 'glossary' ? (
-          <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-            {/* Left Sidebar: Search & Metric Selection List */}
-            <div className="w-full md:w-80 border-r border-slate-200 dark:border-slate-800 flex flex-col bg-slate-50/50 dark:bg-slate-950/40 shrink-0">
-              {/* Search Bar */}
-              <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
+        {/* TAB 1: GLOSSAR */}
+        {activeTab === 'glossary' && (
+          <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+            {/* Left Navigation Rail */}
+            <aside
+              className={`${
+                mobileDetailOpen ? 'hidden md:flex' : 'flex'
+              } w-full md:w-80 lg:w-88 shrink-0 flex-col min-h-0 bg-slate-50/70 dark:bg-slate-950/50 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800`}
+            >
+              <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3 shrink-0">
                 <div className="relative">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Metrik suchen (z.B. GAP, D'bal, rTSS, VAM, FTP)..."
-                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-slate-800 dark:text-slate-100 placeholder-slate-400 font-medium"
+                    placeholder="Metrik suchen (z.B. ACWR, GAP, TSS)…"
+                    className="w-full pl-9 pr-8 py-2 text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                   />
                   {searchQuery && (
                     <button
+                      type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      aria-label="Suche leeren"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                     >
-                      <X size={12} />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                {/* Category Pills */}
-                <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-none">
-                  {categories.map(cat => {
+                <div className="flex flex-wrap gap-1.5">
+                  {METRIC_CATEGORIES.map((cat) => {
                     const Icon = cat.icon;
+                    const isSelected = selectedCategory === cat.id;
                     return (
                       <button
                         key={cat.id}
-                        onClick={() => { triggerHaptic('light'); setSelectedCategory(cat.id); }}
-                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold shrink-0 transition-all flex items-center gap-1 cursor-pointer ${
-                          selectedCategory === cat.id
-                            ? 'bg-indigo-600 text-white shadow-sm'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-850'
+                        type="button"
+                        onClick={() => {
+                          setSelectedCategory(cat.id);
+                          triggerHaptic('light');
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
                         }`}
                       >
-                        <Icon size={11} />
+                        <Icon className="w-3 h-3 shrink-0" />
                         <span>{cat.label}</span>
                       </button>
                     );
@@ -970,637 +1381,1182 @@ export const SportMetricsGlossaryModal: React.FC<SportMetricsGlossaryModalProps>
                 </div>
               </div>
 
-              {/* Metrics List */}
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70">
                 {filteredMetrics.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    Keine Metriken für "{searchQuery}" gefunden.
+                  <div className="p-6 text-center space-y-2.5">
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      Keine Metrik für „{searchQuery}“ gefunden.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSelectedCategory('all');
+                      }}
+                      className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Filter zurücksetzen
+                    </button>
                   </div>
                 ) : (
-                  filteredMetrics.map(m => {
-                    const isSelected = m.id === activeMetric.id;
+                  filteredMetrics.map((metric) => {
+                    const isSelected = activeMetric.id === metric.id;
                     return (
                       <button
-                        key={m.id}
+                        key={metric.id}
+                        type="button"
                         onClick={() => {
+                          setSelectedMetricId(metric.id);
+                          setMobileDetailOpen(true);
                           triggerHaptic('light');
-                          setSelectedMetricId(m.id);
                         }}
-                        className={`w-full text-left p-2.5 rounded-xl transition-all flex items-center justify-between group cursor-pointer border ${
+                        className={`w-full text-left px-4 py-3 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
                           isSelected
-                            ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-800/80 shadow-sm'
-                            : 'bg-white dark:bg-slate-900/60 border-slate-200/70 dark:border-slate-800/60 hover:bg-slate-100/80 dark:hover:bg-slate-850'
+                            ? 'bg-indigo-50/80 dark:bg-indigo-500/10'
+                            : 'hover:bg-slate-100/80 dark:hover:bg-slate-900/70'
                         }`}
                       >
-                        <div className="min-w-0 pr-2">
-                          <div className="flex items-center gap-2">
-                            <span className={`text-xs font-black tracking-tight ${isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-800 dark:text-slate-200'}`}>
-                              {m.shortName}
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-2">
+                            <span
+                              className={`text-sm font-semibold truncate ${
+                                isSelected
+                                  ? 'text-indigo-700 dark:text-indigo-300'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {metric.shortName}
                             </span>
-                            <span className="text-[9.5px] text-slate-400 dark:text-slate-500 font-mono">
-                              [{m.unit.split(' ')[0]}]
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                              {metric.paperIds.length} {metric.paperIds.length === 1 ? 'Studie' : 'Studien'}
                             </span>
                           </div>
-                          <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5 font-normal">
-                            {m.name}
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {metric.name}
                           </p>
                         </div>
-                        <ChevronRight size={14} className={`shrink-0 transition-transform ${isSelected ? 'text-indigo-600 dark:text-indigo-400 translate-x-0.5' : 'text-slate-400 opacity-40 group-hover:opacity-100'}`} />
+                        <ChevronRight
+                          className={`w-4 h-4 shrink-0 ${
+                            isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-300 dark:text-slate-700'
+                          }`}
+                        />
                       </button>
                     );
                   })
                 )}
               </div>
-            </div>
+            </aside>
 
-            {/* Right Main Panel: Comprehensive Metric Detail View */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-white dark:bg-slate-900">
-              {/* Header Title Section */}
-              <div className="space-y-1.5 border-b border-slate-100 dark:border-slate-800 pb-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
-                      {activeMetric.shortName}
-                    </h3>
-                    <span className="text-sm font-semibold text-slate-400">·</span>
-                    <span className="text-sm font-bold text-slate-600 dark:text-slate-300">
-                      {activeMetric.name}
-                    </span>
+            {/* Right Reading Pane */}
+            <main
+              className={`${
+                mobileDetailOpen ? 'flex' : 'hidden md:flex'
+              } flex-1 flex-col min-h-0 overflow-y-auto bg-white dark:bg-slate-900`}
+            >
+              <div className="md:hidden px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailOpen(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Zur Metrik-Übersicht</span>
+                </button>
+              </div>
+
+              <div className="w-full max-w-3xl mx-auto px-5 sm:px-8 py-6 sm:py-7 space-y-6">
+                {/* Metric Heading */}
+                <div className="border-b border-slate-200 dark:border-slate-800 pb-5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                        {CATEGORY_LABEL_MAP[activeMetric.category]}
+                      </span>
+                      <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                      <span>Einheit: {activeMetric.unit}</span>
+                      {activeMetric.origin && (
+                        <>
+                          <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                          <span>{activeMetric.origin}</span>
+                        </>
+                      )}
+                    </p>
+                    {activeMetric.calculatorId && (
+                      <button
+                        type="button"
+                        onClick={() => openCalculator(activeMetric.calculatorId!)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Calculator className="w-3.5 h-3.5" />
+                        <span>Im Rechner öffnen</span>
+                      </button>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-bold">
-                      Einheit: {activeMetric.unit}
+
+                  <h3 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
+                    {activeMetric.name}
+                    <span className="ml-2 text-base font-mono font-medium text-slate-400 dark:text-slate-500">
+                      ({activeMetric.shortName})
                     </span>
-                  </div>
+                  </h3>
                 </div>
 
-                {activeMetric.origin && (
-                  <p className="text-xs text-slate-400 flex items-center gap-1">
-                    <Info size={12} className="text-indigo-400" />
-                    <span>Ursprung / Urheber: <strong className="text-slate-600 dark:text-slate-300">{activeMetric.origin}</strong></span>
-                  </p>
-                )}
-              </div>
-
-              {/* Definition Block */}
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
-                  <BookOpen size={13} className="text-indigo-500" />
-                  Definition & Wissenschaftliche Bedeutung
-                </h4>
-                <p>{activeMetric.definition}</p>
-              </div>
-
-              {/* Formula Block (if available) */}
-              {activeMetric.formula && (
-                <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-1.5">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-                    <Calculator size={13} className="text-indigo-600 dark:text-indigo-400" />
-                    Mathematische Berechnungsformel
+                {/* Definition */}
+                <section className="space-y-2">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Definition
                   </h4>
-                  <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-indigo-200/70 dark:border-indigo-900/60 font-mono text-xs font-bold text-indigo-900 dark:text-indigo-200 overflow-x-auto">
-                    {activeMetric.formula}
-                  </div>
-                </div>
-              )}
+                  <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+                    {activeMetric.definition}
+                  </p>
+                </section>
 
-              {/* Benchmark Reference Scale */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                  <Scale size={13} className="text-emerald-500" />
-                  Leistungsklassen & Referenz-Skala
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {activeMetric.benchmarks.map((b, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex flex-col justify-between"
-                    >
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          {b.label}
-                        </span>
-                        <div className="text-sm font-black text-indigo-600 dark:text-indigo-400 font-mono mt-0.5">
-                          {b.value}
+                {/* Formula */}
+                {activeMetric.formula && (
+                  <section className="space-y-2">
+                    <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      Berechnungsformel
+                    </h4>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 px-4 py-3.5 overflow-x-auto">
+                      <code className="font-mono text-xs sm:text-sm text-slate-800 dark:text-indigo-300 tabular-nums whitespace-pre-wrap">
+                        {activeMetric.formula}
+                      </code>
+                    </div>
+                  </section>
+                )}
+
+                {/* Benchmarks */}
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Referenzwerte &amp; Einordnung
+                  </h4>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
+                    {activeMetric.benchmarks.map((bm) => (
+                      <div
+                        key={bm.label}
+                        className="px-4 py-3 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            {bm.label}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {bm.desc}
+                          </div>
+                        </div>
+                        <div className="font-mono text-xs sm:text-sm font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums shrink-0">
+                          {bm.value}
                         </div>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
-                        {b.desc}
+                    ))}
+                  </div>
+                </section>
+
+                {/* Interpretation */}
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Praxis-Bewertung
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Zielbereich</span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {activeMetric.interpretation.good}
                       </p>
                     </div>
-                  ))}
-                </div>
-              </div>
 
-              {/* Interpretation Guidelines */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                  <Award size={13} className="text-amber-500" />
-                  Interpretation & Trainingspraxis
-                </h4>
-                <div className="space-y-2 text-xs">
-                  {activeMetric.interpretation.good && (
-                    <div className="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 flex gap-2">
-                      <span className="text-base leading-none">🟢</span>
-                      <div>
-                        <strong className="font-bold">Optimaler Bereich: </strong>
-                        <span>{activeMetric.interpretation.good}</span>
+                    {activeMetric.interpretation.warning && (
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Hinweis</span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                          {activeMetric.interpretation.warning}
+                        </p>
                       </div>
-                    </div>
-                  )}
-                  {activeMetric.interpretation.warning && (
-                    <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 flex gap-2">
-                      <span className="text-base leading-none">⚠️</span>
-                      <div>
-                        <strong className="font-bold">Vorsicht / Warnung: </strong>
-                        <span>{activeMetric.interpretation.warning}</span>
-                      </div>
-                    </div>
-                  )}
-                  {activeMetric.interpretation.pro && (
-                    <div className="p-3 rounded-xl bg-purple-50/80 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/60 text-purple-900 dark:text-purple-200 flex gap-2">
-                      <span className="text-base leading-none">🏆</span>
-                      <div>
-                        <strong className="font-bold">Profi-Niveau: </strong>
-                        <span>{activeMetric.interpretation.pro}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
+                    )}
 
-              {/* Practical Tips */}
-              {activeMetric.practicalTips.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-blue-500" />
-                    Praxistipps für GPX Route Master
+                    {activeMetric.interpretation.pro && (
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-400">
+                          <Award className="w-3.5 h-3.5 shrink-0" />
+                          <span>Leistungsreferenz</span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                          {activeMetric.interpretation.pro}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                {/* Practical Tips */}
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Anwendung im Training
                   </h4>
-                  <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <ul className="space-y-2">
                     {activeMetric.practicalTips.map((tip, idx) => (
-                      <li key={idx} className="flex items-start gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-850 border border-slate-200/70 dark:border-slate-800/70">
-                        <span className="text-indigo-500 font-bold">•</span>
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
+                      >
+                        <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
                         <span>{tip}</span>
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          /* Interactive Metric Calculators Tab */
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
-            <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-              <button
-                onClick={() => { triggerHaptic('light'); setCalcType('vam'); }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  calcType === 'vam'
-                    ? 'bg-purple-600 text-white shadow'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Mountain size={13} />
-                <span>VAM Rechner</span>
-              </button>
-              <button
-                onClick={() => { triggerHaptic('light'); setCalcType('tss'); }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  calcType === 'tss'
-                    ? 'bg-indigo-600 text-white shadow'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <TrendingUp size={13} />
-                <span>TSS Rechner</span>
-              </button>
-              <button
-                onClick={() => { triggerHaptic('light'); setCalcType('if_vi'); }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  calcType === 'if_vi'
-                    ? 'bg-blue-600 text-white shadow'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Zap size={13} />
-                <span>IF & VI Pacing</span>
-              </button>
-              <button
-                onClick={() => { triggerHaptic('light'); setCalcType('climb_score'); }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  calcType === 'climb_score'
-                    ? 'bg-rose-600 text-white shadow'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Award size={13} />
-                <span>Bergwertungs-Score</span>
-              </button>
-              <button
-                onClick={() => { triggerHaptic('light'); setCalcType('running_gap'); }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  calcType === 'running_gap'
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Footprints size={13} />
-                <span>Lauf-GAP &amp; rTSS</span>
-              </button>
-            </div>
+                </section>
 
-            {calcType === 'vam' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
-                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                    <Mountain size={16} className="text-purple-500" />
-                    VAM Steiggeschwindigkeits-Simulator
-                  </h4>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Höhenunterschied (m)</label>
-                      <span className="text-purple-600 dark:text-purple-400 font-mono font-black">{calcEleGain} m</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="50"
-                      max="2500"
-                      step="25"
-                      value={calcEleGain}
-                      onChange={(e) => setCalcEleGain(Number(e.target.value))}
-                      className="w-full accent-purple-600"
-                    />
+                {/* Scientific Foundations Cross-Links */}
+                <section className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <Library className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>Wissenschaftliche Grundlagen ({activeMetricPapers.length})</span>
+                    </h4>
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Kletterzeit (Minuten)</label>
-                      <span className="text-purple-600 dark:text-purple-400 font-mono font-black">{calcTimeMin} min</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="3"
-                      max="180"
-                      step="1"
-                      value={calcTimeMin}
-                      onChange={(e) => setCalcTimeMin(Number(e.target.value))}
-                      className="w-full accent-purple-600"
-                    />
-                  </div>
-                </div>
+                  <div className="space-y-2.5">
+                    {activeMetricPapers.map((paper) => (
+                      <div
+                        key={paper.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                            {paper.shortCitation} · {paper.methodName}
+                          </p>
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug">
+                            {paper.title}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {paper.journal}
+                          </p>
+                        </div>
 
-                <div className="p-6 rounded-2xl bg-gradient-to-br from-purple-900/40 to-indigo-900/40 border border-purple-500/30 flex flex-col justify-center items-center text-center space-y-3">
-                  <span className="text-xs font-extrabold uppercase tracking-widest text-purple-300">
-                    Ergebnis Steigleistung
-                  </span>
-                  <div className="text-5xl font-black text-white font-mono tracking-tight">
-                    {calculatedVam} <span className="text-xl font-normal text-purple-300">m/h</span>
+                        <div className="flex items-center flex-wrap gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openPaperInLibrary(paper.id)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-indigo-400 dark:hover:border-indigo-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Abstract lesen
+                          </button>
+
+                          {paper.links.doiUrl ? (
+                            <a
+                              href={paper.links.doiUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors whitespace-nowrap"
+                            >
+                              <span>DOI</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : paper.links.pubmedUrl ? (
+                            <a
+                              href={paper.links.pubmedUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors whitespace-nowrap"
+                            >
+                              <span>PubMed</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <a
+                              href={paper.links.scholarUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors whitespace-nowrap"
+                            >
+                              <span>Scholar</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="text-xs text-slate-300 max-w-xs leading-relaxed">
-                    {calculatedVam >= 1500 && "🏆 WorldTour Kletterlevel (Grand-Tour Spitzenklasse)"}
-                    {calculatedVam >= 1000 && calculatedVam < 1500 && "🔥 Sehr starker Amateur / Gran Fondo Spitzenfeld"}
-                    {calculatedVam >= 700 && calculatedVam < 1000 && "🚴 Solider sportlicher Trainingsbereich"}
-                    {calculatedVam < 700 && "🌱 Gemütliches Klettern / Grundlagentempo"}
-                  </div>
-                </div>
+                </section>
               </div>
-            )}
-
-            {calcType === 'tss' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
-                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                    <TrendingUp size={16} className="text-indigo-500" />
-                    TSS Belastungs-Kalkulator
-                  </h4>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Fahrt-Dauer (Minuten)</label>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-mono font-black">{calcDurationMin} min ({Math.floor(calcDurationMin / 60)}h {calcDurationMin % 60}m)</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="15"
-                      max="360"
-                      step="5"
-                      value={calcDurationMin}
-                      onChange={(e) => setCalcDurationMin(Number(e.target.value))}
-                      className="w-full accent-indigo-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Normalized Power (NP)</label>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-mono font-black">{calcNp} W</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="100"
-                      max="450"
-                      step="5"
-                      value={calcNp}
-                      onChange={(e) => setCalcNp(Number(e.target.value))}
-                      className="w-full accent-indigo-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Eigene FTP</label>
-                      <span className="text-amber-600 dark:text-amber-400 font-mono font-black">{calcFtp} W</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="120"
-                      max="450"
-                      step="5"
-                      value={calcFtp}
-                      onChange={(e) => setCalcFtp(Number(e.target.value))}
-                      className="w-full accent-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl bg-gradient-to-br from-indigo-900/40 to-blue-900/40 border border-indigo-500/30 flex flex-col justify-center items-center text-center space-y-4">
-                  <div>
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-indigo-300">
-                      Berechneter Training Stress Score
-                    </span>
-                    <div className="text-5xl font-black text-white font-mono tracking-tight mt-1">
-                      {calculatedTss} <span className="text-xl font-normal text-indigo-300">TSS</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 w-full pt-2 border-t border-indigo-500/20">
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Intensity Factor</span>
-                      <span className="text-base font-black text-indigo-300 font-mono">{calculatedIf} IF</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Erholungszeit</span>
-                      <span className="text-base font-black text-indigo-300 font-mono">
-                        {calculatedTss < 150 ? "12–24 Std." : calculatedTss < 300 ? "24–48 Std." : "48–72 Std."}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {calcType === 'if_vi' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
-                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                    <Zap size={16} className="text-blue-500" />
-                    IF & VI Pacing-Gleichmäßigkeitsrechner
-                  </h4>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Normalized Power (NP)</label>
-                      <span className="text-blue-600 dark:text-blue-400 font-mono font-black">{calcNp} W</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="100"
-                      max="450"
-                      step="5"
-                      value={calcNp}
-                      onChange={(e) => setCalcNp(Number(e.target.value))}
-                      className="w-full accent-blue-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Average Power (Avg Watt)</label>
-                      <span className="text-blue-600 dark:text-blue-400 font-mono font-black">{calcAvgPower} W</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="80"
-                      max="450"
-                      step="5"
-                      value={calcAvgPower}
-                      onChange={(e) => setCalcAvgPower(Number(e.target.value))}
-                      className="w-full accent-blue-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">FTP</label>
-                      <span className="text-amber-600 dark:text-amber-400 font-mono font-black">{calcFtp} W</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="120"
-                      max="450"
-                      step="5"
-                      value={calcFtp}
-                      onChange={(e) => setCalcFtp(Number(e.target.value))}
-                      className="w-full accent-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl bg-gradient-to-br from-blue-900/40 to-cyan-900/40 border border-blue-500/30 space-y-4">
-                  <div className="text-center">
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-cyan-300">
-                      Variability Index (VI)
-                    </span>
-                    <div className="text-4xl font-black text-white font-mono mt-1">
-                      {calculatedVi}
-                    </div>
-                    <p className="text-xs text-slate-300 mt-1">
-                      {calculatedVi <= 1.05 && "🎯 Nahezu perfektes, gleichmäßiges Zeitfahr-Pacing"}
-                      {calculatedVi > 1.05 && calculatedVi <= 1.15 && "⛰️ Typisches hügeliges Streckenpacing"}
-                      {calculatedVi > 1.15 && "⚡ Sehr ungleichmäßiges Kriteriums-/Sprint-Pacing"}
-                    </p>
-                  </div>
-
-                  <div className="text-center pt-3 border-t border-cyan-500/20">
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-blue-300">
-                      Intensity Factor (IF)
-                    </span>
-                    <div className="text-3xl font-black text-white font-mono mt-1">
-                      {calculatedIf}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {calcType === 'climb_score' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
-                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                    <Award size={16} className="text-rose-500" />
-                    Bergwertungs-Score Simulator (UCI / Tour de France)
-                  </h4>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Höhenmeter des Anstiegs</label>
-                      <span className="text-rose-600 dark:text-rose-400 font-mono font-black">{calcClimbEle} m</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="50"
-                      max="2200"
-                      step="25"
-                      value={calcClimbEle}
-                      onChange={(e) => setCalcClimbEle(Number(e.target.value))}
-                      className="w-full accent-rose-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Anstiegslänge (km)</label>
-                      <span className="text-rose-600 dark:text-rose-400 font-mono font-black">{calcClimbDist} km</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="35"
-                      step="0.5"
-                      value={calcClimbDist}
-                      onChange={(e) => setCalcClimbDist(Number(e.target.value))}
-                      className="w-full accent-rose-600"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl bg-gradient-to-br from-rose-900/40 to-pink-900/40 border border-rose-500/30 flex flex-col justify-center items-center text-center space-y-4">
-                  <div>
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-rose-300">
-                      Klassifizierte Bergwertung
-                    </span>
-                    <div className="text-3xl font-black text-white tracking-tight mt-1">
-                      {calculatedClimbScore.cat}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 w-full pt-2 border-t border-rose-500/20">
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Score</span>
-                      <span className="text-base font-black text-rose-300 font-mono">{calculatedClimbScore.score}</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Ø Steigung</span>
-                      <span className="text-base font-black text-rose-300 font-mono">{calculatedClimbScore.grade}%</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {calcType === 'running_gap' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
-                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                    <Footprints size={16} className="text-emerald-500" />
-                    Lauf-GAP &amp; rTSS Rechner (Minetti-Modell)
-                  </h4>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Aktuelle Lauf-Pace</label>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-mono font-black tabular-nums">{calculatedRunningGap.actualPaceFormatted} min/km</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="180"
-                      max="600"
-                      step="5"
-                      value={calcRunPaceSecKm}
-                      onChange={(e) => setCalcRunPaceSecKm(Number(e.target.value))}
-                      className="w-full accent-emerald-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Strecken-Steigung (%)</label>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-mono font-black tabular-nums">{calcRunGradePct > 0 ? `+${calcRunGradePct}` : calcRunGradePct}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="-20"
-                      max="25"
-                      step="1"
-                      value={calcRunGradePct}
-                      onChange={(e) => setCalcRunGradePct(Number(e.target.value))}
-                      className="w-full accent-emerald-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Critical Speed / Schwellen-Pace</label>
-                      <span className="text-cyan-600 dark:text-cyan-400 font-mono font-black tabular-nums">{calculatedRunningGap.csPaceFormatted} min/km</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="180"
-                      max="480"
-                      step="5"
-                      value={calcRunCsSecKm}
-                      onChange={(e) => setCalcRunCsSecKm(Number(e.target.value))}
-                      className="w-full accent-cyan-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-bold">
-                      <label className="text-slate-500">Bewegungszeit (ohne Pausen)</label>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-mono font-black tabular-nums">{calcRunDurationMin} min</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="15"
-                      max="240"
-                      step="5"
-                      value={calcRunDurationMin}
-                      onChange={(e) => setCalcRunDurationMin(Number(e.target.value))}
-                      className="w-full accent-indigo-600"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl bg-gradient-to-br from-emerald-900/40 to-teal-900/40 border border-emerald-500/30 flex flex-col justify-center items-center text-center space-y-4">
-                  <div>
-                    <span className="text-xs font-extrabold uppercase tracking-widest text-emerald-300">
-                      Grade Adjusted Pace (GAP)
-                    </span>
-                    <div className="text-5xl font-black text-white font-mono tabular-nums tracking-tight mt-1">
-                      {calculatedRunningGap.gapPaceFormatted} <span className="text-xl font-normal text-emerald-300">/km</span>
-                    </div>
-                    <p className="text-xs text-slate-300 mt-1 font-mono">
-                      Minetti-Kostenfaktor: {calculatedRunningGap.factor.toFixed(2)}×
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 w-full pt-3 border-t border-emerald-500/20">
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Intensity Factor</span>
-                      <span className="text-base font-black text-emerald-300 font-mono tabular-nums">{calculatedRunningGap.ifVal.toFixed(2)} IF</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-900/50">
-                      <span className="text-[10px] text-slate-400 block uppercase font-bold">Geschätzter rTSS</span>
-                      <span className="text-base font-black text-emerald-300 font-mono tabular-nums">{calculatedRunningGap.rTss} rTSS</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
+            </main>
           </div>
         )}
-      </motion.div>
+
+        {/* TAB 2: WISSENSCHAFTLICHE BIBLIOTHEK */}
+        {activeTab === 'library' && (
+          <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+            {/* Left Library Rail */}
+            <aside
+              className={`${
+                mobileDetailOpen ? 'hidden md:flex' : 'flex'
+              } w-full md:w-80 lg:w-88 shrink-0 flex-col min-h-0 bg-slate-50/70 dark:bg-slate-950/50 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800`}
+            >
+              <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3 shrink-0">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={paperSearchQuery}
+                    onChange={(e) => setPaperSearchQuery(e.target.value)}
+                    placeholder="Autor, Methode, Jahr oder Stichwort…"
+                    className="w-full pl-9 pr-8 py-2 text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                  />
+                  {paperSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setPaperSearchQuery('')}
+                      aria-label="Literatursuche leeren"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PAPER_TOPICS.map((topic) => {
+                    const isSelected = selectedPaperTopic === topic.id;
+                    return (
+                      <button
+                        key={topic.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPaperTopic(topic.id);
+                          triggerHaptic('light');
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {topic.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                {filteredPapers.length === 0 ? (
+                  <div className="p-6 text-center space-y-2.5">
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      Keine Studie für „{paperSearchQuery}“ gefunden.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaperSearchQuery('');
+                        setSelectedPaperTopic('all');
+                      }}
+                      className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Filter zurücksetzen
+                    </button>
+                  </div>
+                ) : (
+                  filteredPapers.map((paper) => {
+                    const isSelected = activePaper.id === paper.id;
+                    return (
+                      <button
+                        key={paper.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPaperId(paper.id);
+                          setMobileDetailOpen(true);
+                          triggerHaptic('light');
+                        }}
+                        className={`w-full text-left px-4 py-3 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50/80 dark:bg-indigo-500/10'
+                            : 'hover:bg-slate-100/80 dark:hover:bg-slate-900/70'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold truncate ${
+                                isSelected
+                                  ? 'text-indigo-700 dark:text-indigo-300'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {paper.shortCitation}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                              {paper.year}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                            {paper.methodName}
+                          </p>
+                        </div>
+                        <ChevronRight
+                          className={`w-4 h-4 shrink-0 ${
+                            isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-300 dark:text-slate-700'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+
+            {/* Right Paper Detail Reading Pane */}
+            <main
+              className={`${
+                mobileDetailOpen ? 'flex' : 'hidden md:flex'
+              } flex-1 flex-col min-h-0 overflow-y-auto bg-white dark:bg-slate-900`}
+            >
+              <div className="md:hidden px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailOpen(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Zur Studien-Übersicht</span>
+                </button>
+              </div>
+
+              <div className="w-full max-w-3xl mx-auto px-5 sm:px-8 py-6 sm:py-7 space-y-6">
+                {/* Bibliographic Header */}
+                <div className="border-b border-slate-200 dark:border-slate-800 pb-5 space-y-2.5">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                      {activePaper.methodName}
+                    </span>
+                    <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                    <span>{activePaper.publicationType}</span>
+                    <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                    <span className="font-mono tabular-nums">{activePaper.year}</span>
+                  </p>
+
+                  <h3 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white leading-snug [text-wrap:balance]">
+                    {activePaper.title}
+                  </h3>
+
+                  <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 space-y-0.5">
+                    <p>{activePaper.authors}</p>
+                    <p className="italic text-slate-500 dark:text-slate-400">{activePaper.journal}</p>
+                  </div>
+
+                  {/* Direct Source Links */}
+                  <div className="pt-2 flex flex-wrap items-center gap-2">
+                    {activePaper.links.doiUrl && (
+                      <a
+                        href={activePaper.links.doiUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                      >
+                        <span>DOI öffnen</span>
+                        {activePaper.links.doiLabel && (
+                          <span className="font-mono text-[11px] opacity-85 hidden sm:inline">
+                            ({activePaper.links.doiLabel})
+                          </span>
+                        )}
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    )}
+
+                    {activePaper.links.pubmedUrl && (
+                      <a
+                        href={activePaper.links.pubmedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors"
+                      >
+                        <span>PubMed</span>
+                        {activePaper.links.pmid && (
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            PMID {activePaper.links.pmid}
+                          </span>
+                        )}
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    )}
+
+                    <a
+                      href={activePaper.links.scholarUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-300 transition-colors"
+                    >
+                      <span>Google Scholar</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCitation(activePaper)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                    >
+                      {copiedPaperId === activePaper.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>Zitat kopiert</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Zitat kopieren</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* German Abstract */}
+                <section className="space-y-2">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Abstract (Deutsch)</span>
+                  </h4>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-4 sm:p-5">
+                    <p className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+                      {activePaper.abstractDe}
+                    </p>
+                  </div>
+                </section>
+
+                {/* Key Findings */}
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Zentrale Erkenntnisse
+                  </h4>
+                  <ul className="space-y-2.5">
+                    {activePaper.keyFindings.map((finding, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        <span>{finding}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                {/* Concrete App Usage */}
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Einsatz in dieser Anwendung</span>
+                  </h4>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
+                    {activePaper.appUsage.map((usage, idx) => (
+                      <div
+                        key={idx}
+                        className="px-4 py-3 text-sm text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900"
+                      >
+                        {usage}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Linked Glossary Metrics */}
+                <section className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Verknüpfte Metriken im Glossar ({activePaperMetrics.length})
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {activePaperMetrics.map((metric) => (
+                      <button
+                        key={metric.id}
+                        type="button"
+                        onClick={() => openMetricInGlossary(metric.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-indigo-400 dark:hover:border-indigo-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
+                      >
+                        <span className="font-semibold">{metric.shortName}</span>
+                        <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">
+                          · {metric.name}
+                        </span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </main>
+          </div>
+        )}
+
+        {/* TAB 3: HARMONISIERTER RECHNER */}
+        {activeTab === 'calculator' && (
+          <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+            {/* Left Calculator Rail */}
+            <aside className="w-full md:w-80 lg:w-88 shrink-0 flex flex-col bg-slate-50/70 dark:bg-slate-950/50 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 overflow-x-auto md:overflow-y-auto">
+              <div className="flex md:flex-col divide-x md:divide-x-0 md:divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                {CALCULATOR_ITEMS.map((item) => {
+                  const isSelected = calcType === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setCalcType(item.id);
+                        triggerHaptic('light');
+                      }}
+                      className={`text-left px-4 py-3 transition-colors flex items-center justify-between gap-3 shrink-0 md:shrink cursor-pointer ${
+                        isSelected
+                          ? 'bg-indigo-50/80 dark:bg-indigo-500/10'
+                          : 'hover:bg-slate-100/80 dark:hover:bg-slate-900/70'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className={`text-sm font-semibold whitespace-nowrap md:whitespace-normal ${
+                            isSelected
+                              ? 'text-indigo-700 dark:text-indigo-300'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {item.title}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 hidden md:block mt-0.5">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                      <ChevronRight
+                        className={`w-4 h-4 shrink-0 hidden md:block ${
+                          isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-300 dark:text-slate-700'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+
+            {/* Right Calculator Workspace */}
+            <main className="flex-1 overflow-y-auto bg-white dark:bg-slate-900">
+              <div className="w-full max-w-3xl mx-auto px-5 sm:px-8 py-6 sm:py-7 space-y-6">
+                <div className="border-b border-slate-200 dark:border-slate-800 pb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                      {activeCalculatorMeta.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                      {activeCalculatorMeta.subtitle}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetActiveCalculator}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Zurücksetzen</span>
+                  </button>
+                </div>
+
+                {/* VAM Calculator */}
+                {calcType === 'vam' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-5">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-vam-ele" className="font-medium text-slate-700 dark:text-slate-300">
+                            Höhengewinn (Hm)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcEleGain} m
+                          </span>
+                        </div>
+                        <input
+                          id="calc-vam-ele"
+                          type="range"
+                          min={100}
+                          max={2500}
+                          step={50}
+                          value={calcEleGain}
+                          onChange={(e) => setCalcEleGain(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-vam-time" className="font-medium text-slate-700 dark:text-slate-300">
+                            Kletterzeit (Minuten)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcTimeMin} min
+                          </span>
+                        </div>
+                        <input
+                          id="calc-vam-time"
+                          type="range"
+                          min={5}
+                          max={180}
+                          step={1}
+                          value={calcTimeMin}
+                          onChange={(e) => setCalcTimeMin(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-5 flex flex-col justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          Berechnete Steigrate
+                        </p>
+                        <div className="mt-2 flex items-baseline gap-1.5">
+                          <span className="text-4xl font-mono font-bold tracking-tight text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calculatedVam}
+                          </span>
+                          <span className="text-sm font-medium text-slate-500 dark:text-slate-400">m/h</span>
+                        </div>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-200 dark:border-slate-800">
+                        {calculatedVam >= 1500
+                          ? 'WorldTour-Profiniveau an steilen Alpenpässen.'
+                          : calculatedVam >= 1000
+                            ? 'Sehr starkes Amateurniveau (Gran-Fondo-Spitzengruppe).'
+                            : calculatedVam >= 700
+                              ? 'Solide sportliche Kletterleistung.'
+                              : 'Gemütliche oder technisch anspruchsvolle Kletterfahrt.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* TSS Calculator */}
+                {calcType === 'tss' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-tss-dur" className="font-medium text-slate-700 dark:text-slate-300">
+                            Fahrtdauer
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcDurationMin} min ({(calcDurationMin / 60).toFixed(1)} h)
+                          </span>
+                        </div>
+                        <input
+                          id="calc-tss-dur"
+                          type="range"
+                          min={20}
+                          max={480}
+                          step={5}
+                          value={calcDurationMin}
+                          onChange={(e) => setCalcDurationMin(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-tss-np" className="font-medium text-slate-700 dark:text-slate-300">
+                            Normalized Power (NP)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcNp} W
+                          </span>
+                        </div>
+                        <input
+                          id="calc-tss-np"
+                          type="range"
+                          min={100}
+                          max={450}
+                          step={5}
+                          value={calcNp}
+                          onChange={(e) => setCalcNp(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-tss-ftp" className="font-medium text-slate-700 dark:text-slate-300">
+                            Deine FTP
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcFtp} W
+                          </span>
+                        </div>
+                        <input
+                          id="calc-tss-ftp"
+                          type="range"
+                          min={120}
+                          max={450}
+                          step={5}
+                          value={calcFtp}
+                          onChange={(e) => setCalcFtp(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-5 flex flex-col justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          Training Stress Score
+                        </p>
+                        <div className="mt-2 flex items-baseline gap-1.5">
+                          <span className="text-4xl font-mono font-bold tracking-tight text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calculatedTss}
+                          </span>
+                          <span className="text-sm font-medium text-slate-500 dark:text-slate-400">TSS</span>
+                        </div>
+                        <p className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                          IF = {calculatedIf.toFixed(2)}
+                        </p>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-200 dark:border-slate-800">
+                        {calculatedTss < 150
+                          ? 'Leichte Einheit – meist am Folgetag vollständig erholt.'
+                          : calculatedTss < 300
+                            ? 'Mittlere bis hohe Belastung – 1–2 Tage Erholung einplanen.'
+                            : 'Sehr hohe Belastung – 2–3 Tage aktive Regeneration empfohlen.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* IF & VI Calculator */}
+                {calcType === 'if_vi' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-vi-np" className="font-medium text-slate-700 dark:text-slate-300">
+                            Normalized Power (NP)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcNp} W
+                          </span>
+                        </div>
+                        <input
+                          id="calc-vi-np"
+                          type="range"
+                          min={100}
+                          max={420}
+                          step={5}
+                          value={calcNp}
+                          onChange={(e) => setCalcNp(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-vi-avg" className="font-medium text-slate-700 dark:text-slate-300">
+                            Durchschnittsleistung (Avg Power)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcAvgPower} W
+                          </span>
+                        </div>
+                        <input
+                          id="calc-vi-avg"
+                          type="range"
+                          min={80}
+                          max={400}
+                          step={5}
+                          value={calcAvgPower}
+                          onChange={(e) => setCalcAvgPower(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-vi-ftp" className="font-medium text-slate-700 dark:text-slate-300">
+                            Deine FTP
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcFtp} W
+                          </span>
+                        </div>
+                        <input
+                          id="calc-vi-ftp"
+                          type="range"
+                          min={120}
+                          max={450}
+                          step={5}
+                          value={calcFtp}
+                          onChange={(e) => setCalcFtp(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-5 flex flex-col justify-between gap-4">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">IF</p>
+                          <p className="mt-1 text-3xl font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calculatedIf.toFixed(2)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">VI</p>
+                          <p className="mt-1 text-3xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                            {calculatedVi.toFixed(2)}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-200 dark:border-slate-800">
+                        {calculatedVi <= 1.05
+                          ? 'Sehr gleichmäßiges Pacing (ideal für Zeitfahren & Langdistanz).'
+                          : calculatedVi <= 1.12
+                            ? 'Typische Schwankung für hügelige Ausfahrten.'
+                            : 'Unruhiges Pacing mit vielen Lastspitzen (Kriterium oder steile Wellen).'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Climb Score Calculator */}
+                {calcType === 'climb_score' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-5">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-climb-ele" className="font-medium text-slate-700 dark:text-slate-300">
+                            Höhenmeter des Anstiegs
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcClimbEle} m
+                          </span>
+                        </div>
+                        <input
+                          id="calc-climb-ele"
+                          type="range"
+                          min={50}
+                          max={2200}
+                          step={25}
+                          value={calcClimbEle}
+                          onChange={(e) => setCalcClimbEle(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-climb-dist" className="font-medium text-slate-700 dark:text-slate-300">
+                            Länge des Anstiegs
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcClimbDist.toFixed(1)} km
+                          </span>
+                        </div>
+                        <input
+                          id="calc-climb-dist"
+                          type="range"
+                          min={0.8}
+                          max={35}
+                          step={0.1}
+                          value={calcClimbDist}
+                          onChange={(e) => setCalcClimbDist(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-5 flex flex-col justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          Bergwertung
+                        </p>
+                        <p className="mt-1.5 text-xl font-semibold text-indigo-600 dark:text-indigo-400">
+                          {calculatedClimbScore.cat}
+                        </p>
+                        <p className="mt-2 text-xs font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                          Score: {calculatedClimbScore.score} · Ø Steigung: {calculatedClimbScore.grade} %
+                        </p>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-200 dark:border-slate-800">
+                        Klassifikation nach Höhengewinn, mittlerer Steigung und Distanzwurzel.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Running GAP & rTSS Calculator */}
+                {calcType === 'running_gap' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-run-pace" className="font-medium text-slate-700 dark:text-slate-300">
+                            Aktuelle Lauf-Pace
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calculatedRunningGap.actualPaceFormatted} min/km
+                          </span>
+                        </div>
+                        <input
+                          id="calc-run-pace"
+                          type="range"
+                          min={180}
+                          max={540}
+                          step={5}
+                          value={calcRunPaceSecKm}
+                          onChange={(e) => setCalcRunPaceSecKm(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-run-grade" className="font-medium text-slate-700 dark:text-slate-300">
+                            Steigung / Gefälle
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcRunGradePct > 0 ? `+${calcRunGradePct}` : calcRunGradePct} %
+                          </span>
+                        </div>
+                        <input
+                          id="calc-run-grade"
+                          type="range"
+                          min={-20}
+                          max={25}
+                          step={1}
+                          value={calcRunGradePct}
+                          onChange={(e) => setCalcRunGradePct(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-run-cs" className="font-medium text-slate-700 dark:text-slate-300">
+                            Critical Speed (Schwellen-Pace)
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calculatedRunningGap.csPaceFormatted} min/km
+                          </span>
+                        </div>
+                        <input
+                          id="calc-run-cs"
+                          type="range"
+                          min={180}
+                          max={420}
+                          step={5}
+                          value={calcRunCsSecKm}
+                          onChange={(e) => setCalcRunCsSecKm(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label htmlFor="calc-run-dur" className="font-medium text-slate-700 dark:text-slate-300">
+                            Bewegungsdauer
+                          </label>
+                          <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {calcRunDurationMin} min
+                          </span>
+                        </div>
+                        <input
+                          id="calc-run-dur"
+                          type="range"
+                          min={15}
+                          max={240}
+                          step={5}
+                          value={calcRunDurationMin}
+                          onChange={(e) => setCalcRunDurationMin(Number(e.target.value))}
+                          className="w-full accent-indigo-600 dark:accent-indigo-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-5 flex flex-col justify-between gap-4">
+                      <div className="space-y-3">
+                        <div>
+                          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Grade Adjusted Pace (GAP)
+                          </p>
+                          <div className="mt-1 flex items-baseline gap-1.5">
+                            <span className="text-3xl font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                              {calculatedRunningGap.gapPaceFormatted}
+                            </span>
+                            <span className="text-xs text-slate-500 dark:text-slate-400">min/km</span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+                          <div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">rTSS</p>
+                            <p className="font-mono text-lg font-semibold text-slate-900 dark:text-white tabular-nums">
+                              {calculatedRunningGap.rTss}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Minetti-Faktor</p>
+                            <p className="font-mono text-lg font-semibold text-slate-900 dark:text-white tabular-nums">
+                              {calculatedRunningGap.factor.toFixed(2)}×
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-200 dark:border-slate-800">
+                        Intensitätsfaktor (IF) ={' '}
+                        <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">
+                          {calculatedRunningGap.ifVal.toFixed(2)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Related Glossary & Paper Reference Strip */}
+                <section className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">Glossar:</span>
+                    {activeCalculatorMeta.metricIds.map((mId) => {
+                      const m = GLOSSARY_METRICS.find((item) => item.id === mId);
+                      if (!m) return null;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => openMetricInGlossary(m.id)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
+                        >
+                          {m.shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">Literatur:</span>
+                    {activeCalculatorMeta.paperIds.map((pId) => {
+                      const p = getPaperById(pId);
+                      if (!p) return null;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => openPaperInLibrary(p.id)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-colors cursor-pointer"
+                        >
+                          {p.shortCitation}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+            </main>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

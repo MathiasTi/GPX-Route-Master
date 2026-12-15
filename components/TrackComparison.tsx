@@ -347,7 +347,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
         {/* Drodown Selectors & Check */}
         {tracks.length < 2 ? (
           <div className="flex-1 p-12 text-center flex flex-col items-center justify-center space-y-4">
-            <Trophy className="w-16 h-16 text-slate-350" />
+            <Trophy className="w-16 h-16 text-slate-300" />
             <div className="space-y-1">
               <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">Nicht genügend Aktivitäten</h3>
               <p className="text-sm text-slate-500 max-w-md">
@@ -417,7 +417,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               
               {/* Category: Streckendaten */}
-              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-150 dark:border-slate-850 p-5 rounded-2xl space-y-4">
+              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-5 rounded-2xl space-y-4">
                 <h4 className="text-xs font-black tracking-wider text-slate-400 uppercase flex items-center gap-1.5 font-sans">
                   <Compass size={14} className="text-blue-500" />
                   Routendaten & Distanz
@@ -530,7 +530,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
               </div>
 
               {/* Category: Höhenprofil & Klettern */}
-              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-150 dark:border-slate-850 p-5 rounded-2xl space-y-4">
+              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-5 rounded-2xl space-y-4">
                 <h4 className="text-xs font-black tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
                   <TrendingUp size={14} className="text-emerald-500" />
                   Steigungs- & Höhendaten
@@ -592,7 +592,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
               </div>
 
               {/* Category: Leistungsanalyse (Power / HR Stats) */}
-              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-150 dark:border-slate-850 p-5 rounded-2xl space-y-4">
+              <div className="bg-slate-50/40 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-5 rounded-2xl space-y-4">
                 <h4 className="text-xs font-black tracking-wider text-slate-400 uppercase flex items-center gap-1.5">
                   <Zap size={14} className="text-amber-500" />
                   {isBothRunning ? 'Laufdynamik & Power' : isBothCycling ? 'Leistungsdaten (Watt & Puls)' : 'Leistungsdaten (Watt / Puls)'}
@@ -681,7 +681,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                         className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                           compareChartMetric === m.key 
                             ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs' 
-                            : 'text-slate-500 hover:text-slate-705'
+                            : 'text-slate-500 hover:text-slate-700'
                         }`}
                       >
                         {m.label.split(' ')[0]}
@@ -692,12 +692,12 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 h-64 text-zinc-900">
                   {/* Graph 1 */}
-                  <div className="border border-slate-200 dark:border-slate-810 bg-white dark:bg-slate-900 p-4 rounded-2xl flex flex-col shadow-sm">
+                  <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 rounded-2xl flex flex-col shadow-sm">
                     <span className="text-xs font-black text-blue-600 dark:text-blue-400 mb-2 truncate">
                       {track1?.name} ({track1?.distance.toFixed(1)} km)
                     </span>
                     <div className="flex-1 min-h-0">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <AreaChart data={chartData1} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                           <defs>
                             <linearGradient id="compGrad1" x1="0" y1="0" x2="0" y2="1">
@@ -734,12 +734,12 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                   </div>
 
                   {/* Graph 2 */}
-                  <div className="border border-slate-200 dark:border-slate-810 bg-white dark:bg-slate-900 p-4 rounded-2xl flex flex-col shadow-sm">
+                  <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 rounded-2xl flex flex-col shadow-sm">
                     <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 mb-2 truncate">
                       {track2?.name} ({track2?.distance.toFixed(1)} km)
                     </span>
                     <div className="flex-1 min-h-0">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <AreaChart data={chartData2} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                           <defs>
                             <linearGradient id="compGrad2" x1="0" y1="0" x2="0" y2="1">
@@ -796,7 +796,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                         className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                           overlayChartMetric === m.key 
                             ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-xs' 
-                            : 'text-slate-500 hover:text-slate-705'
+                            : 'text-slate-500 hover:text-slate-700'
                         }`}
                       >
                         {m.label.split(' ')[0]}
@@ -806,7 +806,7 @@ export const TrackComparison: React.FC<TrackComparisonProps> = ({
                 </div>
 
                 <div className="h-56">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                     <AreaChart data={unifiedChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                       <XAxis 
                         dataKey="percent" 

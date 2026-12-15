@@ -13,6 +13,15 @@ import {
 } from './trainingPlanEngine';
 import { formatPaceMinPerKm, type TrackSportsMetrics } from './sportsMetricsEngine';
 import type { IntensiveAnalysisResult } from './intensiveAnalysis';
+import {
+  addCalendarDays,
+  calendarDaysBetween,
+  classifyActivityCategory,
+  computeUnifiedActivityLoad,
+  computeUnifiedBanisterSeries,
+  formatLocalIsoDay,
+  toLocalIsoDay
+} from './trainingLoadEngine';
 import type { RunningMetricsResult } from './runningMetricsEngine';
 
 export interface ActivityAdviceRecord extends DailyActivitySummary {
@@ -189,48 +198,42 @@ function formatRelativeDay(daysAgo: number): string {
   return `vor ${daysAgo} Tagen`;
 }
 
-function estimateActivityTss(act: ActivityAdviceRecord, sport: 'running' | 'cycling', maxHr: number): number {
-  if (typeof act.tss === 'number' && Number.isFinite(act.tss) && act.tss > 0) {
-    return Math.round(act.tss);
-  }
-  const durSec = Math.max(0, Number(act.duration) || 0);
-  const durHrs = durSec / 3600;
-  if (durHrs <= 0.03) return 0;
-
-  let intensityFactor = sport === 'running' ? 0.78 : 0.72;
-  if (typeof act.ifScore === 'number' && Number.isFinite(act.ifScore) && act.ifScore > 0.35 && act.ifScore <= 1.35) {
-    intensityFactor = act.ifScore;
-  } else if (typeof act.avg_hr === 'number' && Number.isFinite(act.avg_hr) && act.avg_hr > 70 && maxHr > 120) {
-    const hrRatio = clamp(act.avg_hr / maxHr, 0.52, 0.98);
-    intensityFactor = clamp(hrRatio * 0.96, 0.55, 1.05);
-  }
-  const climbBonus = Math.min(0.14, ((Number(act.ascent) || 0) / 1000) * 0.08);
-  return Math.round(durHrs * Math.pow(intensityFactor + climbBonus, 2) * 100);
-}
-
-function estimateActivityIf(act: ActivityAdviceRecord, sport: 'running' | 'cycling', maxHr: number): number {
-  if (typeof act.ifScore === 'number' && Number.isFinite(act.ifScore) && act.ifScore > 0.3 && act.ifScore <= 1.4) {
-    return act.ifScore;
-  }
-  if (typeof act.avg_hr === 'number' && Number.isFinite(act.avg_hr) && act.avg_hr > 70 && maxHr > 120) {
-    return clamp((act.avg_hr / maxHr) * 0.95, 0.52, 1.08);
-  }
-  const durHrs = Math.max(0.15, (Number(act.duration) || 0) / 3600);
-  const tss = estimateActivityTss(act, sport, maxHr);
-  if (tss > 0) {
-    return clamp(Math.sqrt(tss / (durHrs * 100)), 0.5, 1.15);
-  }
-  return sport === 'running' ? 0.78 : 0.72;
+function estimateActivityLoadUnified(
+  act: ActivityAdviceRecord,
+  sport: 'running' | 'cycling',
+  ftp: number,
+  maxHr: number,
+  rhr: number
+): { tss: number; ifScore: number; isEstimated: boolean } {
+  const cls = classifyActivityCategory(act.type, act.name);
+  const res = computeUnifiedActivityLoad({
+    durationSec: Number(act.duration) || 0,
+    category: sport,
+    isEBike: cls.isEBike,
+    isCogganPowerEligible: sport === 'cycling' && !cls.isEBike,
+    normalizedPower: act.normalizedPower ?? act.avgPower ?? null,
+    avgHr: act.avg_hr ?? null,
+    ftp,
+    maxHr,
+    rhr,
+    explicitSensorTss: act.tss ?? null,
+    explicitIf: act.ifScore ?? null
+  });
+  return {
+    tss: typeof act.tss === 'number' && Number.isFinite(act.tss) && act.tss > 0 ? Math.round(act.tss) : res.tss,
+    ifScore:
+      typeof act.ifScore === 'number' && Number.isFinite(act.ifScore) && act.ifScore > 0.3 && act.ifScore <= 1.4
+        ? act.ifScore
+        : res.intensityFactor,
+    isEstimated: res.isEstimated && !(typeof act.tss === 'number' && act.tss > 0)
+  };
 }
 
 function classifyActivitySport(act: ActivityAdviceRecord): 'running' | 'cycling' | null {
-  const rawType = String(act.type || '').trim();
-  if (isStopWatchType(rawType) || isEBikeType(rawType, act.name)) return null;
-  if (isStrictRunningType(rawType, act.name)) return 'running';
-  if (isCyclingType(rawType, act.name)) return 'cycling';
-  const nameLower = String(act.name || '').toLowerCase();
-  if (/(lauf|run|jog|marathon|halbmarathon|5k|10k)/i.test(nameLower)) return 'running';
-  if (/(rad|bike|cycl|gravel|mtb|rennrad|ride|zwift|peloton|velo)/i.test(nameLower)) return 'cycling';
+  const cls = classifyActivityCategory(act.type, act.name);
+  if (cls.isStopWatch || cls.isEBike) return null;
+  if (cls.category === 'running') return 'running';
+  if (cls.category === 'cycling') return 'cycling';
   return null;
 }
 
@@ -273,30 +276,34 @@ function buildCitation(act: NormalizedSportActivity): NamedActivityCitation {
 
 function deriveSyntheticLoadFromActivities(
   allNorm: NormalizedSportActivity[],
-  nowMs: number
+  nowDayIso: string
 ): { ctl: number; atl: number; tsb: number; acwr: number; z3GreyZonePct: number } {
   if (allNorm.length === 0) {
     return { ctl: 0, atl: 0, tsb: 0, acwr: 1.0, z3GreyZonePct: 0 };
   }
-  let ctl = 0;
-  let atl = 0;
-  const dailyTss = new Map<number, number>();
-  for (const a of allNorm) {
-    const dayIdx = Math.floor((nowMs - a.timeMs) / 86400000);
-    if (dayIdx >= 0 && dayIdx <= 42) {
-      dailyTss.set(dayIdx, (dailyTss.get(dayIdx) || 0) + a.tss);
-    }
-  }
-  // Seed exponentially weighted load over 42 days
-  for (let d = 42; d >= 0; d--) {
-    const dayLoad = dailyTss.get(d) || 0;
-    ctl = ctl + (dayLoad - ctl) / 42;
-    atl = atl + (dayLoad - atl) / 7;
-  }
-  const tsb = Math.round(ctl - atl);
-  const acwr = ctl >= 5 ? Number((atl / ctl).toFixed(2)) : 1.0;
 
-  // Estimate grey-zone Z3 share from recent 14d activities (IF 0.78–0.88 without true Z2 or Z4 polarization)
+  // Use full available history (up to 180 calendar days) instead of a 42-day cold start
+  const dailyTss = new Map<string, number>();
+  let earliestDay = nowDayIso;
+  const minWindowDay = addCalendarDays(nowDayIso, -180);
+
+  for (const a of allNorm) {
+    if (a.dateStr < minWindowDay || a.dateStr > nowDayIso) continue;
+    dailyTss.set(a.dateStr, (dailyTss.get(a.dateStr) || 0) + a.tss);
+    if (a.dateStr < earliestDay) earliestDay = a.dateStr;
+  }
+
+  const series = computeUnifiedBanisterSeries(dailyTss, {
+    startDay: earliestDay,
+    endDay: nowDayIso
+  });
+  const latest = series[series.length - 1];
+  const ctl = latest ? latest.ctl : 0;
+  const atl = latest ? latest.atl : 0;
+  const tsb = latest ? latest.endTsb : 0;
+  const acwr = latest && latest.endAcwr !== null ? latest.endAcwr : 1.0;
+
+  // Estimate grey-zone Z3 share from recent 14d activities (never fabricate 18% when < 3 sessions)
   const last14 = allNorm.filter((a) => a.daysAgo <= 14);
   let z3Count = 0;
   let explicitZ3Sum = 0;
@@ -314,11 +321,11 @@ function deriveSyntheticLoadFromActivities(
       ? Math.round(explicitZ3Sum / explicitZ3Cnt)
       : last14.length >= 3
       ? Math.round((z3Count / last14.length) * 100)
-      : 18;
+      : 0;
 
   return {
-    ctl: Math.round(ctl),
-    atl: Math.round(atl),
+    ctl,
+    atl,
     tsb,
     acwr,
     z3GreyZonePct
@@ -505,28 +512,28 @@ function detectMissingStimuli(
  */
 export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): DualSportTrainingAdviceResult {
   const now = input.now || new Date();
-  const nowMs = now.getTime();
+  const nowDayIso = formatLocalIsoDay(now);
   const maxHr = clamp(Math.round(input.athlete.maxHr || 185), 130, 225);
   const rhrBaseline = clamp(Math.round(input.athlete.rhrBaseline || 55), 35, 95);
   const ftp = clamp(Math.round(input.athlete.ftp || input.athlete.estimatedFtp || 220), 90, 550);
   const useVitals = input.useVitalsAdaptation !== false;
 
-  // Normalize all valid running & cycling activities sorted newest-first
-  const normalized: NormalizedSportActivity[] = [];
+  // Normalize all valid running & cycling activities (up to 180 days so CTL has no 42d cold-start distortion)
+  const normalizedAll: NormalizedSportActivity[] = [];
   for (const raw of input.activities || []) {
     const sport = classifyActivitySport(raw);
     if (!sport) continue;
     const ms = parseDateMs(raw.date);
-    if (ms === null) continue;
-    const daysAgo = Math.max(0, Math.floor((nowMs - ms) / 86400000));
-    if (daysAgo > 60) continue; // Only look at recent 60 days for advice
-    const tss = estimateActivityTss(raw, sport, maxHr);
-    const ifScore = estimateActivityIf(raw, sport, maxHr);
-    normalized.push({
+    const dateStr = toLocalIsoDay(raw.date);
+    if (ms === null || !dateStr) continue;
+    const daysAgo = Math.max(0, calendarDaysBetween(dateStr, nowDayIso));
+    if (daysAgo > 180) continue;
+    const { tss, ifScore } = estimateActivityLoadUnified(raw, sport, ftp, maxHr, rhrBaseline);
+    normalizedAll.push({
       raw,
       sport,
       name: (raw.name || (sport === 'running' ? 'Lauf-Einheit' : 'Rad-Ausfahrt')).trim(),
-      dateStr: raw.date.slice(0, 10),
+      dateStr,
       timeMs: ms,
       daysAgo,
       distanceKm: Math.max(0, Number(raw.distance) || 0),
@@ -536,10 +543,12 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
       ifScore,
       avgHr: typeof raw.avg_hr === 'number' && Number.isFinite(raw.avg_hr) && raw.avg_hr > 40 ? raw.avg_hr : null,
       avgPower:
-        typeof raw.normalizedPower === 'number' && raw.normalizedPower > 0
-          ? raw.normalizedPower
-          : typeof raw.avgPower === 'number' && raw.avgPower > 0
-          ? raw.avgPower
+        sport === 'cycling'
+          ? typeof raw.normalizedPower === 'number' && raw.normalizedPower > 0
+            ? raw.normalizedPower
+            : typeof raw.avgPower === 'number' && raw.avgPower > 0
+            ? raw.avgPower
+            : null
           : null,
       decouplingPct:
         typeof raw.decouplingPct === 'number' && Number.isFinite(raw.decouplingPct) ? raw.decouplingPct : null,
@@ -550,9 +559,10 @@ export function analyzeDualSportTrainingAdvice(input: DualSportAdviceInput): Dua
       z3Pct: typeof raw.z3Pct === 'number' && Number.isFinite(raw.z3Pct) ? raw.z3Pct : null
     });
   }
-  normalized.sort((a, b) => b.timeMs - a.timeMs);
+  normalizedAll.sort((a, b) => b.timeMs - a.timeMs);
 
-  const load = input.load || deriveSyntheticLoadFromActivities(normalized, nowMs);
+  const load = input.load || deriveSyntheticLoadFromActivities(normalizedAll, nowDayIso);
+  const normalized = normalizedAll.filter((a) => a.daysAgo <= 60);
   const runActs = normalized.filter((a) => a.sport === 'running');
   const bikeActs = normalized.filter((a) => a.sport === 'cycling');
 

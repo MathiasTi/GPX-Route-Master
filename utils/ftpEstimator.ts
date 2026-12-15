@@ -10,6 +10,8 @@ export interface FtpEstimateCandidate {
   label: string;
   ftpWatts: number;
   wkg: number;
+  cpWatts?: number;
+  wPrimeKj?: number;
   confidence: 'high' | 'medium' | 'low';
   basisValue: string;
   activityName?: string;
@@ -590,6 +592,8 @@ export function estimateFtpFromActivities(
         label: `Critical Power Regression (R² ${cpEst.rSquared})`,
         ftpWatts: cpEst.cpWatts,
         wkg: toWkg(cpEst.cpWatts),
+        cpWatts: cpEst.cpWatts,
+        wPrimeKj: cpEst.wPrimeKj,
         confidence: isReliableCp ? 'high' : 'medium',
         basisValue: `${cpInputs.map((c) => `${c.label}: ${c.watts}W`).join(' · ')} (W' ${cpEst.wPrimeKj} kJ)`,
         activityName: selectedPeaks[1200]?.activityName || selectedPeaks[480]?.activityName,

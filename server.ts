@@ -933,14 +933,14 @@ async function startServer() {
           }
         }
 
-        const data: any = await response.json();
+        const data: any = await response.json().catch(() => null);
         if (data && data.daily) {
-          const wCode = data.daily.weather_code[0] !== undefined && data.daily.weather_code[0] !== null ? data.daily.weather_code[0] : 0;
-          const tMax = data.daily.temperature_2m_max[0] !== undefined && data.daily.temperature_2m_max[0] !== null ? data.daily.temperature_2m_max[0] : 15;
-          const tMin = data.daily.temperature_2m_min[0] !== undefined && data.daily.temperature_2m_min[0] !== null ? data.daily.temperature_2m_min[0] : 10;
+          const wCode = data.daily.weather_code?.[0] ?? 0;
+          const tMax = data.daily.temperature_2m_max?.[0] ?? 15;
+          const tMin = data.daily.temperature_2m_min?.[0] ?? 10;
           const calculatedTemp = Math.round((tMax + tMin) / 2);
-          const windSpeed = Math.round(data.daily.wind_speed_10m_max[0] !== undefined && data.daily.wind_speed_10m_max[0] !== null ? data.daily.wind_speed_10m_max[0] : 10);
-          const rainSum = data.daily.rain_sum !== undefined && data.daily.rain_sum !== null ? data.daily.rain_sum[0] || 0 : 0;
+          const windSpeed = Math.round(data.daily.wind_speed_10m_max?.[0] ?? 10);
+          const rainSum = data.daily.rain_sum?.[0] ?? 0;
           const pProb = rainSum > 0.1 ? 100 : 0;
           const appMax = data.daily.apparent_temperature_max?.[0];
           const appMin = data.daily.apparent_temperature_min?.[0];

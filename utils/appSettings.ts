@@ -27,6 +27,10 @@ export interface AppPreferences {
   defaultMapLayer: MapLayer;
   bikeWeight: number;
   rhrBaseline: number;
+  cpWatts: number | null;
+  wPrimeKj: number;
+  criticalPaceSecKm: number;
+  dPrimeMeters: number;
   autoFitOnLoad: boolean;
   autoSurfaceAnalysis: boolean;
   autoColorTracksBySurface: boolean;
@@ -54,6 +58,10 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   defaultMapLayer: MapLayer.OSM,
   bikeWeight: 8.5,
   rhrBaseline: 55,
+  cpWatts: null,
+  wPrimeKj: 20,
+  criticalPaceSecKm: 270,
+  dPrimeMeters: 200,
   autoFitOnLoad: true,
   autoSurfaceAnalysis: false,
   autoColorTracksBySurface: true,
@@ -67,6 +75,18 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   surfaceCacheTtlDays: 30,
   surfaceCacheMaxEntries: 400
 };
+
+/**
+ * Resolves effective Critical Power (Watts): uses explicit athlete CP if set,
+ * otherwise derives 96% of FTP.
+ */
+export function resolveEffectiveCpWatts(ftpWatts: number, cpWatts?: number | null): number {
+  if (typeof cpWatts === 'number' && Number.isFinite(cpWatts) && cpWatts >= 60 && cpWatts <= 700) {
+    return Math.round(cpWatts);
+  }
+  const safeFtp = Number.isFinite(ftpWatts) && ftpWatts > 50 ? ftpWatts : 250;
+  return Math.max(70, Math.round(safeFtp * 0.96));
+}
 
 export interface UiStylePresetMeta {
   id: UiStyleId;
@@ -168,6 +188,10 @@ export function sanitizeAppPreferences(raw: unknown): AppPreferences {
   const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const bikeWeightNum = Number(input.bikeWeight);
   const rhrNum = Number(input.rhrBaseline);
+  const cpWattsNum = input.cpWatts === null || input.cpWatts === undefined || input.cpWatts === '' ? NaN : Number(input.cpWatts);
+  const wPrimeNum = Number(input.wPrimeKj);
+  const criticalPaceNum = Number(input.criticalPaceSecKm);
+  const dPrimeNum = Number(input.dPrimeMeters);
   const tileMaxMbNum = Number(input.tileCacheMaxMb);
   const tileMaxCountNum = Number(input.tileCacheMaxCount);
   const surfaceTtlNum = Number(input.surfaceCacheTtlDays);
@@ -206,6 +230,22 @@ export function sanitizeAppPreferences(raw: unknown): AppPreferences {
       Number.isFinite(rhrNum) && rhrNum > 0
         ? Math.round(rhrNum)
         : DEFAULT_APP_PREFERENCES.rhrBaseline,
+    cpWatts:
+      Number.isFinite(cpWattsNum) && cpWattsNum >= 60 && cpWattsNum <= 700
+        ? Math.round(cpWattsNum)
+        : null,
+    wPrimeKj:
+      Number.isFinite(wPrimeNum) && wPrimeNum >= 5 && wPrimeNum <= 45
+        ? Number(wPrimeNum.toFixed(1))
+        : DEFAULT_APP_PREFERENCES.wPrimeKj,
+    criticalPaceSecKm:
+      Number.isFinite(criticalPaceNum) && criticalPaceNum >= 150 && criticalPaceNum <= 600
+        ? Math.round(criticalPaceNum)
+        : DEFAULT_APP_PREFERENCES.criticalPaceSecKm,
+    dPrimeMeters:
+      Number.isFinite(dPrimeNum) && dPrimeNum >= 60 && dPrimeNum <= 500
+        ? Math.round(dPrimeNum)
+        : DEFAULT_APP_PREFERENCES.dPrimeMeters,
     autoFitOnLoad:
       typeof input.autoFitOnLoad === 'boolean'
         ? input.autoFitOnLoad
@@ -260,8 +300,21 @@ export function sanitizeAppPreferences(raw: unknown): AppPreferences {
 export function loadAppPreferences(): AppPreferences {
   try {
     const raw = safeGetItem(APP_PREFERENCES_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_APP_PREFERENCES };
-    return sanitizeAppPreferences(JSON.parse(raw));
+    if (!raw) {
+      const legacyPace = Number(safeGetItem('gpx_threshold_pace'));
+      if (Number.isFinite(legacyPace) && legacyPace >= 150 && legacyPace <= 600) {
+        return { ...DEFAULT_APP_PREFERENCES, criticalPaceSecKm: Math.round(legacyPace) };
+      }
+      return { ...DEFAULT_APP_PREFERENCES };
+    }
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.criticalPaceSecKm === undefined) {
+      const legacyPace = Number(safeGetItem('gpx_threshold_pace'));
+      if (Number.isFinite(legacyPace) && legacyPace >= 150 && legacyPace <= 600) {
+        parsed.criticalPaceSecKm = Math.round(legacyPace);
+      }
+    }
+    return sanitizeAppPreferences(parsed);
   } catch {
     return { ...DEFAULT_APP_PREFERENCES };
   }
@@ -271,6 +324,9 @@ export function saveAppPreferences(partial: Partial<AppPreferences>): AppPrefere
   const current = loadAppPreferences();
   const merged = sanitizeAppPreferences({ ...current, ...partial });
   safeSetItem(APP_PREFERENCES_STORAGE_KEY, JSON.stringify(merged));
+  if (partial.criticalPaceSecKm !== undefined) {
+    safeSetItem('gpx_threshold_pace', String(merged.criticalPaceSecKm));
+  }
   return merged;
 }
 

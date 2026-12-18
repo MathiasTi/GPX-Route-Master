@@ -58,6 +58,7 @@ import { analyzeRouteSurfacePipeline } from "./utils/surfaceAnalyzer.js";
 import { queryOverpassResilient } from "./utils/overpassGateway.js";
 import { createRoutingCacheRouter } from "./server/routes/routingCacheRouter.js";
 import { createCutterRouter } from "./server/routes/cutterRouter.js";
+import { createWeatherRouter } from "./server/routes/weatherRouter.js";
 import { calculateSurfaceStatsFromPoints, hydratePointsWithSurface } from "./utils/gpxUtils.js";
 import { sanitizeMetadataRecursive, sanitizePlainText, sanitizeTextMarkers } from "./utils/trackSanitizer.js";
 import { safeJsonParse, safeStringifyOrFallback } from "./domain/serialization/safeJson.js";
@@ -1061,6 +1062,7 @@ async function startServer() {
     })
   );
   app.use("/api", createCutterRouter());
+  app.use("/api", createWeatherRouter());
 
   // POST /api/intensive-analysis: Deep intensive GPS track analysis with time, calories, route tips, events & food/water discovery
   app.post("/api/intensive-analysis", async (req, res) => {

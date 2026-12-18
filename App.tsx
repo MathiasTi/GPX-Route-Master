@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { GPXTrack, GPXPoint, TextMarker, MapLayer, TimeGap } from './types';
+import { GPXTrack, GPXPoint, TextMarker, MapLayer, TimeGap, RouteWeatherAnalysis, RouteWeatherCheckpoint, WeatherOverlayMode } from './types';
 import Sidebar from './components/Sidebar';
 import { PasswordGate } from './components/PasswordGate';
 import Map from './components/Map';
@@ -251,6 +251,11 @@ const App: React.FC = () => {
   const [initialGlossaryMetricId, setInitialGlossaryMetricId] = useState<string | undefined>(undefined);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [weatherOpen, setWeatherOpen] = useState(false);
+  const [routeWeatherAnalysis, setRouteWeatherAnalysis] = useState<RouteWeatherAnalysis | null>(null);
+  const [routeWeatherOverlayEnabled, setRouteWeatherOverlayEnabled] = useState(false);
+  const [routeWeatherOverlayMode, setRouteWeatherOverlayMode] = useState<WeatherOverlayMode>('wind');
+  const [focusedWeatherCheckpointIndex, setFocusedWeatherCheckpointIndex] = useState<number | null>(null);
+  const [pacingInitialWindKmh, setPacingInitialWindKmh] = useState<number | undefined>(undefined);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [timeGapModalOpen, setTimeGapModalOpen] = useState(false);
   const [timeGapTrackId, setTimeGapTrackId] = useState<string | null>(null);
@@ -1867,14 +1872,9 @@ const App: React.FC = () => {
   }, []);
 
   const handleToggleLiveNav = useCallback((forcedState?: boolean) => {
-    if (!isMobileRoutingDevice && forcedState !== false) {
-      setIsLiveNavActive(false);
-      return;
-    }
     setIsLiveNavActive((prev) => {
       const next = typeof forcedState === 'boolean' ? forcedState : !prev;
       if (next) {
-        if (!isMobileRoutingDevice) return false;
         setIsRoutePlannerActive(false);
         setIs3D(false);
         setIsMobileMenuOpen(false);
@@ -1884,11 +1884,10 @@ const App: React.FC = () => {
       }
       return next;
     });
-  }, [isMobileRoutingDevice]);
+  }, []);
 
   useEffect(() => {
     if (!isMobileRoutingDevice) {
-      if (isLiveNavActive) setIsLiveNavActive(false);
       if (offlinePackTrackId) setOfflinePackTrackId(null);
       return;
     }
@@ -1909,10 +1908,10 @@ const App: React.FC = () => {
   }, [isMobileRoutingDevice]);
 
   useEffect(() => {
-    if (isLiveNavActive && (!isMobileRoutingDevice || activeWorkspaceView !== 'map' || tracks.length === 0)) {
+    if (isLiveNavActive && (activeWorkspaceView !== 'map' || tracks.length === 0)) {
       setIsLiveNavActive(false);
     }
-  }, [isLiveNavActive, isMobileRoutingDevice, activeWorkspaceView, tracks.length]);
+  }, [isLiveNavActive, activeWorkspaceView, tracks.length]);
 
   const handleOpenOfflinePack = useCallback(
     (trackId?: string) => {
@@ -2918,7 +2917,11 @@ const App: React.FC = () => {
       if ((e.key === 'w' || e.key === 'W') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         triggerHaptic('light');
-        setWeatherOpen(prev => !prev);
+        setWeatherOpen((prev) => {
+          const next = !prev;
+          if (next) setRouteWeatherOverlayEnabled(true);
+          return next;
+        });
         return;
       }
 
@@ -3539,6 +3542,7 @@ const App: React.FC = () => {
                         triggerHaptic('light');
                         setMobileToolsMenuOpen(false);
                         setWeatherOpen(true);
+                        setRouteWeatherOverlayEnabled(true);
                       }}
                       className="w-full min-h-[44px] px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     >
@@ -3986,6 +3990,7 @@ const App: React.FC = () => {
             }}
             onOpenWeather={() => {
               setWeatherOpen(true);
+              setRouteWeatherOverlayEnabled(true);
               setIsMobileMenuOpen(false);
             }}
             onOpenRawData={(id) => {
@@ -4139,6 +4144,22 @@ const App: React.FC = () => {
                   )}
                   onOpenOfflinePack={handleOpenOfflinePack}
                   language={appPrefs.language}
+                  routeWeatherAnalysis={routeWeatherAnalysis}
+                  routeWeatherOverlayEnabled={routeWeatherOverlayEnabled}
+                  routeWeatherOverlayMode={routeWeatherOverlayMode}
+                  focusedWeatherCheckpointIndex={focusedWeatherCheckpointIndex}
+                  onSelectWeatherCheckpoint={(cp: RouteWeatherCheckpoint) => {
+                    setFocusedWeatherCheckpointIndex(cp.index);
+                    if (!weatherOpen) setWeatherOpen(true);
+                  }}
+                  isWeatherPanelOpen={weatherOpen}
+                  onToggleWeatherPanel={() => {
+                    setWeatherOpen((prev) => {
+                      const next = !prev;
+                      if (next) setRouteWeatherOverlayEnabled(true);
+                      return next;
+                    });
+                  }}
                 />
               )}
             </ErrorBoundary>
@@ -4247,49 +4268,62 @@ const App: React.FC = () => {
           
           <AnimatePresence>
             {weatherOpen && (
-              <div className="fixed inset-0 z-[1000] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div 
-                  initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                  className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[90vh] flex flex-col"
+              <motion.aside
+                initial={{ opacity: 0, x: 28 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 28 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                aria-label={tr(appPrefs.language, 'Streckenwetter & Wind Seitenpanel', 'Route Weather & Wind Side Panel')}
+                className="fixed top-[56px] right-0 bottom-0 z-[520] w-full sm:w-[410px] xl:w-[435px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+              >
+                <ErrorBoundary
+                  fallbackTitle={tr(appPrefs.language, 'Ansicht konnte nicht geladen werden', 'View could not be loaded')}
+                  fallbackMessage={tr(appPrefs.language, 'Beim Laden dieser Ansicht ist ein Fehler aufgetreten. Bitte lade die Seite neu.', 'Failed to load this view. Please reload the page.')}
                 >
-                  <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xl">🌤️</span>
-                      <div>
-                        <h2 className="text-sm font-black text-slate-800 dark:text-slate-100">Wetter & Routen-Prognose</h2>
-                        <p className="text-[10px] text-slate-400 font-medium">Meteorologische Bedingungen & Empfehlungen</p>
-                      </div>
-                    </div>
-                    <button 
-                      onClick={() => setWeatherOpen(false)}
-                      className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
-                    >
-                      <X size={18} />
-                    </button>
-                  </div>
-                  <div className="p-4 overflow-y-auto max-h-[calc(90vh-70px)]">
-                    <ErrorBoundary
-                      fallbackTitle={tr(appPrefs.language, 'Ansicht konnte nicht geladen werden', 'View could not be loaded')}
-                      fallbackMessage={tr(appPrefs.language, 'Beim Laden dieser Ansicht ist ein Fehler aufgetreten. Bitte lade die Seite neu.', 'Failed to load this view. Please reload the page.')}
-                    >
-                      <Suspense fallback={null}>
-                        <WeatherOverlay
-                          track={markedTrack || tracks.find(t => t.visible) || tracks[0]}
-                          allTracks={tracks}
-                          onSelectTrack={(id) => setMarkedTrackId(id)}
-                          selectedDate={selectedDate}
-                          setSelectedDate={setSelectedDate}
-                          selectedTime={selectedTime}
-                          setSelectedTime={setSelectedTime}
-                          onClose={() => setWeatherOpen(false)}
-                        />
-                      </Suspense>
-                    </ErrorBoundary>
-                  </div>
-                </motion.div>
-              </div>
+                  <Suspense fallback={null}>
+                    <WeatherOverlay
+                      track={markedTrack || tracks.find(t => t.visible) || tracks[0]}
+                      allTracks={tracks}
+                      onSelectTrack={(id) => {
+                        setMarkedTrackId(id);
+                        setFocusedWeatherCheckpointIndex(null);
+                      }}
+                      selectedDate={selectedDate}
+                      setSelectedDate={setSelectedDate}
+                      selectedTime={selectedTime}
+                      setSelectedTime={setSelectedTime}
+                      estimatedSpeed={estimatedSpeed}
+                      overlayEnabled={routeWeatherOverlayEnabled}
+                      setOverlayEnabled={setRouteWeatherOverlayEnabled}
+                      overlayMode={routeWeatherOverlayMode}
+                      setOverlayMode={setRouteWeatherOverlayMode}
+                      analysis={routeWeatherAnalysis}
+                      onAnalysisChange={setRouteWeatherAnalysis}
+                      focusedCheckpointIndex={focusedWeatherCheckpointIndex}
+                      onFocusCheckpoint={(cp, panToMap) => {
+                        setFocusedWeatherCheckpointIndex(cp ? cp.index : null);
+                        if (cp && panToMap) {
+                          window.dispatchEvent(
+                            new CustomEvent('focus-weather-checkpoint', {
+                              detail: { lat: cp.lat, lng: cp.lng },
+                            })
+                          );
+                        }
+                      }}
+                      onHoverPoint={setHoveredPoint}
+                      onApplyWindToPacing={(netHeadwindKmh) => {
+                        setPacingInitialWindKmh(Math.round(netHeadwindKmh));
+                        const targetTrack = markedTrack || tracks.find(t => t.visible) || tracks[0];
+                        if (targetTrack) {
+                          setWeatherOpen(false);
+                          handleOpenTrackAnalysis(targetTrack.id, 'tactics');
+                        }
+                      }}
+                      onClose={() => setWeatherOpen(false)}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              </motion.aside>
             )}
           </AnimatePresence>
 
@@ -4332,6 +4366,7 @@ const App: React.FC = () => {
                     allTracks={tracks}
                     onSelectTrack={(id) => setMarkedTrackId(id)}
                     initialTab={intensiveAnalysisTab}
+                    initialWindKmh={pacingInitialWindKmh}
                     onClose={() => setIntensiveAnalysisOpen(false)}
                     ftp={ftp}
                     userWeight={userWeight}

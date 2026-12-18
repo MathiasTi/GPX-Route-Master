@@ -638,6 +638,7 @@ export interface IntensiveTrackAnalysisModalProps {
   onOpenGlossary?: (metricId?: string) => void;
   onReverseTrack?: (trackId: string) => void;
   onSanitizeTrack?: (trackId: string) => void;
+  initialWindKmh?: number;
 }
 
 export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalProps> = ({
@@ -659,7 +660,8 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
   onSelectTrackPoint,
   onOpenGlossary,
   onReverseTrack,
-  onSanitizeTrack
+  onSanitizeTrack,
+  initialWindKmh
 }) => {
   const appPrefs = useAppPreferences();
   // Activity Configuration State
@@ -1405,7 +1407,16 @@ export const IntensiveTrackAnalysisModal: React.FC<IntensiveTrackAnalysisModalPr
   // Interactive Pacing & Target Time Simulator state (BestBikeSplit style)
   const [pacingStrategy, setPacingStrategy] = useState<PacingStrategyMode>('variable_climb');
   const [pacingIfPct, setPacingIfPct] = useState<number>(82);
-  const [pacingWindKmh, setPacingWindKmh] = useState<number>(0);
+  const [pacingWindKmh, setPacingWindKmh] = useState<number>(() =>
+    typeof initialWindKmh === 'number' && Number.isFinite(initialWindKmh)
+      ? Math.max(-40, Math.min(40, Math.round(initialWindKmh)))
+      : 0
+  );
+  useEffect(() => {
+    if (typeof initialWindKmh === 'number' && Number.isFinite(initialWindKmh)) {
+      setPacingWindKmh(Math.max(-40, Math.min(40, Math.round(initialWindKmh))));
+    }
+  }, [initialWindKmh]);
   const [pacingSplitKm, setPacingSplitKm] = useState<number>(2.5);
 
   const pacingSim = useMemo(() => {

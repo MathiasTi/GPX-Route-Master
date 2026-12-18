@@ -30,10 +30,19 @@ export interface LiveTrackProgress {
   ascentRemainingM: number;
   progressPct: number;
   nextTurn: LiveNextTurn | null;
+  secondTurn?: LiveNextTurn | null;
+  upcomingTurns?: LiveNextTurn[];
+  isWrongWay?: boolean;
+  trackTangentBearingDeg?: number;
+  effectiveOffRouteEnterM?: number;
+  smoothedSpeedKmh?: number | null;
+  etaSeconds?: number | null;
+  estimatedArrivalMs?: number | null;
+  currentGradientPct?: number;
 }
 
 export type LiveDetourMode = 'approach-start' | 'approach-nearest' | 'auto-reroute';
-export type LiveDetourSource = 'valhalla' | 'offline-graph' | 'direct-fallback';
+export type LiveDetourSource = 'valhalla' | 'osrm' | 'offline-graph' | 'direct-fallback';
 
 export interface LiveDetourRoute {
   mode: LiveDetourMode;
@@ -56,6 +65,17 @@ export interface LiveDetourProgress {
   distanceOffDetourM: number;
   isOffDetour: boolean;
   nextTurn: LiveNextTurn | null;
+  secondTurn?: LiveNextTurn | null;
+}
+
+export interface LiveGpsFilterState {
+  lat: number;
+  lng: number;
+  accuracyM: number;
+  speedKmh: number | null;
+  headingDeg: number | null;
+  timestampMs: number;
+  rejectedSpikeCount: number;
 }
 
 export const OFF_ROUTE_ENTER_METERS = 45;
@@ -63,6 +83,7 @@ export const OFF_ROUTE_EXIT_METERS = 30;
 export const AUTO_REROUTE_COOLDOWN_MS = 15000;
 export const AUTO_REROUTE_MIN_MOVE_METERS = 35;
 export const APPROACH_PROMPT_THRESHOLD_METERS = 120;
+export const SECOND_TURN_MAX_GAP_METERS = 320;
 
 /**
  * Pure check enforcing mobile-only live GPS routing and offline pack downloads.
@@ -225,7 +246,8 @@ export function classifyTurnDirection(angleDeg: number): RouteTurnDirection | nu
 
 export function formatTurnInstruction(
   direction: RouteTurnDirection,
-  language: 'de' | 'en' = 'de'
+  language: 'de' | 'en' = 'de',
+  roundaboutExitCount?: number
 ): string {
   const isEn = language === 'en';
   switch (direction) {
@@ -243,6 +265,23 @@ export function formatTurnInstruction(
       return isEn ? 'Sharp right turn' : 'Scharf rechts abbiegen';
     case 'uturn':
       return isEn ? 'Make a U-turn' : 'Wenden';
+    case 'roundabout': {
+      const exit =
+        typeof roundaboutExitCount === 'number' &&
+        Number.isFinite(roundaboutExitCount) &&
+        roundaboutExitCount >= 1
+          ? Math.round(roundaboutExitCount)
+          : null;
+      if (exit) {
+        if (isEn) {
+          const suffix =
+            exit === 1 ? 'st' : exit === 2 ? 'nd' : exit === 3 ? 'rd' : 'th';
+          return `Roundabout: take ${exit}${suffix} exit`;
+        }
+        return `Kreisverkehr: ${exit}. Ausfahrt`;
+      }
+      return isEn ? 'Enter roundabout' : 'In den Kreisverkehr';
+    }
     case 'arrive':
       return isEn ? 'Arrive at finish' : 'Ziel erreicht';
     case 'start':
@@ -261,6 +300,186 @@ export function formatTurnDistance(meters: number): string {
     return `${Math.round(meters / 10) * 10} m`;
   }
   return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
+}
+
+export function formatLiveEta(seconds: number | null | undefined, language: 'de' | 'en' = 'de'): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '--:--';
+  }
+  const totalMin = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours <= 0) {
+    return `${mins} min`;
+  }
+  return language === 'en'
+    ? `${hours}h ${String(mins).padStart(2, '0')}m`
+    : `${hours}h ${String(mins).padStart(2, '0')}m`;
+}
+
+export function formatArrivalClock(arrivalMs: number | null | undefined): string {
+  if (typeof arrivalMs !== 'number' || !Number.isFinite(arrivalMs)) {
+    return '--:--';
+  }
+  const d = new Date(arrivalMs);
+  if (Number.isNaN(d.getTime())) return '--:--';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Circular EMA smoothing for compass bearings (0..360 deg) without 359° -> 1° wrap glitches.
+ */
+export function smoothHeadingDeg(
+  prevDeg: number | null | undefined,
+  nextDeg: number,
+  alpha = 0.4
+): number {
+  const normNext = ((nextDeg % 360) + 360) % 360;
+  if (typeof prevDeg !== 'number' || !Number.isFinite(prevDeg)) {
+    return normNext;
+  }
+  const clampedAlpha = Math.max(0.05, Math.min(1, alpha));
+  const diff = computeTurnAngleDeg(prevDeg, normNext);
+  return ((prevDeg + diff * clampedAlpha) % 360 + 360) % 360;
+}
+
+/**
+ * Filters raw GPS fixes against impossible teleport spikes and extreme accuracy dropouts,
+ * applying accuracy-weighted EMA smoothing to coordinates, speed, and heading.
+ */
+export function filterAndSmoothGpsFix(
+  rawFix: LiveGpsFix,
+  prevState: LiveGpsFilterState | null
+): { fix: LiveGpsFix; state: LiveGpsFilterState; wasRejected: boolean } {
+  const nowMs =
+    typeof rawFix.timestampMs === 'number' && Number.isFinite(rawFix.timestampMs)
+      ? rawFix.timestampMs
+      : Date.now();
+  const accuracyM =
+    Number.isFinite(rawFix.accuracyM) && rawFix.accuracyM > 0 ? rawFix.accuracyM : 15;
+  const rawSpeed =
+    typeof rawFix.speedKmh === 'number' && Number.isFinite(rawFix.speedKmh) && rawFix.speedKmh >= 0
+      ? Math.min(115, rawFix.speedKmh)
+      : null;
+  const rawHeading =
+    typeof rawFix.heading === 'number' && Number.isFinite(rawFix.heading)
+      ? ((rawFix.heading % 360) + 360) % 360
+      : null;
+
+  if (!prevState) {
+    const initState: LiveGpsFilterState = {
+      lat: rawFix.lat,
+      lng: rawFix.lng,
+      accuracyM,
+      speedKmh: rawSpeed,
+      headingDeg: rawHeading,
+      timestampMs: nowMs,
+      rejectedSpikeCount: 0
+    };
+    return {
+      fix: {
+        lat: initState.lat,
+        lng: initState.lng,
+        accuracyM: initState.accuracyM,
+        speedKmh: initState.speedKmh,
+        heading: initState.headingDeg,
+        timestampMs: nowMs
+      },
+      state: initState,
+      wasRejected: false
+    };
+  }
+
+  const dtSec = Math.max(0.1, (nowMs - prevState.timestampMs) / 1000);
+  const jumpM = haversineDistanceKm(prevState, rawFix) * 1000;
+  const impliedSpeedKmh = (jumpM / dtSec) * 3.6;
+
+  // Guard 1: Reject very poor accuracy fixes (> 75m) while we have a recent accurate lock (< 8s)
+  if (accuracyM > 75 && prevState.accuracyM <= 35 && dtSec < 8) {
+    return {
+      fix: {
+        lat: prevState.lat,
+        lng: prevState.lng,
+        accuracyM: prevState.accuracyM,
+        speedKmh: prevState.speedKmh,
+        heading: prevState.headingDeg,
+        timestampMs: prevState.timestampMs
+      },
+      state: { ...prevState, rejectedSpikeCount: prevState.rejectedSpikeCount + 1 },
+      wasRejected: true
+    };
+  }
+
+  // Guard 2: Reject impossible GPS teleport spikes (> 130 km/h implied jump over > 35m)
+  // Allow recovery if 3 consecutive spikes occur (e.g., tunnel exit or manual simulation jump)
+  if (
+    jumpM > 35 &&
+    impliedSpeedKmh > 130 &&
+    dtSec < 12 &&
+    prevState.rejectedSpikeCount < 2
+  ) {
+    return {
+      fix: {
+        lat: prevState.lat,
+        lng: prevState.lng,
+        accuracyM: prevState.accuracyM,
+        speedKmh: prevState.speedKmh,
+        heading: prevState.headingDeg,
+        timestampMs: prevState.timestampMs
+      },
+      state: { ...prevState, rejectedSpikeCount: prevState.rejectedSpikeCount + 1 },
+      wasRejected: true
+    };
+  }
+
+  // Accuracy-weighted coordinate EMA (snappy when accurate, steadier under tree cover)
+  const posAlpha =
+    accuracyM <= 10 ? 0.82 : accuracyM <= 25 ? 0.65 : accuracyM <= 45 ? 0.45 : 0.3;
+  const nextLat = prevState.lat + (rawFix.lat - prevState.lat) * posAlpha;
+  const nextLng = prevState.lng + (rawFix.lng - prevState.lng) * posAlpha;
+
+  // Derived speed fallback when device omits coords.speed
+  const derivedSpeedKmh = dtSec >= 0.4 && jumpM >= 1.5 ? Math.min(95, impliedSpeedKmh) : 0;
+  const measuredSpeed = rawSpeed !== null ? rawSpeed : derivedSpeedKmh;
+  const nextSpeedKmh =
+    prevState.speedKmh === null
+      ? measuredSpeed
+      : prevState.speedKmh + (measuredSpeed - prevState.speedKmh) * 0.35;
+
+  // Heading: prefer sensor heading when moving, else derive from displacement >= 3m
+  let candidateHeading: number | null = rawHeading;
+  if (candidateHeading === null && jumpM >= 3) {
+    candidateHeading = computeBearingDeg(prevState, { lat: nextLat, lng: nextLng });
+  }
+  const nextHeading =
+    candidateHeading !== null && (nextSpeedKmh >= 2.5 || jumpM >= 3)
+      ? smoothHeadingDeg(prevState.headingDeg, candidateHeading, 0.45)
+      : prevState.headingDeg;
+
+  const nextState: LiveGpsFilterState = {
+    lat: nextLat,
+    lng: nextLng,
+    accuracyM,
+    speedKmh: Number(nextSpeedKmh.toFixed(1)),
+    headingDeg: nextHeading !== null ? Math.round(nextHeading) : null,
+    timestampMs: nowMs,
+    rejectedSpikeCount: 0
+  };
+
+  return {
+    fix: {
+      lat: nextState.lat,
+      lng: nextState.lng,
+      accuracyM: nextState.accuracyM,
+      speedKmh: nextState.speedKmh,
+      heading: nextState.headingDeg,
+      timestampMs: nowMs
+    },
+    state: nextState,
+    wasRejected: false
+  };
 }
 
 const cumulativeKmWeakCache = new WeakMap<readonly GPXPoint[], number[]>();
@@ -357,14 +576,16 @@ export function resolveTrackTurnCues(
 }
 
 /**
- * Selects a forward rejoin target point along the remaining GPX track (default ~220m ahead)
- * so off-route riders rejoin smoothly in the direction of travel rather than backtracking.
+ * Selects a forward rejoin target point along the remaining GPX track (default ~220m ahead,
+ * or speed/distance-adaptive 150m..600m when options are supplied) so off-route riders rejoin
+ * smoothly in the direction of travel rather than backtracking.
  */
 export function selectRejoinTargetPoint(
   track: GPXTrack,
   nearestPointIndex: number,
   distanceCompletedKm: number,
-  lookaheadMeters = 220
+  lookaheadMeters = 220,
+  options?: { speedKmh?: number | null; distanceToTrackM?: number }
 ): { lat: number; lng: number; index: number; distFromStartKm: number } {
   const points = track.points;
   if (!points || points.length === 0) {
@@ -372,7 +593,24 @@ export function selectRejoinTargetPoint(
   }
   const cumKm = buildCumulativeKmArray(points);
   const clampedStartIdx = Math.max(0, Math.min(points.length - 1, nearestPointIndex));
-  const clampedLookaheadKm = Math.max(0.15, Math.min(0.35, lookaheadMeters / 1000));
+
+  let effectiveLookaheadM = lookaheadMeters;
+  let maxLookaheadKm = 0.35;
+  if (options) {
+    const speedMps =
+      typeof options.speedKmh === 'number' && Number.isFinite(options.speedKmh) && options.speedKmh > 2
+        ? options.speedKmh / 3.6
+        : 5.5;
+    const speedLookaheadM = speedMps * 22; // ~22 seconds forward travel
+    const offTrackLookaheadM =
+      typeof options.distanceToTrackM === 'number' && Number.isFinite(options.distanceToTrackM)
+        ? options.distanceToTrackM * 1.4
+        : 0;
+    effectiveLookaheadM = Math.max(lookaheadMeters, speedLookaheadM, offTrackLookaheadM);
+    maxLookaheadKm = 0.6;
+  }
+
+  const clampedLookaheadKm = Math.max(0.15, Math.min(maxLookaheadKm, effectiveLookaheadM / 1000));
   const targetKm = Math.min(
     cumKm[cumKm.length - 1],
     Math.max(0, distanceCompletedKm) + clampedLookaheadKm
@@ -501,14 +739,24 @@ export function computeLiveDetourProgress(
   const distanceOffDetourM = Math.round(Math.sqrt(bestDistSq));
   const distanceRemainingM = Math.max(0, Math.round((totalKm - bestCompletedKm) * 1000));
 
-  let nextTurn: LiveNextTurn | null = null;
+  const upcomingDetourTurns: LiveNextTurn[] = [];
   for (const cue of detour.maneuvers) {
     if (cue.direction === 'start') continue;
     const distAheadM = (cue.distFromStartKm - bestCompletedKm) * 1000;
     if (distAheadM >= 15) {
-      nextTurn = { cue, distanceToTurnM: Math.round(distAheadM) };
-      break;
+      upcomingDetourTurns.push({ cue, distanceToTurnM: Math.round(distAheadM) });
+      if (upcomingDetourTurns.length >= 2) break;
     }
+  }
+  let nextTurn: LiveNextTurn | null = upcomingDetourTurns[0] ?? null;
+  let secondTurn: LiveNextTurn | null = null;
+  if (
+    upcomingDetourTurns.length >= 2 &&
+    upcomingDetourTurns[1].cue.direction !== 'straight' &&
+    upcomingDetourTurns[1].distanceToTurnM - upcomingDetourTurns[0].distanceToTurnM <=
+      SECOND_TURN_MAX_GAP_METERS
+  ) {
+    secondTurn = upcomingDetourTurns[1];
   }
   if (!nextTurn && detour.maneuvers.length > 0) {
     const lastCue = detour.maneuvers[detour.maneuvers.length - 1];
@@ -518,11 +766,15 @@ export function computeLiveDetourProgress(
     };
   }
 
+  const effectiveDetourThresholdM =
+    fix.accuracyM > 35 ? Math.min(85, Math.round(fix.accuracyM * 1.15)) : OFF_ROUTE_ENTER_METERS;
+
   return {
     distanceRemainingM,
     distanceOffDetourM,
-    isOffDetour: distanceOffDetourM > OFF_ROUTE_ENTER_METERS,
-    nextTurn
+    isOffDetour: distanceOffDetourM > effectiveDetourThresholdM,
+    nextTurn,
+    secondTurn
   };
 }
 
@@ -588,15 +840,68 @@ export function buildDirectBearingFallbackRoute(
   };
 }
 
+function computeSegmentTangentBearing(
+  points: readonly GPXPoint[],
+  cumKm: readonly number[],
+  segIndex: number
+): number {
+  const n = points.length;
+  const clamped = Math.max(0, Math.min(n - 2, segIndex));
+  let lo = clamped;
+  while (lo > 0 && cumKm[clamped] - cumKm[lo] < 0.012) {
+    lo--;
+  }
+  let hi = clamped + 1;
+  while (hi < n - 1 && cumKm[hi] - cumKm[clamped] < 0.015) {
+    hi++;
+  }
+  return computeBearingDeg(points[lo], points[hi]);
+}
+
+function estimateLocalGradientPct(
+  points: readonly GPXPoint[],
+  cumKm: readonly number[],
+  nearestIdx: number
+): number {
+  const n = points.length;
+  if (n < 2) return 0;
+  let lo = nearestIdx;
+  while (lo > 0 && cumKm[nearestIdx] - cumKm[lo] < 0.03) lo--;
+  let hi = nearestIdx;
+  while (hi < n - 1 && cumKm[hi] - cumKm[nearestIdx] < 0.03) hi++;
+  const spanM = (cumKm[hi] - cumKm[lo]) * 1000;
+  const eLo = points[lo]?.ele;
+  const eHi = points[hi]?.ele;
+  if (
+    spanM < 10 ||
+    typeof eLo !== 'number' ||
+    !Number.isFinite(eLo) ||
+    typeof eHi !== 'number' ||
+    !Number.isFinite(eHi)
+  ) {
+    return 0;
+  }
+  const grad = ((eHi - eLo) / spanM) * 100;
+  return Number(Math.max(-25, Math.min(25, grad)).toFixed(1));
+}
+
 /**
- * Projects a live GPS position onto the nearest segment of a track and returns
- * remaining distance, remaining ascent, off-route status (with hysteresis), and next turn cue.
+ * Projects a live GPS position onto a track using a loop-safe progress continuity window
+ * and heading-weighted segment scoring, returning remaining distance, ascent, live ETA,
+ * wrong-way status, accuracy-adaptive off-route hysteresis, primary + secondary ("Then…") turns.
  */
 export function computeLiveTrackProgress(
   fix: LiveGpsFix,
   track: GPXTrack,
   cues: readonly RouteTurnCue[],
-  previous?: { wasOffRoute?: boolean }
+  previous?: {
+    wasOffRoute?: boolean;
+    lastCompletedKm?: number;
+    lastNearestIndex?: number;
+    smoothedSpeedKmh?: number | null;
+    defaultSpeedKmh?: number;
+    nowMs?: number;
+  }
 ): LiveTrackProgress | null {
   const points = track.points;
   if (!points || points.length < 2) return null;
@@ -604,50 +909,159 @@ export function computeLiveTrackProgress(
   const cumKm = buildCumulativeKmArray(points);
   const totalDistanceKm = cumKm[cumKm.length - 1];
   const cosLat = Math.cos((fix.lat * Math.PI) / 180);
-
   const metersPerDegLng = cosLat * 111320;
-  let bestDistSq = Infinity;
-  let bestIdx = 0;
-  let bestLat = points[0].lat;
-  let bestLng = points[0].lng;
-  let bestCompletedKm = 0;
 
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i];
-    const b = points[i + 1];
+  const hasValidHeading =
+    typeof fix.heading === 'number' && Number.isFinite(fix.heading);
+  const riderSpeedKmh =
+    typeof previous?.smoothedSpeedKmh === 'number' && Number.isFinite(previous.smoothedSpeedKmh)
+      ? previous.smoothedSpeedKmh
+      : typeof fix.speedKmh === 'number' && Number.isFinite(fix.speedKmh)
+      ? fix.speedKmh
+      : null;
+  const isMovingWithHeading =
+    hasValidHeading && (riderSpeedKmh === null || riderSpeedKmh >= 3.5);
 
-    // Local equirectangular projection in meters relative to A
-    const bx = (b.lng - a.lng) * metersPerDegLng;
-    const by = (b.lat - a.lat) * 111320;
-    const px = (fix.lng - a.lng) * metersPerDegLng;
-    const py = (fix.lat - a.lat) * 111320;
-
-    const abLenSq = bx * bx + by * by;
-    let t = 0;
-    if (abLenSq > 1e-6) {
-      t = Math.max(0, Math.min(1, (px * bx + py * by) / abLenSq));
-    }
-
-    const dx = px - bx * t;
-    const dy = py - by * t;
-    const distSq = dx * dx + dy * dy;
-
-    if (distSq < bestDistSq) {
-      bestDistSq = distSq;
-      bestIdx = t >= 0.5 ? i + 1 : i;
-      bestLat = a.lat + (b.lat - a.lat) * t;
-      bestLng = a.lng + (b.lng - a.lng) * t;
-      const segKm = cumKm[i + 1] - cumKm[i];
-      bestCompletedKm = cumKm[i] + segKm * t;
-    }
+  interface CandidateMatch {
+    segIndex: number;
+    nearestIdx: number;
+    lat: number;
+    lng: number;
+    completedKm: number;
+    distM: number;
+    scoreM: number;
+    tangentBearingDeg: number;
   }
-  const bestDistM = Math.sqrt(bestDistSq);
 
-  // Off-route hysteresis to avoid jittery toggling at the threshold
+  const evaluateSegmentRange = (
+    minKm: number | null,
+    maxKm: number | null
+  ): CandidateMatch | null => {
+    let best: CandidateMatch | null = null;
+
+    for (let i = 0; i < points.length - 1; i++) {
+      if (minKm !== null && cumKm[i + 1] < minKm) continue;
+      if (maxKm !== null && cumKm[i] > maxKm) continue;
+
+      const a = points[i];
+      const b = points[i + 1];
+
+      const bx = (b.lng - a.lng) * metersPerDegLng;
+      const by = (b.lat - a.lat) * 111320;
+      const px = (fix.lng - a.lng) * metersPerDegLng;
+      const py = (fix.lat - a.lat) * 111320;
+
+      const abLenSq = bx * bx + by * by;
+      const t =
+        abLenSq > 1e-6 ? Math.max(0, Math.min(1, (px * bx + py * by) / abLenSq)) : 0;
+
+      const dx = px - bx * t;
+      const dy = py - by * t;
+      const distM = Math.sqrt(dx * dx + dy * dy);
+
+      let headingPenaltyM = 0;
+      let segBearing = 0;
+      if (isMovingWithHeading && distM < 90) {
+        segBearing = computeBearingDeg(a, b);
+        const angleDiff = Math.abs(computeTurnAngleDeg(fix.heading as number, segBearing));
+        if (angleDiff > 115) {
+          headingPenaltyM = 28; // Strongly prefer matching travel leg on out-and-back / overlapping loops
+        } else if (angleDiff > 70) {
+          headingPenaltyM = 8;
+        }
+      }
+
+      // Slight continuity preference inside window to avoid jumping across self-intersections
+      let progressPenaltyM = 0;
+      const candidateCompletedKm = cumKm[i] + (cumKm[i + 1] - cumKm[i]) * t;
+      if (
+        typeof previous?.lastCompletedKm === 'number' &&
+        Number.isFinite(previous.lastCompletedKm)
+      ) {
+        const deltaKm = candidateCompletedKm - previous.lastCompletedKm;
+        if (deltaKm < -0.025) {
+          progressPenaltyM = Math.min(18, Math.abs(deltaKm) * 80);
+        }
+      }
+
+      const scoreM = distM + headingPenaltyM + progressPenaltyM;
+      if (!best || scoreM < best.scoreM) {
+        best = {
+          segIndex: i,
+          nearestIdx: t >= 0.5 ? i + 1 : i,
+          lat: a.lat + (b.lat - a.lat) * t,
+          lng: a.lng + (b.lng - a.lng) * t,
+          completedKm: candidateCompletedKm,
+          distM,
+          scoreM,
+          tangentBearingDeg: segBearing
+        };
+      }
+    }
+    return best;
+  };
+
+  let chosen: CandidateMatch | null = null;
+  const hasProgressAnchor =
+    typeof previous?.lastCompletedKm === 'number' &&
+    Number.isFinite(previous.lastCompletedKm) &&
+    previous.lastCompletedKm >= 0;
+
+  if (hasProgressAnchor) {
+    const anchorKm = previous!.lastCompletedKm!;
+    const backwardKm = 0.12;
+    const forwardKm = previous?.wasOffRoute ? 0.85 : 0.45;
+    const windowed = evaluateSegmentRange(
+      Math.max(0, anchorKm - backwardKm),
+      Math.min(totalDistanceKm, anchorKm + forwardKm)
+    );
+    chosen = windowed;
+
+    // Guarded global fallback when diverged far from continuity window (e.g. intentional shortcut across loop)
+    if (!windowed || windowed.distM > 75) {
+      const globalMatch = evaluateSegmentRange(null, null);
+      if (globalMatch && (!windowed || globalMatch.distM + 35 < windowed.distM)) {
+        chosen = globalMatch;
+      }
+    }
+  } else {
+    chosen = evaluateSegmentRange(null, null);
+  }
+
+  if (!chosen) return null;
+
+  const bestIdx = chosen.nearestIdx;
+  const bestLat = chosen.lat;
+  const bestLng = chosen.lng;
+  const bestCompletedKm = chosen.completedKm;
+  const bestDistM = chosen.distM;
+  const trackTangentBearingDeg = Math.round(
+    computeSegmentTangentBearing(points, cumKm, chosen.segIndex)
+  );
+
+  // Accuracy-adaptive off-route hysteresis: exact 45m/30m for normal GPS, scales up gracefully under tree cover
+  const accuracyM = Number.isFinite(fix.accuracyM) ? fix.accuracyM : 15;
+  const effectiveOffRouteEnterM =
+    accuracyM > 35 ? Math.min(85, Math.round(accuracyM * 1.15)) : OFF_ROUTE_ENTER_METERS;
+  const effectiveOffRouteExitM = Math.max(
+    OFF_ROUTE_EXIT_METERS,
+    effectiveOffRouteEnterM - 15
+  );
+
   const wasOffRoute = Boolean(previous?.wasOffRoute);
   const isOffRoute = wasOffRoute
-    ? bestDistM > OFF_ROUTE_EXIT_METERS
-    : bestDistM > OFF_ROUTE_ENTER_METERS;
+    ? bestDistM > effectiveOffRouteExitM
+    : bestDistM > effectiveOffRouteEnterM;
+
+  // Wrong-way detection: on-route, moving, and travelling opposite (> 125°) to track tangent
+  const isWrongWay = Boolean(
+    !isOffRoute &&
+      bestDistM <= 35 &&
+      hasValidHeading &&
+      riderSpeedKmh !== null &&
+      riderSpeedKmh >= 4 &&
+      Math.abs(computeTurnAngleDeg(fix.heading as number, trackTangentBearingDeg)) >= 125
+  );
 
   const distanceRemainingKm = Math.max(0, totalDistanceKm - bestCompletedKm);
   const progressPct =
@@ -675,18 +1089,29 @@ export function computeLiveTrackProgress(
     }
   }
 
-  // Next upcoming turn cue at least 15m ahead along the route
-  let nextTurn: LiveNextTurn | null = null;
+  // Upcoming turn cues (>= 15m ahead along route) + Turn-after-Next ("Then…") within 320m gap
+  const upcomingTurns: LiveNextTurn[] = [];
   for (const cue of cues) {
     if (cue.direction === 'start') continue;
     const distAheadM = (cue.distFromStartKm - bestCompletedKm) * 1000;
     if (distAheadM >= 15) {
-      nextTurn = {
+      upcomingTurns.push({
         cue,
         distanceToTurnM: Math.round(distAheadM)
-      };
-      break;
+      });
+      if (upcomingTurns.length >= 8) break;
     }
+  }
+
+  let nextTurn: LiveNextTurn | null = upcomingTurns[0] ?? null;
+  let secondTurn: LiveNextTurn | null = null;
+  if (
+    upcomingTurns.length >= 2 &&
+    upcomingTurns[1].cue.direction !== 'straight' &&
+    upcomingTurns[1].distanceToTurnM - upcomingTurns[0].distanceToTurnM <=
+      SECOND_TURN_MAX_GAP_METERS
+  ) {
+    secondTurn = upcomingTurns[1];
   }
   if (!nextTurn && cues.length > 0) {
     const lastCue = cues[cues.length - 1];
@@ -698,6 +1123,24 @@ export function computeLiveTrackProgress(
     { lat: fix.lat, lng: fix.lng },
     { lat: bestLat, lng: bestLng }
   );
+
+  // Live moving ETA with realistic climbing effort factor
+  const profile = resolveTrackRoutingProfile(track);
+  const fallbackSpeedKmh =
+    previous?.defaultSpeedKmh ??
+    (profile === 'running' ? 10 : profile === 'road' ? 24 : profile === 'gravel' ? 19 : 15);
+  const effectiveSpeedKmh =
+    riderSpeedKmh !== null && riderSpeedKmh >= 4
+      ? riderSpeedKmh * 0.65 + fallbackSpeedKmh * 0.35
+      : fallbackSpeedKmh;
+  const climbEquivKm = (ascentRemainingM / 100) * (profile === 'running' ? 0.75 : 1.0);
+  const etaSeconds =
+    distanceRemainingKm <= 0.015
+      ? 0
+      : Math.max(10, Math.round(((distanceRemainingKm + climbEquivKm) / Math.max(3, effectiveSpeedKmh)) * 3600));
+  const refNowMs = previous?.nowMs ?? fix.timestampMs ?? Date.now();
+  const estimatedArrivalMs = refNowMs + etaSeconds * 1000;
+  const currentGradientPct = estimateLocalGradientPct(points, cumKm, bestIdx);
 
   return {
     nearestPointIndex: bestIdx,
@@ -711,7 +1154,106 @@ export function computeLiveTrackProgress(
     totalDistanceKm: Number(totalDistanceKm.toFixed(2)),
     ascentRemainingM: Math.round(ascentRemainingM),
     progressPct: Number(progressPct.toFixed(1)),
-    nextTurn
+    nextTurn,
+    secondTurn,
+    upcomingTurns,
+    isWrongWay,
+    trackTangentBearingDeg,
+    effectiveOffRouteEnterM,
+    smoothedSpeedKmh: riderSpeedKmh !== null ? Number(riderSpeedKmh.toFixed(1)) : null,
+    etaSeconds,
+    estimatedArrivalMs,
+    currentGradientPct
+  };
+}
+
+/**
+ * Computes an adaptive target Leaflet zoom level based on upcoming turn proximity and speed.
+ */
+export function computeAutoZoomTarget(params: {
+  nextTurnDistanceM: number | null;
+  speedKmh: number | null;
+  isOffRoute?: boolean;
+  isRoundabout?: boolean;
+}): number {
+  const { nextTurnDistanceM, speedKmh, isOffRoute = false, isRoundabout = false } = params;
+  if (isOffRoute) {
+    return 16;
+  }
+  if (nextTurnDistanceM !== null && Number.isFinite(nextTurnDistanceM)) {
+    if (nextTurnDistanceM <= 75) return isRoundabout ? 18 : 17.5;
+    if (nextTurnDistanceM <= 180) return 17;
+    if (nextTurnDistanceM <= 350) return 16.5;
+  }
+  if (typeof speedKmh === 'number' && Number.isFinite(speedKmh)) {
+    if (speedKmh >= 34) return 15.25;
+    if (speedKmh >= 22) return 15.75;
+    if (speedKmh <= 10) return 16.5;
+  }
+  return 16;
+}
+
+/**
+ * Synthesizes an interpolated LiveGpsFix at an exact distance (km) along a GPX track for
+ * desktop & mobile Live Simulation Preview, including optional lateral off-route offset testing.
+ */
+export function createSimulationFixAtDistance(
+  track: GPXTrack,
+  distanceKm: number,
+  options?: {
+    speedKmh?: number;
+    offRouteOffsetM?: number;
+    timestampMs?: number;
+    reverseHeading?: boolean;
+  }
+): LiveGpsFix | null {
+  const points = track.points;
+  if (!points || points.length < 2) return null;
+
+  const cumKm = buildCumulativeKmArray(points);
+  const totalKm = cumKm[cumKm.length - 1];
+  const clampedKm = Math.max(0, Math.min(totalKm, distanceKm));
+
+  let segIdx = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    if (cumKm[i + 1] >= clampedKm || i === points.length - 2) {
+      segIdx = i;
+      break;
+    }
+  }
+
+  const a = points[segIdx];
+  const b = points[segIdx + 1];
+  const segSpan = cumKm[segIdx + 1] - cumKm[segIdx];
+  const frac = segSpan > 1e-6 ? Math.max(0, Math.min(1, (clampedKm - cumKm[segIdx]) / segSpan)) : 0;
+
+  let lat = a.lat + (b.lat - a.lat) * frac;
+  let lng = a.lng + (b.lng - a.lng) * frac;
+  const baseHeading = computeSegmentTangentBearing(points, cumKm, segIdx);
+  const heading = options?.reverseHeading ? (baseHeading + 180) % 360 : baseHeading;
+
+  const offsetM = options?.offRouteOffsetM ?? 0;
+  if (Math.abs(offsetM) > 0.5) {
+    // Displace perpendicular (90 deg right of travel direction) in meters
+    const perpRad = (((baseHeading + 90) % 360) * Math.PI) / 180;
+    const dNorthM = Math.cos(perpRad) * offsetM;
+    const dEastM = Math.sin(perpRad) * offsetM;
+    const cosLat = Math.max(0.1, Math.cos((lat * Math.PI) / 180));
+    lat += dNorthM / 111320;
+    lng += dEastM / (111320 * cosLat);
+  }
+
+  const profile = resolveTrackRoutingProfile(track);
+  const defaultSpeed =
+    profile === 'running' ? 11 : profile === 'road' ? 28 : profile === 'gravel' ? 22 : 17;
+
+  return {
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    accuracyM: 6,
+    speedKmh: options?.speedKmh ?? defaultSpeed,
+    heading: Math.round(heading),
+    timestampMs: options?.timestampMs ?? Date.now()
   };
 }
 

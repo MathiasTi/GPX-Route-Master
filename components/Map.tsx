@@ -3,7 +3,8 @@ import React, { useEffect, useState, useRef, useCallback, useMemo, startTransiti
 import { createPortal } from 'react-dom';
 import { MapContainer, Polyline, useMapEvents, useMap, Marker, Popup, Rectangle, Circle } from 'react-leaflet';
 import L from 'leaflet';
-import { GPXTrack, MapLayer, MAP_LAYERS, GPXPoint, TextMarker, TimeGap } from '../types';
+import { GPXTrack, MapLayer, MAP_LAYERS, GPXPoint, TextMarker, TimeGap, RouteWeatherAnalysis, RouteWeatherCheckpoint, WeatherOverlayMode } from '../types';
+import { buildWeatherColoredSegments, getCheckpointOverlayColor, windDirectionToCardinal } from '../utils/routeWeather';
 import { calculateDistance, formatPace, getPaceString, formatGapDuration, getCachedSimplifiedPoints, findClimbs, downloadTrackAsGPX, hasRealGpsData, sanitizePlainText } from '../utils/gpxUtils';
 import { getApiUrl, apiFetch } from '../utils/api';
 import { triggerHaptic } from '../utils/haptics';
@@ -42,26 +43,39 @@ import {
 import {
   LiveDetourMode,
   LiveDetourRoute,
+  LiveGpsFilterState,
   LiveGpsFix,
   OFF_ROUTE_ENTER_METERS,
   OFF_ROUTE_EXIT_METERS,
+  buildCumulativeKmArray,
   buildDirectBearingFallbackRoute,
+  computeAutoZoomTarget,
   computeLiveClimbProState,
   computeLiveDetourProgress,
   computeLiveTrackProgress,
+  computeTurnAngleDeg,
+  createSimulationFixAtDistance,
+  filterAndSmoothGpsFix,
   resolveTrackRoutingProfile,
   resolveTrackTurnCues,
   selectRejoinTargetPoint,
-  shouldTriggerAutoReroute
+  shouldTriggerAutoReroute,
+  smoothHeadingDeg
 } from '../utils/liveNavigation';
 import {
   cancelNavigationSpeech,
   createInitialVoiceGuidanceState,
   evaluateVoiceGuidanceCue,
+  playNavigationChime,
   speakNavigationCue,
   unlockNavigationSpeech,
+  type LiveAudioMode,
   type VoiceGuidanceState
 } from '../utils/voiceGuidance';
+import {
+  VALID_VALHALLA_PROFILES,
+  type ValhallaRouteProfile
+} from '../utils/valhallaRouting';
 import {
   fastHaversineMeters,
   routeOnOfflineCorridorGraph,
@@ -69,9 +83,9 @@ import {
 } from '../utils/offlineCorridorRouting';
 import { getOfflineTrackPack } from '../utils/offlinePackDb';
 import { RoutePlannerDock } from './RoutePlannerDock';
-import { LiveNavigationHUD } from './mobile/LiveNavigationHUD';
+import { LiveNavigationHUD, type LiveNavRunMode } from './mobile/LiveNavigationHUD';
 import { useIsMobileRoutingDevice } from './mobile/useIsMobileRoutingDevice';
-import { Palette, Bike, Activity, Clock, TrendingUp, ChevronDown, ChevronUp, Target, Compass, Navigation, Maximize2, RefreshCw, Download, Sparkles, Layers, Box, GitCompare, ArrowLeftRight, X, BarChart2, Flame, Route } from 'lucide-react';
+import { Palette, Bike, Activity, Clock, TrendingUp, ChevronDown, ChevronUp, Target, Compass, Navigation, Maximize2, RefreshCw, Download, Sparkles, Layers, Box, GitCompare, ArrowLeftRight, X, BarChart2, Flame, Route, Play, Wind } from 'lucide-react';
 
 // Fix for default marker icons in Leaflet + React
 // @ts-ignore
@@ -185,6 +199,13 @@ interface MapProps {
   hasActiveTrackOfflinePack?: boolean;
   onOpenOfflinePack?: (trackId: string) => void;
   language?: 'de' | 'en';
+  routeWeatherAnalysis?: RouteWeatherAnalysis | null;
+  routeWeatherOverlayEnabled?: boolean;
+  routeWeatherOverlayMode?: WeatherOverlayMode;
+  focusedWeatherCheckpointIndex?: number | null;
+  onSelectWeatherCheckpoint?: (checkpoint: RouteWeatherCheckpoint) => void;
+  isWeatherPanelOpen?: boolean;
+  onToggleWeatherPanel?: () => void;
 }
 
 interface TrackSeriesPoint {
@@ -821,33 +842,123 @@ const LiveNavMapBridge: React.FC<{
   active: boolean;
   autoCenter: boolean;
   gpsFix: LiveGpsFix | null;
+  headingDeg: number | null;
+  isHeadingUp: boolean;
+  autoZoomEnabled: boolean;
+  nextTurnDistanceM: number | null;
+  isRoundabout: boolean;
+  speedKmh: number | null;
+  isOffRoute: boolean;
   onUserPan: () => void;
-}> = ({ active, autoCenter, gpsFix, onUserPan }) => {
+}> = ({
+  active,
+  autoCenter,
+  gpsFix,
+  headingDeg,
+  isHeadingUp,
+  autoZoomEnabled,
+  nextTurnDistanceM,
+  isRoundabout,
+  speedKmh,
+  isOffRoute,
+  onUserPan
+}) => {
   const map = useMap();
   const hasCenteredOnceRef = useRef(false);
+  const lastAutoZoomAtRef = useRef(0);
+  const manualZoomOverrideRef = useRef(false);
+  const isProgrammaticZoomRef = useRef(false);
 
   useEffect(() => {
     if (!active) {
       hasCenteredOnceRef.current = false;
+      manualZoomOverrideRef.current = false;
     }
   }, [active]);
+
+  // Reset manual zoom override whenever user re-enables auto-center or auto-zoom
+  useEffect(() => {
+    if (autoCenter && autoZoomEnabled) {
+      manualZoomOverrideRef.current = false;
+    }
+  }, [autoCenter, autoZoomEnabled]);
 
   useEffect(() => {
     if (!active || !autoCenter || !gpsFix) return;
     const currentZoom = map.getZoom();
+
+    // Compute look-ahead center offset along heading so rider sits in lower-third (~2x road ahead)
+    let targetLat = gpsFix.lat;
+    let targetLng = gpsFix.lng;
+    if (isHeadingUp && typeof headingDeg === 'number' && Number.isFinite(headingDeg)) {
+      const metersPerPixel =
+        (156543.03392 * Math.cos((gpsFix.lat * Math.PI) / 180)) / Math.pow(2, Math.max(12, currentZoom));
+      const viewHeightPx = map.getSize()?.y || 640;
+      const lookaheadM = Math.max(25, Math.min(260, viewHeightPx * 0.14 * metersPerPixel));
+      const rad = (headingDeg * Math.PI) / 180;
+      const dNorthM = Math.cos(rad) * lookaheadM;
+      const dEastM = Math.sin(rad) * lookaheadM;
+      const cosLat = Math.max(0.1, Math.cos((gpsFix.lat * Math.PI) / 180));
+      targetLat += dNorthM / 111320;
+      targetLng += dEastM / (111320 * cosLat);
+    }
+
+    const nowMs = Date.now();
+    const desiredZoom = computeAutoZoomTarget({
+      nextTurnDistanceM,
+      speedKmh,
+      isOffRoute,
+      isRoundabout
+    });
+
     if (!hasCenteredOnceRef.current && currentZoom < 15) {
       hasCenteredOnceRef.current = true;
-      map.setView([gpsFix.lat, gpsFix.lng], 16, { animate: true });
+      isProgrammaticZoomRef.current = true;
+      lastAutoZoomAtRef.current = nowMs;
+      map.setView([targetLat, targetLng], autoZoomEnabled ? desiredZoom : 16, { animate: true });
+      setTimeout(() => {
+        isProgrammaticZoomRef.current = false;
+      }, 450);
+    } else if (
+      autoZoomEnabled &&
+      !manualZoomOverrideRef.current &&
+      Math.abs(desiredZoom - currentZoom) >= 0.5 &&
+      nowMs - lastAutoZoomAtRef.current >= 1800
+    ) {
+      hasCenteredOnceRef.current = true;
+      isProgrammaticZoomRef.current = true;
+      lastAutoZoomAtRef.current = nowMs;
+      map.setView([targetLat, targetLng], desiredZoom, { animate: true, duration: 0.45 });
+      setTimeout(() => {
+        isProgrammaticZoomRef.current = false;
+      }, 450);
     } else {
       hasCenteredOnceRef.current = true;
-      map.panTo([gpsFix.lat, gpsFix.lng], { animate: true, duration: 0.45 });
+      map.panTo([targetLat, targetLng], { animate: true, duration: 0.35 });
     }
-  }, [active, autoCenter, gpsFix, map]);
+  }, [
+    active,
+    autoCenter,
+    gpsFix,
+    headingDeg,
+    isHeadingUp,
+    autoZoomEnabled,
+    nextTurnDistanceM,
+    isRoundabout,
+    speedKmh,
+    isOffRoute,
+    map
+  ]);
 
   useMapEvents({
     dragstart() {
       if (active && autoCenter) {
         onUserPan();
+      }
+    },
+    zoomstart() {
+      if (active && autoZoomEnabled && !isProgrammaticZoomRef.current) {
+        manualZoomOverrideRef.current = true;
       }
     }
   });
@@ -1142,11 +1253,23 @@ const Map: React.FC<MapProps> = ({
   isMobileRoutingDevice,
   hasActiveTrackOfflinePack = false,
   onOpenOfflinePack,
-  language = 'de'
+  language = 'de',
+  routeWeatherAnalysis = null,
+  routeWeatherOverlayEnabled = false,
+  routeWeatherOverlayMode = 'wind',
+  focusedWeatherCheckpointIndex = null,
+  onSelectWeatherCheckpoint,
+  isWeatherPanelOpen = false,
+  onToggleWeatherPanel
 }) => {
   const detectedMobileRoutingDevice = useIsMobileRoutingDevice();
   const canUseMobileLiveRouting = isMobileRoutingDevice ?? detectedMobileRoutingDevice;
-  const effectiveLiveNavActive = Boolean(isLiveNavActive && canUseMobileLiveRouting);
+  const [liveNavMode, setLiveNavMode] = useState<LiveNavRunMode>(() =>
+    canUseMobileLiveRouting ? 'live-gps' : 'simulation'
+  );
+  const effectiveLiveNavActive = Boolean(
+    isLiveNavActive && (canUseMobileLiveRouting || liveNavMode === 'simulation')
+  );
   const layer = MAP_LAYERS[activeLayer];
   const [pendingMarker, setPendingMarker] = useState<{lat: number, lng: number} | null>(null);
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
@@ -1173,20 +1296,59 @@ const Map: React.FC<MapProps> = ({
   const [isCalculatingDetour, setIsCalculatingDetour] = useState<boolean>(false);
   const [detourError, setDetourError] = useState<string | null>(null);
   const [autoRerouteEnabled, setAutoRerouteEnabled] = useState<boolean>(true);
-  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
+  const [routingProfileOverride, setRoutingProfileOverride] = useState<ValhallaRouteProfile | null>(null);
+  const [isHeadingUp, setIsHeadingUp] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     try {
-      const saved = window.localStorage.getItem('gpx_live_nav_voice_enabled');
+      const saved = window.localStorage.getItem('gpx_live_nav_heading_up');
       return saved === null ? true : saved === 'true';
     } catch {
       return true;
     }
   });
+  const [autoZoomEnabled, setAutoZoomEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('gpx_live_nav_auto_zoom');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [isSunlightMode, setIsSunlightMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('gpx_live_nav_sunlight') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [audioMode, setAudioMode] = useState<LiveAudioMode>(() => {
+    if (typeof window === 'undefined') return 'voice';
+    try {
+      const savedMode = window.localStorage.getItem('gpx_live_nav_audio_mode');
+      if (savedMode === 'voice' || savedMode === 'chimes' || savedMode === 'muted') {
+        return savedMode;
+      }
+      const legacy = window.localStorage.getItem('gpx_live_nav_voice_enabled');
+      return legacy === 'false' ? 'muted' : 'voice';
+    } catch {
+      return 'voice';
+    }
+  });
+  const [simPlaying, setSimPlaying] = useState<boolean>(true);
+  const [simSpeedMultiplier, setSimSpeedMultiplier] = useState<number>(5);
+  const [simDistanceKm, setSimDistanceKm] = useState<number>(0);
+  const [simOffRouteActive, setSimOffRouteActive] = useState<boolean>(false);
   const [isNetworkOffline, setIsNetworkOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine === false : false
   );
   const wasOffRouteRef = useRef<boolean>(false);
   const hasJoinedTrackRef = useRef<boolean>(false);
+  const gpsFilterStateRef = useRef<LiveGpsFilterState | null>(null);
+  const lastCompletedKmRef = useRef<number | undefined>(undefined);
+  const smoothedMapHeadingRef = useRef<number | null>(null);
+  const continuousRotDegRef = useRef<number>(0);
   const voiceGuidanceStateRef = useRef<VoiceGuidanceState>(createInitialVoiceGuidanceState());
   const detourAbortRef = useRef<AbortController | null>(null);
   const activeOfflinePackRef = useRef<OfflineTrackRoutingPack | null>(null);
@@ -1668,10 +1830,33 @@ const Map: React.FC<MapProps> = ({
     return tracks.find(t => t.visible) || null;
   }, [tracks, markedTrackId]);
 
-  const activeTrackRoutingProfile = useMemo(
-    () => resolveTrackRoutingProfile(activeTrack),
-    [activeTrack]
+  // Default desktop sessions to Simulation Preview, mobile/touch to real Live GPS
+  useEffect(() => {
+    if (!canUseMobileLiveRouting && liveNavMode !== 'simulation') {
+      setLiveNavMode('simulation');
+    }
+  }, [canUseMobileLiveRouting, liveNavMode]);
+
+  useEffect(() => {
+    setRoutingProfileOverride(null);
+    lastCompletedKmRef.current = undefined;
+    gpsFilterStateRef.current = null;
+    smoothedMapHeadingRef.current = null;
+    setSimDistanceKm(0);
+    setSimOffRouteActive(false);
+    setSimPlaying(true);
+  }, [activeTrack?.id, effectiveLiveNavActive]);
+
+  const activeTrackRoutingProfile = useMemo<ValhallaRouteProfile>(
+    () => routingProfileOverride ?? resolveTrackRoutingProfile(activeTrack),
+    [routingProfileOverride, activeTrack]
   );
+
+  const activeTrackTotalKm = useMemo(() => {
+    if (!activeTrack || !activeTrack.points || activeTrack.points.length < 2) return 0;
+    const cum = buildCumulativeKmArray(activeTrack.points);
+    return cum[cum.length - 1] || activeTrack.distance || 0;
+  }, [activeTrack]);
 
   const activeTrackTurnCues = useMemo(
     () => (effectiveLiveNavActive && activeTrack ? resolveTrackTurnCues(activeTrack, language) : []),
@@ -1681,9 +1866,12 @@ const Map: React.FC<MapProps> = ({
   const liveTrackProgress = useMemo(() => {
     if (!effectiveLiveNavActive || !activeTrack || !gpsFix) return null;
     return computeLiveTrackProgress(gpsFix, activeTrack, activeTrackTurnCues, {
-      wasOffRoute: wasOffRouteRef.current
+      wasOffRoute: wasOffRouteRef.current,
+      lastCompletedKm: lastCompletedKmRef.current,
+      smoothedSpeedKmh: gpsFix.speedKmh ?? null,
+      defaultSpeedKmh: estimatedSpeed > 0 ? estimatedSpeed : undefined
     });
-  }, [effectiveLiveNavActive, activeTrack, gpsFix, activeTrackTurnCues]);
+  }, [effectiveLiveNavActive, activeTrack, gpsFix, activeTrackTurnCues, estimatedSpeed]);
 
   const liveDetourProgress = useMemo(() => {
     if (!effectiveLiveNavActive || !gpsFix || !activeDetour) return null;
@@ -1700,6 +1888,9 @@ const Map: React.FC<MapProps> = ({
       wasOffRouteRef.current = false;
       return;
     }
+    if (!liveTrackProgress.isOffRoute) {
+      lastCompletedKmRef.current = liveTrackProgress.distanceCompletedKm;
+    }
     if (liveTrackProgress.distanceToTrackM <= OFF_ROUTE_ENTER_METERS) {
       hasJoinedTrackRef.current = true;
     }
@@ -1714,18 +1905,18 @@ const Map: React.FC<MapProps> = ({
     voiceGuidanceStateRef.current = createInitialVoiceGuidanceState();
     if (!effectiveLiveNavActive) {
       cancelNavigationSpeech();
-    } else if (voiceEnabled) {
+    } else if (audioMode !== 'muted') {
       unlockNavigationSpeech();
     }
     return () => {
       cancelNavigationSpeech();
     };
-  }, [effectiveLiveNavActive, activeTrack?.id]);
+  }, [effectiveLiveNavActive, activeTrack?.id, liveNavMode]);
 
-  // Spoken turn-by-turn, off-route, and ClimbPro cues via Web Speech API (strictly mobile-only)
+  // Spoken turn-by-turn, wrong-way, off-route, ClimbPro cues & Web Audio chimes
   useEffect(() => {
-    if (!effectiveLiveNavActive || !voiceEnabled) {
-      if (!voiceEnabled) cancelNavigationSpeech();
+    if (!effectiveLiveNavActive || audioMode === 'muted') {
+      if (audioMode === 'muted') cancelNavigationSpeech();
       return;
     }
     const result = evaluateVoiceGuidanceCue({
@@ -1736,17 +1927,22 @@ const Map: React.FC<MapProps> = ({
       detourProgress: liveDetourProgress,
       autoRerouteEnabled,
       climbPro: liveClimbProState,
-      prevState: voiceGuidanceStateRef.current
+      prevState: voiceGuidanceStateRef.current,
+      speedKmh: gpsFix?.speedKmh ?? liveTrackProgress?.smoothedSpeedKmh ?? null
     });
     voiceGuidanceStateRef.current = result.nextState;
-    if (result.utterance) {
+    if (result.reason) {
+      playNavigationChime(result.reason);
+    }
+    if (audioMode === 'voice' && result.utterance) {
       speakNavigationCue(result.utterance, language);
     }
   }, [
     effectiveLiveNavActive,
-    voiceEnabled,
+    audioMode,
     language,
     gpsStatus,
+    gpsFix,
     liveTrackProgress,
     activeDetour,
     liveDetourProgress,
@@ -1756,9 +1952,9 @@ const Map: React.FC<MapProps> = ({
 
   const activeTrackId = activeTrack?.id ?? null;
 
-  // Track browser online/offline state on mobile devices for instant offline-graph fallback
+  // Track browser online/offline state for instant offline-graph fallback
   useEffect(() => {
-    if (!canUseMobileLiveRouting || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
     const handleOnline = () => setIsNetworkOffline(false);
     const handleOffline = () => setIsNetworkOffline(true);
     setIsNetworkOffline(navigator.onLine === false);
@@ -1768,9 +1964,9 @@ const Map: React.FC<MapProps> = ({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [canUseMobileLiveRouting]);
+  }, []);
 
-  // Preload downloaded offline corridor pack for active track into memory when mobile live navigation is running
+  // Preload downloaded offline corridor pack for active track into memory when live navigation is running
   useEffect(() => {
     if (!effectiveLiveNavActive || !activeTrackId) {
       activeOfflinePackRef.current = null;
@@ -1805,11 +2001,11 @@ const Map: React.FC<MapProps> = ({
       detourAbortRef.current?.abort();
       detourAbortRef.current = null;
     };
-  }, [effectiveLiveNavActive, activeTrackId]);
+  }, [effectiveLiveNavActive, activeTrackId, liveNavMode]);
 
   const requestMobileDetourRoute = useCallback(
     async (mode: LiveDetourMode) => {
-      if (!canUseMobileLiveRouting || !effectiveLiveNavActive || !activeTrack || !gpsFix) {
+      if (!effectiveLiveNavActive || !activeTrack || !gpsFix) {
         return;
       }
       if (!activeTrack.points || activeTrack.points.length < 2) return;
@@ -1826,7 +2022,12 @@ const Map: React.FC<MapProps> = ({
         const rejoin = selectRejoinTargetPoint(
           activeTrack,
           liveTrackProgress.nearestPointIndex,
-          liveTrackProgress.distanceCompletedKm
+          liveTrackProgress.distanceCompletedKm,
+          220,
+          {
+            speedKmh: gpsFix.speedKmh ?? liveTrackProgress.smoothedSpeedKmh,
+            distanceToTrackM: liveTrackProgress.distanceToTrackM
+          }
         );
         targetLat = rejoin.lat;
         targetLng = rejoin.lng;
@@ -1851,9 +2052,9 @@ const Map: React.FC<MapProps> = ({
       const isCurrentlyOnline =
         typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
-      // Tier 1: Online OpenStreetMap Valhalla proxy (6s mobile timeout)
+      // Tier 1 & 2: Online multi-engine routing proxy (Valhalla with heading bias -> automatic OSRM fallback)
       if (isCurrentlyOnline) {
-        const timeoutId = setTimeout(() => controller.abort(), 6500);
+        const timeoutId = setTimeout(() => controller.abort(), 7500);
         try {
           const response = await apiFetch(getApiUrl('/api/routing/valhalla'), {
             method: 'POST',
@@ -1867,7 +2068,10 @@ const Map: React.FC<MapProps> = ({
                 { lat: targetLat, lng: targetLng }
               ],
               profile,
-              language: valhallaLang
+              language: valhallaLang,
+              ...(typeof gpsFix.heading === 'number' && Number.isFinite(gpsFix.heading)
+                ? { heading: Math.round(gpsFix.heading) }
+                : {})
             }),
             signal: controller.signal
           });
@@ -1880,7 +2084,7 @@ const Map: React.FC<MapProps> = ({
               setActiveDetour({
                 mode,
                 profile,
-                source: 'valhalla',
+                source: data.source === 'osrm' ? 'osrm' : 'valhalla',
                 points: data.points,
                 maneuvers: Array.isArray(data.maneuvers) ? data.maneuvers : [],
                 targetLat,
@@ -1898,16 +2102,15 @@ const Map: React.FC<MapProps> = ({
           }
         } catch {
           clearTimeout(timeoutId);
-          // Fall through cleanly to Tier 2 (Offline Corridor A*) or Tier 3 (Direct Bearing)
+          // Fall through cleanly to Tier 3 (Offline Corridor A*) or Tier 4 (Direct Bearing)
         }
       }
 
-      // If a newer request superseded this controller (not just our own 6.5s timeout), stop quietly
       if (detourAbortRef.current !== controller) {
         return;
       }
 
-      // Tier 2: Local Offline Corridor A* Routing Pack (zero-network street/trail turn-by-turn)
+      // Tier 3: Local Offline Corridor A* Routing Pack (zero-network street/trail turn-by-turn)
       try {
         const pack =
           activeOfflinePackRef.current && activeOfflinePackRef.current.trackId === activeTrack.id
@@ -1944,14 +2147,14 @@ const Map: React.FC<MapProps> = ({
           }
         }
       } catch {
-        // Proceed to Tier 3 direct bearing fallback
+        // Proceed to Tier 4 direct bearing fallback
       }
 
       if (detourAbortRef.current !== controller) {
         return;
       }
 
-      // Tier 3: Direct compass-bearing fallback vector
+      // Tier 4: Direct compass-bearing fallback vector
       const fallbackDetour = buildDirectBearingFallbackRoute(
         { lat: gpsFix.lat, lng: gpsFix.lng },
         { lat: targetLat, lng: targetLng },
@@ -1964,7 +2167,6 @@ const Map: React.FC<MapProps> = ({
       setIsCalculatingDetour(false);
     },
     [
-      canUseMobileLiveRouting,
       effectiveLiveNavActive,
       activeTrack,
       gpsFix,
@@ -1990,7 +2192,7 @@ const Map: React.FC<MapProps> = ({
     }
   }, [effectiveLiveNavActive, activeDetour, liveTrackProgress, gpsFix]);
 
-  // Automatic off-route rerouting on mobile with cooldown & movement hysteresis
+  // Automatic off-route rerouting with cooldown & movement hysteresis (works in both Live GPS & Simulation!)
   useEffect(() => {
     if (!effectiveLiveNavActive || !activeTrack || !gpsFix || !liveTrackProgress) return;
     const shouldReroute = shouldTriggerAutoReroute({
@@ -2025,13 +2227,16 @@ const Map: React.FC<MapProps> = ({
     return activeDetour.points.map((p) => [p.lat, p.lng]);
   }, [effectiveLiveNavActive, activeDetour]);
 
-  // Live GPS watchPosition watcher for mobile Follow-Track guidance (strictly mobile-only; keyed on track ID so metadata refreshes never drop GPS lock)
+  // Live GPS watchPosition watcher (mobile/touch 'live-gps' mode, spike-filtered & EMA-smoothed)
   useEffect(() => {
-    if (!effectiveLiveNavActive || !activeTrackId) {
-      setGpsFix(null);
-      setGpsError(null);
-      setGpsStatus('acquiring');
-      setIsAutoCenter(true);
+    if (!effectiveLiveNavActive || !activeTrackId || liveNavMode !== 'live-gps') {
+      if (!effectiveLiveNavActive || !activeTrackId) {
+        setGpsFix(null);
+        setGpsError(null);
+        setGpsStatus('acquiring');
+        setIsAutoCenter(true);
+        gpsFilterStateRef.current = null;
+      }
       return;
     }
 
@@ -2048,6 +2253,7 @@ const Map: React.FC<MapProps> = ({
     setGpsStatus('acquiring');
     setGpsError(null);
     setIsAutoCenter(true);
+    gpsFilterStateRef.current = null;
 
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
@@ -2056,14 +2262,22 @@ const Map: React.FC<MapProps> = ({
           typeof coords.speed === 'number' && Number.isFinite(coords.speed) && coords.speed >= 0
             ? coords.speed * 3.6
             : null;
-        setGpsFix({
+        const rawFix: LiveGpsFix = {
           lat: coords.latitude,
           lng: coords.longitude,
           accuracyM: Number.isFinite(coords.accuracy) ? coords.accuracy : 15,
           speedKmh,
-          heading: typeof coords.heading === 'number' && Number.isFinite(coords.heading) ? coords.heading : null,
-          timestampMs: position.timestamp
-        });
+          heading:
+            typeof coords.heading === 'number' && Number.isFinite(coords.heading)
+              ? coords.heading
+              : null,
+          timestampMs: position.timestamp || Date.now()
+        };
+        const filtered = filterAndSmoothGpsFix(rawFix, gpsFilterStateRef.current);
+        gpsFilterStateRef.current = filtered.state;
+        if (!filtered.wasRejected) {
+          setGpsFix(filtered.fix);
+        }
         setGpsStatus('active');
         setGpsError(null);
       },
@@ -2085,7 +2299,7 @@ const Map: React.FC<MapProps> = ({
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 3000,
+        maximumAge: 2500,
         timeout: 15000
       }
     );
@@ -2093,11 +2307,80 @@ const Map: React.FC<MapProps> = ({
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [effectiveLiveNavActive, activeTrackId, language]);
+  }, [effectiveLiveNavActive, activeTrackId, liveNavMode, language]);
 
-  // Screen Wake Lock during active mobile track navigation (re-acquired on visibility change)
+  // Desktop & Mobile Route Simulation Preview Playback Engine
   useEffect(() => {
-    if (!effectiveLiveNavActive || !activeTrackId) {
+    if (!effectiveLiveNavActive || !activeTrack || liveNavMode !== 'simulation') {
+      return;
+    }
+    const baseSpeedKmh =
+      activeTrackRoutingProfile === 'running'
+        ? 11
+        : activeTrackRoutingProfile === 'road'
+        ? 28
+        : activeTrackRoutingProfile === 'gravel'
+        ? 22
+        : 17;
+
+    const simFix = createSimulationFixAtDistance(activeTrack, simDistanceKm, {
+      speedKmh: baseSpeedKmh,
+      offRouteOffsetM: simOffRouteActive ? 75 : 0,
+      timestampMs: Date.now()
+    });
+    if (simFix) {
+      hasJoinedTrackRef.current = true;
+      setGpsFix(simFix);
+      setGpsStatus('active');
+      setGpsError(null);
+    }
+  }, [
+    effectiveLiveNavActive,
+    activeTrack,
+    liveNavMode,
+    simDistanceKm,
+    simOffRouteActive,
+    activeTrackRoutingProfile
+  ]);
+
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeTrack || liveNavMode !== 'simulation' || !simPlaying) {
+      return;
+    }
+    const baseSpeedKmh =
+      activeTrackRoutingProfile === 'running'
+        ? 11
+        : activeTrackRoutingProfile === 'road'
+        ? 28
+        : activeTrackRoutingProfile === 'gravel'
+        ? 22
+        : 17;
+    const tickMs = 160;
+    const timer = window.setInterval(() => {
+      setSimDistanceKm((prev) => {
+        const deltaKm = (baseSpeedKmh * simSpeedMultiplier * (tickMs / 1000)) / 3600;
+        const next = prev + deltaKm;
+        if (activeTrackTotalKm > 0 && next >= activeTrackTotalKm) {
+          setSimPlaying(false);
+          return activeTrackTotalKm;
+        }
+        return next;
+      });
+    }, tickMs);
+    return () => window.clearInterval(timer);
+  }, [
+    effectiveLiveNavActive,
+    activeTrack,
+    liveNavMode,
+    simPlaying,
+    simSpeedMultiplier,
+    activeTrackRoutingProfile,
+    activeTrackTotalKm
+  ]);
+
+  // Screen Wake Lock during active live GPS track navigation (re-acquired on visibility change)
+  useEffect(() => {
+    if (!effectiveLiveNavActive || !activeTrackId || liveNavMode !== 'live-gps') {
       setIsWakeLockActive(false);
       return;
     }
@@ -2141,20 +2424,60 @@ const Map: React.FC<MapProps> = ({
       }
       setIsWakeLockActive(false);
     };
-  }, [effectiveLiveNavActive, activeTrackId]);
+  }, [effectiveLiveNavActive, activeTrackId, liveNavMode]);
+
+  // Compute smoothed heading & continuous unwrapped map rotation angle for silky Heading-Up mode
+  const effectiveRiderHeadingDeg = useMemo<number | null>(() => {
+    if (!effectiveLiveNavActive) return null;
+    const rawHeading =
+      typeof gpsFix?.heading === 'number' && Number.isFinite(gpsFix.heading)
+        ? gpsFix.heading
+        : typeof liveTrackProgress?.trackTangentBearingDeg === 'number'
+        ? liveTrackProgress.trackTangentBearingDeg
+        : null;
+    if (rawHeading === null) return smoothedMapHeadingRef.current;
+    const smoothed = smoothHeadingDeg(smoothedMapHeadingRef.current, rawHeading, 0.35);
+    smoothedMapHeadingRef.current = smoothed;
+    return Math.round(smoothed);
+  }, [effectiveLiveNavActive, gpsFix?.heading, liveTrackProgress?.trackTangentBearingDeg]);
+
+  const mapRotationStyle = useMemo<React.CSSProperties | undefined>(() => {
+    const shouldRotate =
+      effectiveLiveNavActive &&
+      isHeadingUp &&
+      isAutoCenter &&
+      effectiveRiderHeadingDeg !== null;
+    if (!shouldRotate) {
+      continuousRotDegRef.current = 0;
+      return undefined;
+    }
+    const targetRot = -effectiveRiderHeadingDeg;
+    const currentMod = ((continuousRotDegRef.current % 360) + 360) % 360;
+    const targetMod = ((targetRot % 360) + 360) % 360;
+    const delta = computeTurnAngleDeg(currentMod, targetMod);
+    continuousRotDegRef.current += delta;
+    return {
+      transform: `rotate(${continuousRotDegRef.current.toFixed(1)}deg) scale(1.38) translate3d(0, 0, 0)`
+    };
+  }, [effectiveLiveNavActive, isHeadingUp, isAutoCenter, effectiveRiderHeadingDeg]);
+
+  const quantizedArrowHeading =
+    effectiveRiderHeadingDeg !== null ? Math.round(effectiveRiderHeadingDeg / 5) * 5 : 0;
 
   const gpsUserMarkerIcon = useMemo(
     () =>
       L.divIcon({
         className: 'live-gps-user-dot',
-        html: `<div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
-          <span style="position:absolute;inset:-4px;border-radius:9999px;background:rgba(59,130,246,0.28);"></span>
-          <span style="position:relative;width:16px;height:16px;border-radius:9999px;background:#2563eb;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(15,23,42,0.45);"></span>
+        html: `<div style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;transform:rotate(${quantizedArrowHeading}deg);transition:transform 220ms linear;">
+          <span style="position:absolute;inset:0;border-radius:9999px;background:rgba(37,99,235,0.22);"></span>
+          <svg width="24" height="24" viewBox="0 0 24 24" style="position:relative;filter:drop-shadow(0 2px 5px rgba(15,23,42,0.45));">
+            <path d="M12 2.5L20 20.5L12 16.5L4 20.5L12 2.5Z" fill="#2563eb" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+          </svg>
         </div>`,
-        iconSize: [22, 22],
-        iconAnchor: [11, 11]
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
       }),
-    []
+    [quantizedArrowHeading]
   );
 
   const comparedTrack = useMemo(() => {
@@ -2827,6 +3150,88 @@ const Map: React.FC<MapProps> = ({
     return items;
   }, [tracks, markedTrackId, isComparisonMode, comparedTrack, selectionBounds, colorMode, getPointColorMode, calculateDistance, isCompactViewport]);
 
+  // Listen for smooth pan requests from the Route Weather side panel
+  useEffect(() => {
+    const handleFocusWeatherCheckpoint = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ lat: number; lng: number }>).detail;
+      if (!detail || !Number.isFinite(detail.lat) || !Number.isFinite(detail.lng)) return;
+      if (leafletMapRef.current) {
+        leafletMapRef.current.panTo([detail.lat, detail.lng], { animate: true, duration: 0.45 });
+      }
+    };
+    window.addEventListener('focus-weather-checkpoint', handleFocusWeatherCheckpoint);
+    return () => {
+      window.removeEventListener('focus-weather-checkpoint', handleFocusWeatherCheckpoint);
+    };
+  }, []);
+
+  // Memoized Route Weather colored polyline segments & GPU-composited wind-vector checkpoint markers
+  const activeRouteWeatherOverlay = useMemo(() => {
+    if (
+      !routeWeatherOverlayEnabled ||
+      !routeWeatherAnalysis ||
+      !activeTrack ||
+      routeWeatherAnalysis.trackId !== activeTrack.id ||
+      routeWeatherAnalysis.checkpoints.length === 0
+    ) {
+      return null;
+    }
+
+    const segments = buildWeatherColoredSegments(
+      activeTrack.points,
+      routeWeatherAnalysis.checkpoints,
+      routeWeatherOverlayMode
+    );
+
+    const checkpointMarkers = routeWeatherAnalysis.checkpoints.map((cp) => {
+      const badgeColor = sanitizeHexColor(
+        getCheckpointOverlayColor(cp, routeWeatherOverlayMode),
+        '#64748b'
+      );
+      const isFocused = focusedWeatherCheckpointIndex === cp.index;
+      const flowAngle = Math.round(cp.windFlowDeg);
+      const compactVal =
+        routeWeatherOverlayMode === 'rain'
+          ? `${Math.round(cp.precipProb)}%`
+          : routeWeatherOverlayMode === 'temp'
+            ? `${Math.round(cp.tempC)}°`
+            : `${Math.round(cp.windSpeedKmh)}`;
+      const safeLabel = escapeHtml(compactVal);
+      const ringShadow = isFocused
+        ? '0 0 0 4px rgba(79,70,229,0.35), 0 4px 12px rgba(15,23,42,0.38)'
+        : '0 2px 8px rgba(15,23,42,0.28)';
+
+      const icon = L.divIcon({
+        className: 'route-weather-vector-icon',
+        html: `<div style="display:flex;align-items:center;gap:3px;padding:2px 6px 2px 4px;border-radius:9999px;background:#ffffff;border:2px solid ${badgeColor};box-shadow:${ringShadow};transform:translate3d(0,0,0) scale(${isFocused ? 1.12 : 1});will-change:transform;backface-visibility:hidden;white-space:nowrap;">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:9999px;background:${badgeColor};flex-shrink:0;">
+            <svg viewBox="0 0 24 24" width="11" height="11" style="transform:rotate(${flowAngle}deg);display:block;">
+              <path d="M12 3l6 15-6-3.5L6 18z" fill="#ffffff"/>
+            </svg>
+          </span>
+          <span style="font-size:10px;font-weight:800;font-family:ui-monospace,monospace;color:#0f172a;line-height:1;">${safeLabel}</span>
+        </div>`,
+        iconSize: [54, 24],
+        iconAnchor: [27, 12],
+      });
+
+      return { cp, icon };
+    });
+
+    return {
+      segments,
+      checkpointMarkers,
+      mode: routeWeatherOverlayMode,
+      summary: routeWeatherAnalysis.summary,
+    };
+  }, [
+    routeWeatherOverlayEnabled,
+    routeWeatherAnalysis,
+    routeWeatherOverlayMode,
+    activeTrack,
+    focusedWeatherCheckpointIndex,
+  ]);
+
   const routePreviewPositions = useMemo(
     () => routePreview.points.map((pt) => [pt.lat, pt.lng] as [number, number]),
     [routePreview.points]
@@ -2851,7 +3256,8 @@ const Map: React.FC<MapProps> = ({
   const isDarkTile = isDark && activeLayer !== MapLayer.SATELLITE;
 
   return (
-    <div ref={mapHostRef} className="w-full h-full relative map-gpu-host">
+    <div ref={mapHostRef} className="w-full h-full relative overflow-hidden map-gpu-host">
+      <div className="map-heading-stage" style={mapRotationStyle}>
       <LeafletMapContainer 
         center={[mapView.lat, mapView.lng]} 
         zoom={mapView.zoom} 
@@ -3030,6 +3436,26 @@ const Map: React.FC<MapProps> = ({
                   opacity={0.25}
                   interactive={false}
                 />
+              ) : isMarked && activeRouteWeatherOverlay && activeRouteWeatherOverlay.segments.length > 0 ? (
+                <>
+                  <LeafletPolyline
+                    positions={positions}
+                    color="#ffffff"
+                    weight={11}
+                    opacity={0.85}
+                    interactive={false}
+                  />
+                  {activeRouteWeatherOverlay.segments.map((seg, sIdx) => (
+                    <LeafletPolyline
+                      key={`weather-seg-${track.id}-${sIdx}`}
+                      positions={seg.positions}
+                      color={seg.color}
+                      weight={7}
+                      opacity={0.96}
+                      interactive={false}
+                    />
+                  ))}
+                </>
               ) : (colorMode === 'hr' || colorMode === 'power' || colorMode === 'speed') && zoneSegments.length > 0 ? (
                 zoneSegments.map((seg, sIdx) => (
                   <LeafletPolyline
@@ -3228,6 +3654,77 @@ const Map: React.FC<MapProps> = ({
             icon={hoverTooltipRender.icon}
           />
         )}
+
+        {/* Route Weather & Wind Vector Checkpoints Overlay */}
+        {activeRouteWeatherOverlay &&
+          activeRouteWeatherOverlay.checkpointMarkers.map(({ cp, icon }) => (
+            <LeafletMarker
+              key={`weather-cp-${activeTrack?.id || 'track'}-${cp.index}`}
+              position={[cp.lat, cp.lng]}
+              icon={icon}
+              zIndexOffset={focusedWeatherCheckpointIndex === cp.index ? 650 : 420}
+              eventHandlers={{
+                click: () => {
+                  onSelectWeatherCheckpoint?.(cp);
+                },
+              }}
+            >
+              <Popup>
+                <div className="p-1 min-w-[185px] text-xs font-sans space-y-1.5 text-slate-800 dark:text-slate-100">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-1">
+                    <span className="font-bold font-mono tabular-nums">
+                      km {cp.distKm.toFixed(1)} · {cp.arrivalLabel}
+                    </span>
+                    <span className="font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                      {Math.round(cp.tempC)} °C
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {cp.conditionDetail}
+                    {cp.ele !== undefined ? ` · ${cp.ele} m` : ''}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono tabular-nums pt-0.5">
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        {language === 'en' ? 'Wind' : 'Wind'}
+                      </div>
+                      <div className="font-semibold">
+                        {Math.round(cp.windSpeedKmh)} km/h {windDirectionToCardinal(cp.windFromDeg)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        {language === 'en' ? 'Head / Tail' : 'Gegen / Rücken'}
+                      </div>
+                      <div
+                        className="font-semibold"
+                        style={{ color: cp.windColor }}
+                      >
+                        {cp.headwindKmh >= 0 ? '+' : ''}
+                        {cp.headwindKmh} km/h
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        {language === 'en' ? 'Gusts / Cross' : 'Böen / Seite'}
+                      </div>
+                      <div className="font-semibold">
+                        {Math.round(cp.windGustKmh)} / {Math.abs(Math.round(cp.crosswindKmh))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        {language === 'en' ? 'Rain' : 'Regen'}
+                      </div>
+                      <div className="font-semibold text-blue-600 dark:text-blue-400">
+                        {cp.precipProb}% · {cp.precipMm.toFixed(1)} mm
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </Popup>
+            </LeafletMarker>
+          ))}
 
 
 
@@ -3436,11 +3933,26 @@ const Map: React.FC<MapProps> = ({
           onAddWaypoint={handleAddRouteWaypoint}
         />
 
-        {/* Live GPS Follow-Track Map Bridge, Approach/Rejoin Detour & Position Marker (Mobile-Only) */}
+        {/* Live GPS & Simulation Follow-Track Map Bridge, Auto-Zoom, Approach/Rejoin Detour & Rider Puck */}
         <LiveNavMapBridge
           active={Boolean(effectiveLiveNavActive && activeTrack)}
           autoCenter={isAutoCenter}
           gpsFix={gpsFix}
+          headingDeg={effectiveRiderHeadingDeg}
+          isHeadingUp={isHeadingUp}
+          autoZoomEnabled={autoZoomEnabled}
+          nextTurnDistanceM={
+            activeDetour
+              ? liveDetourProgress?.nextTurn?.distanceToTurnM ?? null
+              : liveTrackProgress?.nextTurn?.distanceToTurnM ?? null
+          }
+          isRoundabout={
+            (activeDetour
+              ? liveDetourProgress?.nextTurn?.cue.direction
+              : liveTrackProgress?.nextTurn?.cue.direction) === 'roundabout'
+          }
+          speedKmh={gpsFix?.speedKmh ?? liveTrackProgress?.smoothedSpeedKmh ?? null}
+          isOffRoute={Boolean(liveTrackProgress?.isOffRoute)}
           onUserPan={() => setIsAutoCenter(false)}
         />
 
@@ -3474,6 +3986,23 @@ const Map: React.FC<MapProps> = ({
               }}
             />
           </>
+        )}
+
+        {/* Upcoming Turn Intersection Ring Highlight */}
+        {effectiveLiveNavActive && activeTrack && (activeDetour ? liveDetourProgress?.nextTurn : liveTrackProgress?.nextTurn) && (
+          <LeafletCircle
+            center={[
+              (activeDetour ? liveDetourProgress!.nextTurn! : liveTrackProgress!.nextTurn!).cue.lat,
+              (activeDetour ? liveDetourProgress!.nextTurn! : liveTrackProgress!.nextTurn!).cue.lng
+            ]}
+            radius={14}
+            pathOptions={{
+              color: activeDetour ? '#0891b2' : '#4f46e5',
+              weight: 3,
+              fillColor: activeDetour ? '#22d3ee' : '#818cf8',
+              fillOpacity: 0.35
+            }}
+          />
         )}
 
         {effectiveLiveNavActive && activeTrack && gpsFix && (
@@ -3583,6 +4112,7 @@ const Map: React.FC<MapProps> = ({
           hoverRafRef={hoverRafRef}
         />
       </LeafletMapContainer>
+      </div>
 
       {/* Tap-to-Route Planner Floating Dock */}
       {isRoutePlannerActive && (
@@ -3611,12 +4141,29 @@ const Map: React.FC<MapProps> = ({
         />
       )}
 
-      {/* Live Mobile GPS Follow-Track Navigation HUD (Strictly Mobile-Only) */}
+      {/* Live GPS & Desktop Simulation Navigation HUD */}
       {effectiveLiveNavActive && activeTrack && (
         <LiveNavigationHUD
           trackName={activeTrack.name}
           activityType={activeTrack.activityType}
           routingProfile={activeTrackRoutingProfile}
+          onCycleRoutingProfile={() => {
+            const idx = VALID_VALHALLA_PROFILES.indexOf(activeTrackRoutingProfile);
+            const nextProfile =
+              VALID_VALHALLA_PROFILES[(idx + 1) % VALID_VALHALLA_PROFILES.length];
+            setRoutingProfileOverride(nextProfile);
+          }}
+          mode={liveNavMode}
+          canUseLiveGps={canUseMobileLiveRouting}
+          onSwitchMode={(nextMode) => {
+            if (nextMode === 'live-gps' && !canUseMobileLiveRouting) return;
+            setLiveNavMode(nextMode);
+            setIsAutoCenter(true);
+            if (nextMode === 'simulation') {
+              setSimDistanceKm(liveTrackProgress?.distanceCompletedKm ?? 0);
+              setSimPlaying(true);
+            }
+          }}
           gpsStatus={gpsStatus}
           gpsError={gpsError}
           gpsFix={gpsFix}
@@ -3648,7 +4195,9 @@ const Map: React.FC<MapProps> = ({
           }}
           hasOfflinePack={hasActiveTrackOfflinePack}
           onOpenOfflinePack={
-            onOpenOfflinePack ? () => onOpenOfflinePack(activeTrack.id) : undefined
+            canUseMobileLiveRouting && onOpenOfflinePack
+              ? () => onOpenOfflinePack(activeTrack.id)
+              : undefined
           }
           isNetworkOffline={isNetworkOffline}
           isAutoCenter={isAutoCenter}
@@ -3661,18 +4210,52 @@ const Map: React.FC<MapProps> = ({
               return next;
             });
           }}
-          isWakeLockActive={isWakeLockActive}
-          voiceEnabled={voiceEnabled}
-          onToggleVoice={() => {
-            setVoiceEnabled((prev) => {
+          isHeadingUp={isHeadingUp}
+          onToggleHeadingUp={() => {
+            setIsHeadingUp((prev) => {
               const next = !prev;
               try {
-                window.localStorage.setItem('gpx_live_nav_voice_enabled', String(next));
+                window.localStorage.setItem('gpx_live_nav_heading_up', String(next));
+              } catch {}
+              return next;
+            });
+          }}
+          autoZoomEnabled={autoZoomEnabled}
+          onToggleAutoZoom={() => {
+            setAutoZoomEnabled((prev) => {
+              const next = !prev;
+              try {
+                window.localStorage.setItem('gpx_live_nav_auto_zoom', String(next));
+              } catch {}
+              return next;
+            });
+          }}
+          isSunlightMode={isSunlightMode}
+          onToggleSunlightMode={() => {
+            setIsSunlightMode((prev) => {
+              const next = !prev;
+              try {
+                window.localStorage.setItem('gpx_live_nav_sunlight', String(next));
+              } catch {}
+              return next;
+            });
+          }}
+          isWakeLockActive={isWakeLockActive}
+          audioMode={audioMode}
+          voiceEnabled={audioMode !== 'muted'}
+          onToggleVoice={() => {
+            setAudioMode((prev) => {
+              const next: LiveAudioMode =
+                prev === 'voice' ? 'chimes' : prev === 'chimes' ? 'muted' : 'voice';
+              try {
+                window.localStorage.setItem('gpx_live_nav_audio_mode', next);
+                window.localStorage.setItem('gpx_live_nav_voice_enabled', String(next !== 'muted'));
               } catch {
                 // Ignore storage errors
               }
-              if (next) {
+              if (next !== 'muted') {
                 unlockNavigationSpeech();
+                playNavigationChime('turn-warning');
               } else {
                 cancelNavigationSpeech();
               }
@@ -3680,15 +4263,37 @@ const Map: React.FC<MapProps> = ({
             });
           }}
           climbPro={liveClimbProState}
+          simPlaying={simPlaying}
+          onToggleSimPlaying={() => setSimPlaying((prev) => !prev)}
+          simSpeedMultiplier={simSpeedMultiplier}
+          onCycleSimSpeed={() => {
+            const speeds = [1, 2, 5, 10, 20];
+            setSimSpeedMultiplier((prev) => {
+              const idx = speeds.indexOf(prev);
+              return speeds[(idx + 1) % speeds.length];
+            });
+          }}
+          simDistanceKm={simDistanceKm}
+          simTotalDistanceKm={activeTrackTotalKm}
+          onScrubSimDistance={(km) => {
+            lastCompletedKmRef.current = km;
+            voiceGuidanceStateRef.current = createInitialVoiceGuidanceState();
+            setSimDistanceKm(km);
+          }}
+          simOffRouteActive={simOffRouteActive}
+          onToggleSimOffRoute={() => {
+            setSimOffRouteActive((prev) => !prev);
+          }}
           onStop={() => {
             cancelNavigationSpeech();
+            setSimOffRouteActive(false);
             onToggleLiveNav?.(false);
           }}
           language={language}
           bottomOffsetClass={
             isBottomBarObscuring
-              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
-              : 'bottom-2'
+              ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4'
+              : 'bottom-2 lg:bottom-4'
           }
         />
       )}
@@ -3727,6 +4332,7 @@ const Map: React.FC<MapProps> = ({
               id="btn-tablet-live-nav"
               onClick={() => {
                 triggerHaptic('medium');
+                setLiveNavMode('live-gps');
                 onToggleLiveNav(true);
               }}
               className="hidden lg:flex min-h-[40px] px-3 py-1.5 rounded-xl border border-emerald-500/80 bg-emerald-600 hover:bg-emerald-700 text-white shadow-md items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-[transform,background-color] duration-150 select-none font-bold whitespace-nowrap"
@@ -3735,6 +4341,27 @@ const Map: React.FC<MapProps> = ({
               <Navigation className="w-3.5 h-3.5" />
               <span className="text-xs font-semibold">
                 {language === 'en' ? 'Live GPS' : 'Live-GPS'}
+              </span>
+            </button>
+          )}
+          {!canUseMobileLiveRouting && activeTrack && onToggleLiveNav && !isRoutePlannerActive && (
+            <button
+              type="button"
+              id="btn-desktop-live-sim"
+              onClick={() => {
+                triggerHaptic('light');
+                setLiveNavMode('simulation');
+                setSimDistanceKm(0);
+                setSimOffRouteActive(false);
+                setSimPlaying(true);
+                onToggleLiveNav(true);
+              }}
+              className="hidden lg:flex min-h-[40px] px-3 py-1.5 rounded-xl border border-indigo-500/80 bg-indigo-600 hover:bg-indigo-700 text-white shadow-md items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-[transform,background-color] duration-150 select-none font-bold whitespace-nowrap"
+              title={language === 'en' ? 'Preview route in Live Navigation Simulator' : 'Route in Live-Navigations-Simulation testen'}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span className="text-xs font-semibold">
+                {language === 'en' ? 'Live Preview' : 'Live-Simulation'}
               </span>
             </button>
           )}
@@ -3760,6 +4387,28 @@ const Map: React.FC<MapProps> = ({
               </span>
             </button>
           )}
+          {onToggleWeatherPanel && activeTrack && (
+            <button
+              type="button"
+              id="btn-map-weather"
+              onClick={() => {
+                triggerHaptic('light');
+                onToggleWeatherPanel();
+              }}
+              aria-pressed={isWeatherPanelOpen}
+              className={`min-h-[44px] min-w-[44px] lg:min-h-[40px] px-2.5 py-2 sm:py-1.5 rounded-xl border shadow-md lg:backdrop-blur-md flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-[transform,background-color,color,border-color] duration-150 select-none font-bold whitespace-nowrap touch-manipulation ${
+                isWeatherPanelOpen || routeWeatherOverlayEnabled
+                  ? 'bg-indigo-600 text-white border-indigo-500 hover:bg-indigo-700'
+                  : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+              title={language === 'en' ? 'Route Weather, Wind Vectors & Kit' : 'Streckenwetter, Windvektoren & Kit'}
+            >
+              <Wind className={`w-4 h-4 ${isWeatherPanelOpen || routeWeatherOverlayEnabled ? 'text-white' : 'text-sky-600 dark:text-sky-400'}`} />
+              <span className="text-xs font-semibold hidden sm:inline">
+                {language === 'en' ? 'Weather' : 'Wetter'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setIsColorMenuOpen(true)}
@@ -3776,6 +4425,88 @@ const Map: React.FC<MapProps> = ({
               />
             )}
           </button>
+        </div>
+      )}
+
+      {/* Floating Route Weather Map Overlay Legend */}
+      {activeRouteWeatherOverlay && !effectiveLiveNavActive && (
+        <div className="absolute bottom-3 left-3 z-[410] hidden sm:flex flex-col gap-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 shadow-lg text-[11px] text-slate-700 dark:text-slate-200 pointer-events-auto map-overlay-layer max-w-[300px]">
+          <div className="flex items-center justify-between gap-3 font-semibold text-slate-900 dark:text-white">
+            <span>
+              {activeRouteWeatherOverlay.mode === 'wind'
+                ? language === 'en'
+                  ? 'Wind Impact Overlay'
+                  : 'Wind-Overlay'
+                : activeRouteWeatherOverlay.mode === 'rain'
+                  ? language === 'en'
+                    ? 'Rain Risk Overlay'
+                    : 'Regen-Overlay'
+                  : language === 'en'
+                    ? 'Temperature Overlay'
+                    : 'Temperatur-Overlay'}
+            </span>
+            <span className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
+              {activeRouteWeatherOverlay.summary.startTimeLabel}–{activeRouteWeatherOverlay.summary.finishTimeLabel}
+            </span>
+          </div>
+          {activeRouteWeatherOverlay.mode === 'wind' ? (
+            <div className="flex items-center gap-2.5 text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-emerald-600 inline-block" />
+                {language === 'en' ? 'Tail' : 'Rücken'}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-amber-500 inline-block" />
+                {language === 'en' ? 'Cross' : 'Seite'}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-red-500 inline-block" />
+                {language === 'en' ? 'Head' : 'Gegen'}
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {language === 'en' ? 'Arrows = wind flow' : 'Pfeil = Windfluss'}
+              </span>
+            </div>
+          ) : activeRouteWeatherOverlay.mode === 'rain' ? (
+            <div className="flex items-center gap-2.5 text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-slate-500 inline-block" />
+                &lt;30%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-sky-500 inline-block" />
+                30–55%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-blue-600 inline-block" />
+                55–80%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-blue-800 inline-block" />
+                80%+
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-[10px] font-medium font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-sky-600 inline-block" />
+                &lt;9°
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-teal-600 inline-block" />
+                10–16°
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-emerald-600 inline-block" />
+                17–23°
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-1.5 rounded-xs bg-amber-600 inline-block" />
+                24°+
+              </span>
+            </div>
+          )}
         </div>
       )}
 

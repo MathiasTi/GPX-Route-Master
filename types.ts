@@ -108,6 +108,7 @@ export type RouteTurnDirection =
   | 'right'
   | 'sharp-right'
   | 'uturn'
+  | 'roundabout'
   | 'arrive';
 
 export interface RouteTurnCue {
@@ -118,6 +119,7 @@ export interface RouteTurnCue {
   direction: RouteTurnDirection;
   instruction: string;
   streetName?: string;
+  roundaboutExitCount?: number;
 }
 
 export type TrackWaypointCategory =
@@ -235,6 +237,154 @@ export interface WeatherData {
   fallbackNotice?: string;
   pointType?: 'start' | 'summit' | 'end';
   elevation?: number;
+}
+
+export type WeatherOverlayMode = 'wind' | 'rain' | 'temp';
+
+export type WindRegime =
+  | 'strong-headwind'
+  | 'headwind'
+  | 'crosswind'
+  | 'tailwind'
+  | 'strong-tailwind'
+  | 'calm';
+
+export interface HourlyWeatherSlot {
+  timeIso: string;
+  tempC: number;
+  feelsLikeC: number;
+  windSpeedKmh: number;
+  windGustKmh: number;
+  windFromDeg: number;
+  precipProb: number;
+  precipMm: number;
+  humidity: number;
+  uvIndex: number;
+  cloudCover: number;
+  wmoCode: number;
+}
+
+export interface RouteWeatherSampleInput {
+  index: number;
+  pointIndex: number;
+  lat: number;
+  lng: number;
+  ele?: number;
+  distKm: number;
+  segmentKm: number;
+  bearingDeg: number;
+  elapsedMin: number;
+  arrivalIso: string;
+  arrivalLabel: string;
+  isStart?: boolean;
+  isSummit?: boolean;
+  isEnd?: boolean;
+}
+
+export interface RouteWeatherCheckpoint extends RouteWeatherSampleInput {
+  locationName?: string;
+  gridElevationM?: number;
+  tempC: number;
+  feelsLikeC: number;
+  windSpeedKmh: number;
+  windGustKmh: number;
+  windFromDeg: number;
+  windFlowDeg: number;
+  headwindKmh: number; // positive = headwind, negative = tailwind
+  crosswindKmh: number; // positive = from right, negative = from left
+  windRegime: WindRegime;
+  windColor: string;
+  rainColor: string;
+  tempColor: string;
+  precipProb: number;
+  precipMm: number;
+  humidity: number;
+  uvIndex: number;
+  cloudCover: number;
+  wmoCode: number;
+  condition: string;
+  conditionDetail: string;
+  aeroDeltaWatts: number;
+  paceDeltaSecPerKm: number;
+  hourlyWindow?: HourlyWeatherSlot[];
+}
+
+export interface DepartureWindowOption {
+  offsetHours: number;
+  startTimeLabel: string;
+  finishTimeLabel: string;
+  avgTempC: number;
+  minTempC: number;
+  maxPrecipProb: number;
+  totalPrecipMm: number;
+  netHeadwindKmh: number;
+  maxGustKmh: number;
+  finishAfterSunset: boolean;
+  score: number;
+  verdict: 'optimal' | 'good' | 'caution' | 'avoid';
+}
+
+export interface KitRecommendationItem {
+  id: string;
+  category: 'upper' | 'lower' | 'extremities' | 'gear';
+  priority: 'essential' | 'recommended' | 'packable';
+  titleDe: string;
+  titleEn: string;
+  reasonDe: string;
+  reasonEn: string;
+}
+
+export interface RouteWeatherSummary {
+  locationStart: string;
+  locationSummit?: string;
+  locationEnd?: string;
+  minTempC: number;
+  maxTempC: number;
+  minFeelsLikeC: number;
+  maxFeelsLikeC: number;
+  summitTempC?: number;
+  summitEleM?: number;
+  netHeadwindKmh: number;
+  avgWindSpeedKmh: number;
+  maxGustKmh: number;
+  maxGustDistKm: number;
+  maxCrosswindKmh: number;
+  maxCrosswindDistKm: number;
+  headwindPct: number;
+  crosswindPct: number;
+  tailwindPct: number;
+  calmPct: number;
+  maxPrecipProb: number;
+  totalPrecipMm: number;
+  wettestDistKm: number;
+  wettestTimeLabel: string;
+  maxUvIndex: number;
+  avgHumidity: number;
+  estimatedAeroDeltaWatts: number;
+  estimatedTimeImpactSec: number;
+  sunriseIso?: string;
+  sunsetIso?: string;
+  startTimeLabel: string;
+  finishTimeLabel: string;
+  minutesBeforeSunset?: number;
+  fluidMlPerHour: number;
+  dominantWindCardinal: string;
+  advisoryLevel: 'great' | 'moderate' | 'caution' | 'severe';
+  isFallback: boolean;
+  fallbackNotice?: string;
+}
+
+export interface RouteWeatherAnalysis {
+  trackId: string;
+  date: string;
+  startTime: string;
+  avgSpeedKmh: number;
+  sport: 'cycling' | 'running';
+  checkpoints: RouteWeatherCheckpoint[];
+  summary: RouteWeatherSummary;
+  departureWindows: DepartureWindowOption[];
+  kitItems: KitRecommendationItem[];
+  fetchedAtIso: string;
 }
 
 export interface TextMarker {

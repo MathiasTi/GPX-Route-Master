@@ -39,8 +39,10 @@ export function createRoutingCacheRouter(deps: RoutingCacheRouterDeps): express.
       });
     }
 
-    const { waypoints, profile, language } = validated.data;
-    const cacheKey = `${profile}|${language}|${waypoints.map((w) => `${w.lat},${w.lng}`).join(";")}`;
+    const { waypoints, profile, language, heading } = validated.data;
+    const headingBucket =
+      typeof heading === "number" ? `h${Math.round(heading / 30) * 30}` : "hnone";
+    const cacheKey = `${profile}|${language}|${headingBucket}|${waypoints.map((w) => `${w.lat},${w.lng}`).join(";")}`;
     const now = Date.now();
     const cached = valhallaRouteCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
@@ -57,7 +59,7 @@ export function createRoutingCacheRouter(deps: RoutingCacheRouterDeps): express.
     }
 
     try {
-      const result = await fetchValhallaSnappedRoute(waypoints, profile, language);
+      const result = await fetchValhallaSnappedRoute(waypoints, profile, language, heading);
       if (valhallaRouteCache.size >= VALHALLA_CACHE_MAX_ENTRIES) {
         const oldestKey = valhallaRouteCache.keys().next().value;
         if (oldestKey !== undefined) valhallaRouteCache.delete(oldestKey);

@@ -19,6 +19,7 @@ export interface ValidatedValhallaRequest {
   waypoints: ValhallaWaypointInput[];
   profile: ValhallaRouteProfile;
   language: 'de-DE' | 'en-US';
+  heading?: number;
 }
 
 export interface ValhallaSnappedRouteResult {
@@ -30,12 +31,14 @@ export interface ValhallaSnappedRouteResult {
   maxSlope: number;
   estimatedDurationSec: number;
   elevationAvailable: boolean;
-  source: 'valhalla';
+  source: 'valhalla' | 'osrm';
 }
 
-// Fixed, hardcoded FOSSGIS OpenStreetMap Valhalla endpoints (never user-supplied)
+// Fixed, hardcoded OpenStreetMap Valhalla & OSRM fallback endpoints (never user-supplied)
 const VALHALLA_ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
 const VALHALLA_HEIGHT_URL = 'https://valhalla1.openstreetmap.de/height';
+const OSRM_BIKE_BASE_URL = 'https://router.project-osrm.org/route/v1/bike';
+const OSRM_FOOT_BASE_URL = 'https://router.project-osrm.org/route/v1/foot';
 
 export function validateValhallaRouteRequest(
   body: unknown
@@ -86,28 +89,47 @@ export function validateValhallaRouteRequest(
   const rawLang = typeof raw.language === 'string' ? raw.language.trim() : 'de-DE';
   const language: 'de-DE' | 'en-US' = rawLang.toLowerCase().startsWith('en') ? 'en-US' : 'de-DE';
 
+  let heading: number | undefined;
+  if (raw.heading !== undefined && raw.heading !== null && raw.heading !== '') {
+    const parsedHeading = Number(raw.heading);
+    if (Number.isFinite(parsedHeading)) {
+      heading = Math.round(((parsedHeading % 360) + 360) % 360);
+    }
+  }
+
   return {
     ok: true,
     data: {
       waypoints,
       profile: rawProfile as ValhallaRouteProfile,
-      language
+      language,
+      ...(heading !== undefined ? { heading } : {})
     }
   };
 }
 
 /**
  * Builds the exact Valhalla /route JSON payload for Road, Gravel, MTB, or Running.
+ * Optionally biases the starting leg with rider heading to prevent unnecessary U-turns.
  */
 export function buildValhallaRoutePayload(
   waypoints: readonly ValhallaWaypointInput[],
   profile: ValhallaRouteProfile,
-  language: 'de-DE' | 'en-US' = 'de-DE'
+  language: 'de-DE' | 'en-US' = 'de-DE',
+  heading?: number
 ): Record<string, unknown> {
+  const validHeading =
+    typeof heading === 'number' && Number.isFinite(heading)
+      ? Math.round(((heading % 360) + 360) % 360)
+      : undefined;
+
   const locations = waypoints.map((wp, idx) => ({
     lat: wp.lat,
     lon: wp.lng,
-    type: idx === 0 || idx === waypoints.length - 1 ? 'break' : 'through'
+    type: idx === 0 || idx === waypoints.length - 1 ? 'break' : 'through',
+    ...(idx === 0 && validHeading !== undefined
+      ? { heading: validHeading, heading_tolerance: 55 }
+      : {})
   }));
 
   if (profile === 'running') {
@@ -246,8 +268,245 @@ export function mapValhallaManeuverType(type: number): RouteTurnDirection {
     case 19:
     case 21:
       return 'slight-left';
+    case 26:
+    case 27:
+      return 'roundabout';
     default:
       return 'straight';
+  }
+}
+
+export function mapOsrmManeuverDirection(
+  type?: string,
+  modifier?: string
+): RouteTurnDirection {
+  const t = (type || '').toLowerCase();
+  const m = (modifier || '').toLowerCase();
+  if (t === 'depart') return 'start';
+  if (t === 'arrive') return 'arrive';
+  if (t === 'roundabout' || t === 'rotary' || t === 'roundabout turn' || t === 'exit roundabout' || t === 'exit rotary') {
+    return 'roundabout';
+  }
+  switch (m) {
+    case 'uturn':
+      return 'uturn';
+    case 'sharp left':
+      return 'sharp-left';
+    case 'left':
+      return 'left';
+    case 'slight left':
+      return 'slight-left';
+    case 'sharp right':
+      return 'sharp-right';
+    case 'right':
+      return 'right';
+    case 'slight right':
+      return 'slight-right';
+    default:
+      return 'straight';
+  }
+}
+
+function formatOsrmStepInstruction(
+  direction: RouteTurnDirection,
+  streetName: string | undefined,
+  language: 'de-DE' | 'en-US',
+  roundaboutExit?: number
+): string {
+  const isEn = language === 'en-US';
+  const street = streetName?.trim() || '';
+  const onto = street ? (isEn ? ` onto ${street}` : ` auf ${street}`) : '';
+  switch (direction) {
+    case 'start':
+      return isEn ? `Start${onto}` : `Starten${onto}`;
+    case 'arrive':
+      return isEn ? 'Arrive at track' : 'Track erreicht';
+    case 'roundabout': {
+      const exit =
+        typeof roundaboutExit === 'number' && Number.isFinite(roundaboutExit) && roundaboutExit >= 1
+          ? Math.round(roundaboutExit)
+          : null;
+      if (exit) {
+        if (isEn) {
+          const suffix = exit === 1 ? 'st' : exit === 2 ? 'nd' : exit === 3 ? 'rd' : 'th';
+          return `Roundabout: take ${exit}${suffix} exit${onto}`;
+        }
+        return `Kreisverkehr: ${exit}. Ausfahrt${onto}`;
+      }
+      return isEn ? `Enter roundabout${onto}` : `In den Kreisverkehr${onto}`;
+    }
+    case 'left':
+      return isEn ? `Turn left${onto}` : `Links abbiegen${onto}`;
+    case 'slight-left':
+      return isEn ? `Keep slight left${onto}` : `Leicht links halten${onto}`;
+    case 'sharp-left':
+      return isEn ? `Sharp left turn${onto}` : `Scharf links abbiegen${onto}`;
+    case 'right':
+      return isEn ? `Turn right${onto}` : `Rechts abbiegen${onto}`;
+    case 'slight-right':
+      return isEn ? `Keep slight right${onto}` : `Leicht rechts halten${onto}`;
+    case 'sharp-right':
+      return isEn ? `Sharp right turn${onto}` : `Scharf rechts abbiegen${onto}`;
+    case 'uturn':
+      return isEn ? 'Make a U-turn' : 'Wenden';
+    default:
+      return isEn ? `Continue straight${onto}` : `Geradeaus weiter${onto}`;
+  }
+}
+
+/**
+ * Pure converter that transforms an OSRM GeoJSON route response (with steps=true)
+ * into the unified ValhallaSnappedRouteResult shape with turn cues and street names.
+ */
+export function convertOsrmRouteToSnappedResult(
+  osrmJson: any,
+  profile: ValhallaRouteProfile,
+  language: 'de-DE' | 'en-US' = 'de-DE'
+): ValhallaSnappedRouteResult {
+  const route = Array.isArray(osrmJson?.routes) ? osrmJson.routes[0] : null;
+  const rawCoords: unknown[] = Array.isArray(route?.geometry?.coordinates)
+    ? route.geometry.coordinates
+    : [];
+  if (rawCoords.length < 2) {
+    throw new Error('OSRM returned empty route geometry.');
+  }
+
+  const combinedCoords: Array<{ lat: number; lng: number }> = [];
+  for (const pair of rawCoords) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const lng = Number(pair[0]);
+    const lat = Number(pair[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      combinedCoords.push({
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6))
+      });
+    }
+  }
+  if (combinedCoords.length < 2) {
+    throw new Error('OSRM returned insufficient valid coordinates.');
+  }
+
+  const rawPoints: GPXPoint[] = combinedCoords.map((c) => ({
+    lat: c.lat,
+    lng: c.lng,
+    ele: 0
+  }));
+  const metrics = computeRouteElevationMetrics(rawPoints);
+
+  const maneuvers: RouteTurnCue[] = [];
+  const legs = Array.isArray(route?.legs) ? route.legs : [];
+  let runningDistM = 0;
+
+  const findNearestPointIdx = (lat: number, lng: number): number => {
+    let bestIdx = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < combinedCoords.length; i++) {
+      const dLat = combinedCoords[i].lat - lat;
+      const dLng = combinedCoords[i].lng - lng;
+      const d = dLat * dLat + dLng * dLng;
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  for (const leg of legs) {
+    const steps = Array.isArray(leg?.steps) ? leg.steps : [];
+    for (const step of steps) {
+      const man = step?.maneuver;
+      const loc = Array.isArray(man?.location) ? man.location : null;
+      const lat = loc ? Number(loc[1]) : combinedCoords[0].lat;
+      const lng = loc ? Number(loc[0]) : combinedCoords[0].lng;
+      const direction = mapOsrmManeuverDirection(man?.type, man?.modifier);
+      const streetName =
+        typeof step?.name === 'string' && step.name.trim() ? step.name.trim() : undefined;
+      const exitNum =
+        typeof man?.exit === 'number' && Number.isFinite(man.exit) && man.exit >= 1
+          ? Math.round(man.exit)
+          : undefined;
+      const idx = findNearestPointIdx(lat, lng);
+      maneuvers.push({
+        index: idx,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        distFromStartKm: Number((runningDistM / 1000).toFixed(3)),
+        direction,
+        instruction: formatOsrmStepInstruction(direction, streetName, language, exitNum),
+        ...(streetName ? { streetName } : {}),
+        ...(exitNum ? { roundaboutExitCount: exitNum } : {})
+      });
+      const stepDistM = Number(step?.distance ?? 0);
+      if (Number.isFinite(stepDistM) && stepDistM > 0) {
+        runningDistM += stepDistM;
+      }
+    }
+  }
+
+  const routeDistKm =
+    typeof route?.distance === 'number' && Number.isFinite(route.distance) && route.distance > 0
+      ? route.distance / 1000
+      : metrics.totalDistanceKm;
+  const routeDurSec =
+    typeof route?.duration === 'number' && Number.isFinite(route.duration) && route.duration > 0
+      ? Math.round(route.duration)
+      : Math.round((routeDistKm / (profile === 'running' ? 9.5 : 20)) * 3600);
+
+  return {
+    points: metrics.points,
+    maneuvers,
+    totalDistanceKm: Number(routeDistKm.toFixed(3)),
+    ascentM: metrics.ascentM,
+    descentM: metrics.descentM,
+    maxSlope: metrics.maxSlope,
+    estimatedDurationSec: routeDurSec,
+    elevationAvailable: false,
+    source: 'osrm'
+  };
+}
+
+async function fetchOsrmFallbackRoute(
+  waypoints: readonly ValhallaWaypointInput[],
+  profile: ValhallaRouteProfile,
+  language: 'de-DE' | 'en-US' = 'de-DE',
+  heading?: number
+): Promise<ValhallaSnappedRouteResult> {
+  const baseUrl = profile === 'running' ? OSRM_FOOT_BASE_URL : OSRM_BIKE_BASE_URL;
+  const coordStr = waypoints.map((wp) => `${wp.lng},${wp.lat}`).join(';');
+  const params = new URLSearchParams({
+    overview: 'full',
+    geometries: 'geojson',
+    steps: 'true'
+  });
+  if (typeof heading === 'number' && Number.isFinite(heading)) {
+    const normalizedHeading = Math.round(((heading % 360) + 360) % 360);
+    const bearings = waypoints.map((_, idx) => (idx === 0 ? `${normalizedHeading},55` : '')).join(';');
+    params.set('bearings', bearings);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(`${baseUrl}/${coordStr}?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'GPX-Route-Master/2.9 (OSRM Fallback Routing Proxy)'
+      },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      throw new Error(`OSRM fallback error (${res.status})`);
+    }
+    const osrmJson = await res.json();
+    if (osrmJson?.code !== 'Ok') {
+      throw new Error(`OSRM returned status ${String(osrmJson?.code || 'unknown')}`);
+    }
+    return convertOsrmRouteToSnappedResult(osrmJson, profile, language);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -413,15 +672,17 @@ async function enrichPointsWithValhallaHeight(
 
 /**
  * Calls the public OSM Valhalla /route and /height endpoints server-side to snap waypoints to real roads/trails.
+ * Automatically fails over to OSRM (with turn maneuvers & street names) if Valhalla is unavailable.
  */
 export async function fetchValhallaSnappedRoute(
   waypoints: readonly ValhallaWaypointInput[],
   profile: ValhallaRouteProfile,
-  language: 'de-DE' | 'en-US' = 'de-DE'
+  language: 'de-DE' | 'en-US' = 'de-DE',
+  heading?: number
 ): Promise<ValhallaSnappedRouteResult> {
-  const payload = buildValhallaRoutePayload(waypoints, profile, language);
+  const payload = buildValhallaRoutePayload(waypoints, profile, language, heading);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), 10000);
 
   let routeJson: any;
   try {
@@ -440,6 +701,13 @@ export async function fetchValhallaSnappedRoute(
       throw new Error(`Valhalla routing error (${res.status}): ${errText.slice(0, 160)}`);
     }
     routeJson = await res.json();
+  } catch (valhallaErr) {
+    clearTimeout(timeout);
+    try {
+      return await fetchOsrmFallbackRoute(waypoints, profile, language, heading);
+    } catch {
+      throw valhallaErr;
+    }
   } finally {
     clearTimeout(timeout);
   }
@@ -447,7 +715,7 @@ export async function fetchValhallaSnappedRoute(
   const trip = routeJson?.trip;
   const legs = Array.isArray(trip?.legs) ? trip.legs : [];
   if (legs.length === 0) {
-    throw new Error('Valhalla returned no route legs.');
+    return await fetchOsrmFallbackRoute(waypoints, profile, language, heading);
   }
 
   const combinedCoords: Array<{ lat: number; lng: number }> = [];
@@ -479,6 +747,12 @@ export async function fetchValhallaSnappedRoute(
           typeof m?.instruction === 'string' && m.instruction.trim()
             ? m.instruction.trim()
             : '';
+        const roundaboutExitCount =
+          typeof m?.roundabout_exit_count === 'number' &&
+          Number.isFinite(m.roundabout_exit_count) &&
+          m.roundabout_exit_count >= 1
+            ? Math.round(m.roundabout_exit_count)
+            : undefined;
         if (instruction) {
           rawManeuvers.push({
             index: globalIdx,
@@ -487,7 +761,8 @@ export async function fetchValhallaSnappedRoute(
             distFromStartKm: Number(runningDistKm.toFixed(3)),
             direction: mapValhallaManeuverType(Number(m?.type ?? 8)),
             instruction,
-            streetName: typeof streetNames[0] === 'string' ? streetNames[0] : undefined
+            streetName: typeof streetNames[0] === 'string' ? streetNames[0] : undefined,
+            ...(roundaboutExitCount ? { roundaboutExitCount } : {})
           });
         }
       }
@@ -504,7 +779,7 @@ export async function fetchValhallaSnappedRoute(
   }
 
   if (combinedCoords.length < 2) {
-    throw new Error('Valhalla returned an empty route geometry.');
+    return await fetchOsrmFallbackRoute(waypoints, profile, language, heading);
   }
 
   const { elevations } = await enrichPointsWithValhallaHeight(combinedCoords);
